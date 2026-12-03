@@ -26,7 +26,9 @@
     "test:e2e": "npm run build:e2e && wdio run wdio.conf.ts && npm run test:e2e:authority",
     "test:e2e:authority": "node --experimental-strip-types e2e-tauri/library-authority.mts",
     "test:watch": "vitest test/components test/state test/shared test/utils",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e:auto-tag": "node --experimental-strip-types e2e-tauri/auto-tag-smoke.mts",
+    "test:e2e:auto-tag:build": "npm run build:e2e -- --debug"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",

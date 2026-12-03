@@ -2969,7 +2969,13 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
         write_loaded_file_data(&original_bytes, &temporary)?;
         tag.save_to_path(&temporary, id3_write_options(use_id3v23))?;
 
-        let candidate_bytes = fs::read(&temporary)?;
+        let mut candidate_bytes = fs::read(&temporary)?;
+        if let Some(preserved) = preserve_unchanged_user_text(&original_bytes, &candidate_bytes) {
+            if preserved != candidate_bytes {
+                fs::write(&temporary, &preserved)?;
+                candidate_bytes = preserved;
+            }
+        }
         let candidate_payload = mpeg_payload(&candidate_bytes)
             .ok_or_else(|| ApiError::MediaSafety("invalid written ID3v2 boundary".to_string()))?;
         if candidate_payload != original_payload {
@@ -2991,6 +2997,85 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     }
     result
 }
+
+/// Preserve wire bytes and relative order of unchanged user text when no ID3
+/// version/flag conversion is needed. Explicit changes and removals still win.
+fn preserve_unchanged_user_text(original: &[u8], candidate: &[u8]) -> Option<Vec<u8>> {
+    fn frames(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+        let header = bytes.get(..10)?;
+        if &header[..3] != b"ID3" || !matches!(header[3], 3 | 4) || header[5] != 0 {
+            return None;
+        }
+        let end = 10usize.checked_add(synchsafe_u32(&header[6..10])? as usize)?;
+        let tag = bytes.get(..end)?;
+        let mut at = 10;
+        let mut frames = Vec::new();
+        while at < end && tag[at] != 0 {
+            let header = tag.get(at..at.checked_add(10)?)?;
+            if !header[..4].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+                return None;
+            }
+            let size = if bytes[3] == 4 { synchsafe_u32(&header[4..8])? }
+                else { u32::from_be_bytes(header[4..8].try_into().ok()?) } as usize;
+            let next = at.checked_add(10)?.checked_add(size)?;
+            let frame = tag.get(at..next)?;
+            if size == 0 || &frame[..4] == b"TXXX" && frame[8..10] != [0, 0] {
+                return None;
+            }
+            frames.push(frame);
+            at = next;
+        }
+        tag[at..].iter().all(|b| *b == 0).then_some(frames)
+    }
+    fn user_text(frame: &[u8], version: u8) -> Option<(String, String)> {
+        use lofty::id3::v2::{ExtendedTextFrame, FrameFlags, Id3v2Version};
+        let version = if version == 3 { Id3v2Version::V3 } else { Id3v2Version::V4 };
+        let parsed = ExtendedTextFrame::parse(&mut Cursor::new(&frame[10..]), FrameFlags::default(), version).ok()??;
+        Some((parsed.description.into_owned(), parsed.content.into_owned()))
+    }
+    if original.get(3) != candidate.get(3) { return None; }
+    let before = frames(original)?;
+    let after = frames(candidate)?;
+    let mut current = Vec::new();
+    for frame in after.iter().filter(|f| &f[..4] == b"TXXX") {
+        let (name, value) = user_text(frame, candidate[3])?;
+        if current.iter().any(|(_, n, _)| n == &name) { return None; }
+        current.push((*frame, name, value));
+    }
+    let mut user_bytes = Vec::new();
+    let mut names = Vec::new();
+    for frame in before.iter().filter(|f| &f[..4] == b"TXXX") {
+        let (name, value) = user_text(frame, original[3])?;
+        if names.contains(&name) { return None; }
+        if let Some(index) = current.iter().position(|(_, n, _)| n == &name) {
+            let (updated, _, updated_value) = current.remove(index);
+            user_bytes.extend_from_slice(if value == updated_value { frame } else { updated });
+        }
+        names.push(name);
+    }
+    if names.is_empty() { return None; }
+    for (frame, _, _) in current { user_bytes.extend_from_slice(frame); }
+    let mut body = Vec::new();
+    let mut inserted = false;
+    for frame in after {
+        if &frame[..4] == b"TXXX" {
+            if !inserted { body.extend_from_slice(&user_bytes); inserted = true; }
+        } else { body.extend_from_slice(frame); }
+    }
+    if !inserted { body.extend_from_slice(&user_bytes); }
+    let old_size = synchsafe_u32(&candidate[6..10])? as usize;
+    body.resize(body.len().max(old_size), 0);
+    if body.len() > 0x0fff_ffff { return None; }
+    let size = body.len();
+    let mut result = candidate[..10].to_vec();
+    for (index, shift) in [21, 14, 7, 0].into_iter().enumerate() {
+        result[6 + index] = ((size >> shift) & 0x7f) as u8;
+    }
+    result.extend_from_slice(&body);
+    result.extend_from_slice(candidate.get(10 + old_size..)?);
+    Some(result)
+}
+
 
 fn read_flac(path: &Path) -> Result<FlacFile, ApiError> {
     let mut file = File::open(path)?;
@@ -3642,8 +3727,14 @@ fn preserve_omitted_list(
     }
     let values = id3_user_text_values(path, description);
     if !values.is_empty() {
+        let joined = values.join(";");
+        // Keep an already complete frame in place during unrelated edits.
+        // Reconstruction is only needed when parsing lost plural values.
+        if tag.get_user_text(description) == Some(joined.as_str()) {
+            return;
+        }
         tag.remove_user_text(description);
-        tag.insert_user_text(description.to_string(), values.join(";"));
+        tag.insert_user_text(description.to_string(), joined);
     }
 }
 
@@ -5723,6 +5814,109 @@ mod tests {
         let tag = read_id3v2(&path).unwrap();
         assert_eq!(tag.get_user_text("UNRELATED"), Some("keep-me"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unrelated_mp3_fill_preserves_terminated_user_frames_through_queue() {
+        let (root, path) = copy_fixture();
+        let audio = mpeg_payload(&fs::read(&path).unwrap()).unwrap().to_vec();
+        let mut frames = Vec::new();
+        for (name, value) in [("ARTISTS", "Solo"), ("EXTRA_A", "keep"), ("ALBUMARTISTS", "Solo")] {
+            let body = format!("\u{3}{name}\0{value}\0").into_bytes();
+            frames.extend_from_slice(b"TXXX");
+            frames.extend_from_slice(&[0, 0, 0, body.len() as u8, 0, 0]);
+            frames.extend_from_slice(&body);
+        }
+        assert!(frames.len() < 128);
+        let mut original = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, frames.len() as u8];
+        original.extend_from_slice(&frames);
+        original.extend_from_slice(&audio);
+        fs::write(&path, &original).unwrap();
+        let queue = WriteQueue::for_profile(&root.join("profile"), None).unwrap();
+        let patch = serde_json::from_value(serde_json::json!({"trackNumber": 2, "discNumber": 1})).unwrap();
+        write_track_with_readback(&queue, path.clone(), patch).await.unwrap();
+        let after = fs::read(&path).unwrap();
+        assert_eq!(mpeg_payload(&after), Some(audio.as_slice()));
+        assert_eq!(read_track_metadata(&path).unwrap().track_number, Some(2));
+        assert!(after.windows(frames.len()).any(|bytes| bytes == frames),
+            "an omitted list and unrelated user text must keep their terminated bytes in original order");
+        let patch = serde_json::from_value(serde_json::json!({"artists": ["New", "Guest"], "albumArtists": null})).unwrap();
+        write_track_with_readback(&queue, path.clone(), patch).await.unwrap();
+        let changed = read_id3v2(&path).unwrap();
+        assert_eq!(changed.get_user_text("ARTISTS"), Some("New;Guest"));
+        assert!(changed.get_user_text("ALBUMARTISTS").is_none(), "raw preservation must not resurrect an explicit removal");
+        assert_eq!(changed.get_user_text("EXTRA_A"), Some("keep"));
+        let explicit = fs::read(&path).unwrap();
+        assert!(explicit.windows(13).any(|bytes| bytes == b"EXTRA_A\0keep\0"), "unrelated terminated text stays exact even while a different list changes");
+        assert_eq!(mpeg_payload(&explicit), Some(audio.as_slice()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// An unrelated ordinary update must retain full TXXX bytes in their
+    /// original global order, not merely an equal multiset of field values.
+    /// Explicit fixture/output manifests keep real-library inputs read-only.
+    #[tokio::test]
+    #[ignore = "requires bounded copied-media manifest and fresh output directory"]
+    async fn quality_closure_txxx_order_through_shared_queue() {
+        use sha2::{Digest, Sha256};
+        fn frames(bytes: &[u8]) -> Vec<Vec<u8>> {
+            assert_eq!(&bytes[..3], b"ID3");
+            assert!(matches!(bytes[3], 3 | 4));
+            assert_eq!(bytes[5] & 0xc0, 0, "extended/unsynchronized test tags unsupported");
+            let end = 10 + synchsafe_u32(&bytes[6..10]).unwrap() as usize;
+            let mut at = 10;
+            let mut result = Vec::new();
+            while at + 10 <= end && bytes[at] != 0 {
+                let size = if bytes[3] == 4 {
+                    synchsafe_u32(&bytes[at + 4..at + 8]).unwrap()
+                } else {
+                    u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap())
+                } as usize;
+                let next = at + 10 + size;
+                assert!(next <= end && size > 0);
+                if &bytes[at..at + 4] == b"TXXX" {
+                    result.push(bytes[at..next].to_vec());
+                }
+                at = next;
+            }
+            result
+        }
+        let manifest = PathBuf::from(std::env::var("SOUNDROBE_ORDER_CASES").unwrap());
+        let root = PathBuf::from(std::env::var("SOUNDROBE_ORDER_OUTPUT").unwrap());
+        assert!(root.is_absolute() && !root.exists(), "use a fresh disposable output directory");
+        fs::create_dir(&root).unwrap();
+        let cases: serde_json::Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(!cases.is_empty() && cases.len() <= 14, "bounded failure-family controls only");
+        let queue = WriteQueue::for_profile(&root.join("profile"), None).unwrap();
+        let mut results = Vec::new();
+        for (index, case) in cases.iter().enumerate() {
+            let original = PathBuf::from(case["source"].as_str().unwrap());
+            let before = fs::read(&original).unwrap();
+            let source_hash = format!("{:x}", Sha256::digest(&before));
+            assert_eq!(source_hash, case["sha256"].as_str().unwrap());
+            let path = root.join(format!("case-{index:02}.mp3"));
+            fs::write(&path, &before).unwrap();
+            let patch: TrackPatch = serde_json::from_value(case["patch"].clone()).unwrap();
+            write_track_with_readback(&queue, path.clone(), patch).await.unwrap();
+            let after = fs::read(&path).unwrap();
+            let left = frames(&before);
+            let right = frames(&after);
+            assert!(!left.is_empty(), "control requires actual user-text frames");
+            let frame_hashes = |items: &[Vec<u8>]| items.iter()
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes))).collect::<Vec<_>>();
+            results.push(serde_json::json!({"case":index,"sourceSha256":source_hash,
+                "originalUnchanged":fs::read(&original).unwrap()==before,
+                "outputSha256":format!("{:x}",Sha256::digest(&after)),
+                "payloadUnchanged":mpeg_payload(&before)==mpeg_payload(&after),
+                "globalTxxxOrderAndBytesPreserved":left==right,
+                "beforeFrames":frame_hashes(&left),"afterFrames":frame_hashes(&right)}));
+        }
+        fs::write(root.join("results.json"), serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+        assert!(results.iter().all(|r| r["originalUnchanged"] == true && r["payloadUnchanged"] == true),
+            "original input or encoded audio changed");
+        assert!(results.iter().all(|r| r["globalTxxxOrderAndBytesPreserved"] == true),
+            "untouched TXXX serialization changed; inspect the bounded results.json");
     }
 
     #[test]

@@ -362,7 +362,8 @@ async fn model_compilation_credit_and_track_years_preserve_companions_and_perfor
         let tags=read_track_metadata_without_lyrics(path).unwrap();
         assert_eq!(tags.album_artist.as_deref(),Some(if i<2{"Lead"}else{"Various Artists"}),
             "AI may classify the mixed local album, but cannot borrow its containing artist for unrelated blank credits");
-        assert_eq!(tags.year.as_deref(),Some(["2020","2020","2014","2012"][i]));
+        assert_eq!(tags.year.as_deref(),if i<2{Some("2020")}else{None},
+            "preserve captured dates, but a model date rationale without a bound source stays held independently of album credit");
     }
     assert_eq!(std::fs::read(&paths[0]).unwrap(),untouched[0]);assert_eq!(std::fs::read(&paths[1]).unwrap(),untouched[1]);
     assert_eq!(read_track_metadata_without_lyrics(&paths[2]).unwrap().artist.as_deref(),Some("Other"));
@@ -497,9 +498,9 @@ async fn dated_exact_album_note_reaches_year_judgment_as_an_unverified_claim() {
         AutoTagServices{providers:&providers,cache:&cache,queue:&queue,alias_file:&root.join("aliases.json")},
         &AtomicBool::new(false),|_,_|{},|_,_,_|{}).await.unwrap();
     drop(stop);server.join().unwrap();
-    assert_eq!(read_track_metadata_without_lyrics(&path).unwrap().year.as_deref(),Some("2021"),
-        "a dated exact-album note must reach ordinary year estimation without becoming a provider fact");
-    assert!(result.field_review.iter().any(|r|r.field==Field::Year&&r.status=="applied"&&json!(r)["origin"]=="modelEstimate"));
+    assert_eq!(read_track_metadata_without_lyrics(&path).unwrap().year,None,
+        "an unverified local note still reaches judgment but cannot authorize a date without a bound source");
+    assert!(!result.field_review.iter().any(|r|r.field==Field::Year&&r.status=="applied"));
 }
 
 #[tokio::test]
@@ -1209,7 +1210,57 @@ async fn real_resolver_uses_ai_selected_edition_despite_other_catalog_order() {
 }
 
 #[tokio::test]
-async fn tied_groups_and_year_use_model_provenance_only_for_blank_fields() {
+async fn rejected_catalogue_credit_does_not_reserve_a_position_or_lend_a_year() {
+    let root=super::super::tests::temp_root();let album=root.join("Solo/Sessions");
+    let queue=WriteQueue::for_profile(&root.join("profile"),None).unwrap();
+    let known=make_track(&queue,&album,"A Known","Sessions","Solo",2,true).await;
+    let uncredited=make_track(&queue,&album,"B Uncredited","Sessions","Solo",4,true).await;
+    let demo=make_track(&queue,&album,"C Demo","Sessions","Solo",3,true).await;
+    let payload=crate::commands::mutations::track_payload_digest(&uncredited).unwrap();
+    let mb=json!({"id":MB,"title":"Sessions","date":"2002-02-02","status":"Official",
+        "artist-credit":[{"name":"Solo","artist":{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","name":"Solo"}}],
+        "media":[{"position":1,"format":"CD","track-count":2,"tracks":[
+            {"position":2,"number":"2","title":"A Known","length":2000,"artist-credit":[{"name":"Solo"}],
+                "recording":{"id":"11000000-0000-4000-8000-000000000001","title":"A Known","video":false}},
+            {"position":3,"number":"3","title":"B Uncredited","length":4000,
+                "artist-credit":[{"name":"Solo","joinphrase":" feat. "},{"name":"Guest"}],
+                "recording":{"id":"11000000-0000-4000-8000-000000000002","title":"B Uncredited","video":false}}
+        ]}]});
+    let (base,stop,server)=super::super::collection_tests::review_fixture_server(move |request| {
+        let body=if request.starts_with("GET /mb/release/aaaaaaaa-") {mb.to_string()}
+        else if request.starts_with("POST /v1/chat/completions ") {
+            let envelope:Value=serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let packet:Value=serde_json::from_str(envelope["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let selected=packet["candidates"].as_array().unwrap().iter()
+                .find(|r|r["provider"]=="musicbrainz").unwrap()["index"].clone();
+            reply(json!({"candidate":selected,"genre":null,"year":null,"discOrder":[],"trackGenres":[]}))
+        }else {json!({"count":0,"artists":[],"recordings":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string()};
+        ("200 OK".into(),body)
+    });
+    let result=year_context::REPLAY.scope(BTreeMap::new(),version_genre_context::REPLAY.scope(
+        BTreeMap::new(),run(&root,&album,&queue,&base))).await;
+    drop(stop);let requests=server.join().unwrap();
+    assert_eq!(requests.iter().filter(|r|r.starts_with("POST /v1/chat/completions ")).count(),1);
+    let accepted=read_track_metadata_without_lyrics(&known).unwrap();
+    assert_eq!((accepted.track_number,accepted.year.as_deref()),(Some(2),Some("2002")));
+    let rejected=read_track_metadata_without_lyrics(&uncredited).unwrap();
+    assert_eq!((rejected.track_number,rejected.year.as_deref()),(Some(1),None),
+        "a missing guest rejects only that occurrence; neither its position nor date is authority");
+    let remaining=read_track_metadata_without_lyrics(&demo).unwrap();
+    assert_eq!((remaining.track_number,remaining.year.as_deref()),(Some(3),None),
+        "rejected remote position3 must not remain reserved and force this local assignment to4");
+    assert_eq!(rejected.artist.as_deref(),Some("Solo"));
+    assert_eq!(rejected.comment.as_deref(),Some("preserve sentinel"));
+    assert_eq!(crate::commands::mutations::track_payload_digest(&uncredited).unwrap(),payload);
+    let decisions=serde_json::to_value(&result.field_review).unwrap();
+    assert!(decisions.as_array().unwrap().iter().any(|r|r["fileName"]=="B Uncredited.wav"
+        &&r["field"]=="trackNumber"&&r["origin"]=="localOrdering"&&r["status"]=="applied"));
+    assert!(!decisions.as_array().unwrap().iter().any(|r|r["fileName"]=="B Uncredited.wav"
+        &&r["origin"]=="aiSelectedEdition"&&r["status"]=="applied"));
+}
+
+#[tokio::test]
+async fn tied_groups_keep_local_order_and_genre_but_hold_unsupported_years() {
     let root = super::super::tests::temp_root();
     let album = root.join("Solo/Studio Sessions");
     let queue = WriteQueue::default();
@@ -1259,11 +1310,11 @@ async fn tied_groups_and_year_use_model_provenance_only_for_blank_fields() {
     for (path, disc) in [(a, 2), (b, 1)] {
         let tags = read_track_metadata_without_lyrics(&path).unwrap();
         assert_eq!(tags.disc_number, Some(disc), "{:?}", result.field_review);
-        assert_eq!(tags.year.as_deref(), Some("2003"));
+        assert_eq!(tags.year,None,"a model album year without a bound source must remain held");
         assert_eq!(tags.genre.as_deref(), Some("Jazz"));
     }
     let decisions = serde_json::to_value(result.field_review).unwrap();
-    for field in ["discNumber", "year", "genre"] {
+    for field in ["discNumber", "genre"] {
         let origin = if field == "discNumber" {
             "localOrdering"
         } else {
@@ -1371,7 +1422,7 @@ fn unresolved_competing_media_prevent_a_local_disc_default() {
 }
 
 #[tokio::test]
-async fn a_complete_single_track_context_can_receive_a_labelled_year_estimate() {
+async fn a_complete_single_track_context_holds_an_unsupported_shared_year() {
     let root=super::super::tests::temp_root();let album=root.join("Solo/Sessions");
     let queue=WriteQueue::default();let path=make_track(&queue,&album,"Song","Sessions","Solo",2,false).await;
     write_track_queued(&queue,path.clone(),serde_json::from_value(json!({
@@ -1384,11 +1435,87 @@ async fn a_complete_single_track_context_can_receive_a_labelled_year_estimate() 
     });
     let result=run(&root,&album,&queue,&base).await;
     drop(stop);server.join().unwrap();
-    assert_eq!(read_track_metadata_without_lyrics(&path).unwrap().year.as_deref(),Some("2013"),
-        "a single-track release has album/title/duration context; the user's estimate policy does not require two files");
-    assert!(result.field_review.iter().any(|r|r.field==Field::Year&&r.status=="applied"&&json!(r)["origin"]=="modelEstimate"));
+    assert_eq!(read_track_metadata_without_lyrics(&path).unwrap().year,None,
+        "album/title/duration alone cannot support a date under the user's hold-unsupported-years policy");
+    assert!(!result.field_review.iter().any(|r|r.field==Field::Year&&r.status=="applied"));
     let data=read_track_metadata_without_lyrics(&path).unwrap();
     assert_eq!(data.artist.as_deref(),Some("Solo"));assert_eq!(data.genre.as_deref(),Some("Rock"));
+}
+
+#[tokio::test]
+async fn quality_closure_unreferenced_year_rationale_cannot_write_a_date() {
+    for reference in [Value::Null,json!(999)] {
+        let root=super::super::tests::temp_root();let album=root.join("Solo/Sessions");
+        let queue=WriteQueue::for_profile(&root.join("profile"),None).unwrap();
+        let path=make_track(&queue,&album,"Different Arrangement","Sessions","Solo",2,false).await;
+        write_track_queued(&queue,path.clone(),serde_json::from_value(json!({
+            "albumArtist":"Solo","discNumber":1,"trackNumber":1,"genre":"Rock"})).unwrap()).await.unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let (base,stop,server)=super::super::collection_tests::review_fixture_server(move |request| {
+            let body=if request.starts_with("POST /v1/chat/completions ") {
+                reply(json!({"candidate":null,"genre":null,"year":"2006","discOrder":[],"trackGenres":[],
+                    "trackYears":[{"track":0,"year":"2004","ref":reference,
+                        "interpretation":"recording-first-release",
+                        "basis":"Discogs release 256205 (2004) includes Naughty Girl (Instrumental) with matching title and duration; earliest documented compatible recording."}]}))
+            } else {json!({"count":0,"artists":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string()};
+            ("200 OK".into(),body)
+        });
+        let result=run(&root,&album,&queue,&base).await;drop(stop);server.join().unwrap();
+        assert_eq!(read_track_metadata_without_lyrics(&path).unwrap().year,None,
+            "the retained wrong-arrangement rationale is prose, not a bound source; a shared year cannot rescue it");
+        assert_eq!(std::fs::read(&path).unwrap(),before,"unsupported year must not cause a native media write");
+        assert!(result.field_review.iter().any(|r|r.field==Field::Year&&json!(r)["reason"]=="unsupported_year_source"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the explicit six-case retained-input manifest; disposable copies only"]
+async fn quality_closure_six_retained_year_claims_hold_on_fresh_copies() {
+    use sha2::{Digest,Sha256};
+    let manifest=std::env::var("SOUNDROBE_YEAR_CASES").expect("explicit bounded manifest");
+    let cases:Value=serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    let cases=cases.as_array().unwrap();assert_eq!(cases.len(),6);
+    let root=super::super::tests::temp_root();
+    let queue=WriteQueue::for_profile(&root.join("profile"),None).unwrap();
+    let mut results=Vec::new();
+    for(index,case)in cases.iter().enumerate(){
+        let source=PathBuf::from(case["source"].as_str().unwrap());
+        let original=std::fs::read(&source).unwrap();
+        assert_eq!(format!("{:x}",Sha256::digest(&original)),case["inputSha256"]);
+        let album=root.join(format!("case-{index}"));std::fs::create_dir_all(&album).unwrap();
+        let path=album.join(source.file_name().unwrap());std::fs::copy(&source,&path).unwrap();
+        let before=read_track_metadata_without_lyrics(&path).unwrap();assert!(before.year.is_none());
+        let payload=crate::commands::mutations::track_payload_digest(&path).unwrap();
+        let calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));let count=calls.clone();
+        let mut choice=case["actualModelChoice"].clone();assert!(choice["ref"].is_null());choice["track"]=json!(0);
+        let(base,stop,server)=super::super::collection_tests::review_fixture_server(move|request|{
+            let body=if request.starts_with("POST /v1/chat/completions "){
+                let envelope:Value=serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                if envelope["response_format"]["json_schema"]["name"]=="AlbumFirstFallback" {
+                    count.fetch_add(1,Ordering::SeqCst);
+                    reply(json!({"candidate":null,"genre":null,"year":null,"discOrder":[],"albumCredit":null,
+                        "trackGenres":[],"trackYears":[choice]}))
+                }else{json!({"choices":[{"message":{"content":"{\"leads\":[]}"}}]}).to_string()}
+            }else{json!({"count":0,"artists":[],"recordings":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string()};
+            ("200 OK".into(),body)
+        });
+        let result=year_context::REPLAY.scope(BTreeMap::new(),version_genre_context::REPLAY.scope(
+            BTreeMap::new(),run(&root,&album,&queue,&base))).await;
+        drop(stop);server.join().unwrap();assert_eq!(calls.load(Ordering::SeqCst),1,"exercise actual ordinary model response consumption");
+        let after=read_track_metadata_without_lyrics(&path).unwrap();assert!(after.year.is_none());
+        assert_eq!(after.title,before.title);assert_eq!(after.artist,before.artist);assert_eq!(after.artists,before.artists);
+        assert_eq!(after.album,before.album);assert_eq!(after.genre,before.genre);assert_eq!(after.comment,before.comment);
+        if before.album_artist.is_some(){assert_eq!(after.album_artist,before.album_artist);}
+        if before.track_number.is_some(){assert_eq!(after.track_number,before.track_number);}
+        if before.disc_number.is_some(){assert_eq!(after.disc_number,before.disc_number);}
+        assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(),payload);
+        assert_eq!(std::fs::read(&source).unwrap(),original);
+        assert!(!result.field_review.iter().any(|r|r.field==Field::Year&&r.status=="applied"));
+        results.push(json!({"case":index,"inputSha256":case["inputSha256"],"yearHeld":true,
+            "originalUnchanged":true,"audioUnchanged":true,"modelResponsesConsumed":calls.load(Ordering::SeqCst)}));
+    }
+    std::fs::write(root.join("results.json"),serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+    println!("Retained year-copy results: {}",root.join("results.json").display());
 }
 
 #[tokio::test]
@@ -2966,7 +3093,7 @@ async fn ordinary_large_worklist_fits_a_typed_recommendation_without_repair() {
     assert_eq!(model["yearEstimates"].as_array().unwrap().len(), 23);
     for (index, (path, payload)) in files.iter().zip(payloads).enumerate() {
         let tags = read_track_metadata_without_lyrics(path).unwrap();
-        assert_eq!(tags.year.as_deref(), Some("2004"));
+        assert_eq!(tags.year,None,"complete catalogues without dates cannot support the model year");
         assert_eq!(tags.genre.as_deref(), Some(if index >= 15 { "Folk" } else { "Jazz" }));
         assert_eq!(tags.artist.as_deref(), Some("Sol Ensemble"));
         assert_eq!(tags.comment.as_deref(), Some("preserve sentinel"));
@@ -3474,10 +3601,10 @@ async fn initial_packet_admission_reuses_lossless_catalogues_before_holding_year
     drop(stop);server.join().unwrap();
     assert_eq!(captured.lock().unwrap().len(),2);
     assert_eq!(result.field_review.iter().filter(|row|row.field==Field::Year && row.status=="applied"
-        && serde_json::to_value(row).unwrap()["origin"]=="modelEstimate").count(),14,"the admitted controlled answer must use the shared field writer");
+        && serde_json::to_value(row).unwrap()["origin"]=="modelEstimate").count(),0,"admission preserves evidence but cannot authorize an unsupported model year");
     for track in &groups[0].tracks {
         let after = read_track_metadata_without_lyrics(&track.bound.path).unwrap();
-        assert_eq!(after.year.as_deref(),Some("2003"));
+        assert_eq!(after.year,None,"lossless admission does not turn an unbound date proposal into evidence");
         assert_eq!(after.artist,track.data.artist);assert_eq!(after.genre,track.data.genre);
         assert_eq!(after.comment,track.data.comment);assert_eq!(after.track_number,track.data.track_number);
         assert_eq!(crate::commands::mutations::track_payload_digest(&track.bound.path).unwrap(),

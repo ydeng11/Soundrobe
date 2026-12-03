@@ -66,13 +66,8 @@ pub(super) fn pair(local: &TrackCandidate, remote: &TrackCandidate) -> bool {
     } else {
         remote.provider_performer_entities.clone()
     };
-    local
-        .first()
-        .zip(remote.first())
-        .is_some_and(|(a, b)| exact_artist_identity(a, b))
-        && local
-            .iter()
-            .all(|a| remote.iter().any(|b| exact_artist_identity(a, b)))
+    !local.is_empty() && local.len() == remote.len()
+        && local.iter().zip(&remote).all(|(a, b)| exact_artist_identity(a, b))
 }
 
 pub(super) fn map(
@@ -540,6 +535,15 @@ mod tests {
         let mut guest = local.clone();
         guest.artists = vec!["Solo".into(), "Guest".into()];
         assert!(!pair(&guest, &local));
+        assert!(!pair(&local, &guest),
+            "a missing local guest credit cannot authorize the featured catalogue occurrence");
+        let mut ordered = local.clone();
+        ordered.artists = vec!["Solo".into(), "Guest A".into(), "Guest B".into()];
+        let mut reversed = ordered.clone();
+        reversed.provider_performer_entities = vec!["Solo".into(), "Guest B".into(), "Guest A".into()];
+        assert!(!pair(&ordered, &reversed), "ordered credits are occurrence evidence, not a set");
+        reversed.provider_performer_entities = ordered.artists.clone();
+        assert!(pair(&ordered, &reversed), "complete agreeing credits remain eligible");
         let mut a = local.clone();
         a.musicbrainz_track_id = Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into());
         let mut b = local;

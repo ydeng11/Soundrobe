@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Closest-edition matching keeps fields unresolved when a catalogue recording adds a guest performer or changes the order of captured credits.
+
+- Auto-tag leaves unsupported years blank instead of accepting an unsourced model date, and explains when a year lacks supporting evidence.
+
+- Editing unrelated MP3 tags preserves existing artist-list and custom text frame order, including unchanged frame bytes when the ID3 version and frame flags remain compatible.
+- Auto-tag recognizes Discogs' numbered artist-profile suffixes when matching remix credits. A configured base model can propose exact remix-product URLs for independent validation, and missing arrangement context remains visible without hosted search.
+
 - Album auto-tag can reuse complete catalogue evidence within the research request limit before holding an initially oversized album.
 
 - Album-first genre fallback treats distributor catalogue classifications as track-local context, independent of edition selection, and records why a bound label still leaves a genre unresolved.

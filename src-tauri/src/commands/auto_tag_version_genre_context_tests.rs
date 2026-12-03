@@ -107,6 +107,47 @@ fn review_repair_release(names: &[&str]) -> Value {
 }
 
 #[tokio::test]
+async fn quality_closure_discogs_numeric_artist_suffix_is_not_a_remix_name_word() {
+    let bound=binding();
+    let local=target(&bound,"Glass Harbour (Rowan Remix)","Glass Harbour","Arlen Lake",370.678);
+    for (name,id,accepted) in [("Rowan (5)",19,true),("Rowan (5)",0,false),
+        ("Rowan (Live)",19,false),("Rowan 5",19,false),("Other (5)",19,false),
+        ("Rowan (1)",19,false),("Rowan (0)",19,false)] {
+        let mut body=review_repair_release(&[name]);
+        body["tracklist"][0]["title"]=json!("Glass Harbour (Rowan Remix)");
+        body["tracklist"][0]["extraartists"][0]["id"]=json!(id);
+        let candidate=review_repair_candidate(body,"42").await;
+        let context=catalog_context(&local,&candidate);
+        assert_eq!(context.is_some(),accepted,"only a numbered Discogs profile suffix is non-musical: {name}/{id}");
+        if let Some(context)=context {
+            assert_eq!(context.source["remixCredits"][0]["name"],name);
+            assert_eq!(context.source["remixCredits"][0]["id"],id);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the retained public Discogs response; zero upstream calls"]
+async fn quality_closure_retained_kito_arrangement_context() {
+    let path=std::env::var("SOUNDROBE_KITO_RESPONSE").unwrap();
+    let raw=std::fs::read_to_string(path).unwrap();
+    assert_eq!(format!("{:x}",Sha256::digest(raw.as_bytes())),"d2bccf56d9a9b11a367c6f423f37c1cc69500ff490a40c5ebd6bb1b8a35cfd43");
+    let candidate=retained_programme_candidate(&raw,"7782793").await;
+    let bound=binding();
+    let local=target(&bound,"Run the World (Girls) (Kito remix)","Run The World (Girls)","Beyoncé",217.287);
+    let found=catalog_context(&local,&candidate).expect("retained exact 3:37 Kito row supplies broad release context");
+    assert_eq!(found.source["position"],"1");
+    assert_eq!(found.source["remixCredits"][0]["name"],"Kito (5)");
+    assert_eq!(found.source["remixCredits"][0]["id"],1407300);
+    assert_eq!(found.values,vec!["Electronic","Hip Hop","Funk / Soul"]);
+    assert_eq!(found.source["classificationScope"],"compatible_arrangement_release_family_estimate_not_original_pressing");
+    for (title,seconds) in [("Run the World (Girls) (Other remix)",217.287),
+        ("Run the World (Girls) (Kito dub)",217.287),("Run the World (Girls) (Kito remix)",384.836)] {
+        assert!(catalog_context(&target(&bound,title,"Run The World (Girls)","Beyoncé",seconds),&candidate).is_none());
+    }
+}
+
+#[tokio::test]
 async fn review_repair_exact_caption_cannot_hide_a_wrong_explicit_remix_credit() {
     let candidate=review_repair_candidate(review_repair_release(&["Different Person"]),"42").await;
     let bound=binding();let local=target(&bound,"Glass Harbour (Rowan Vale & North Cape Remix)","Glass Harbour","Arlen Lake",370.678);
@@ -235,13 +276,18 @@ async fn hosted_routing_repair_schema_keeps_exact_noncontiguous_local_identifier
 
 #[tokio::test]
 async fn hosted_routing_repair_ordinary_schema_guides_the_actual_lead_to_a_verified_fill() {
-    hosted_routing_repair_ordinary(true).await;
+    hosted_routing_repair_ordinary(true,true).await;
 }
 #[tokio::test]
 async fn hosted_routing_repair_ordinary_never_remaps_the_actual_invalid_identifier() {
-    hosted_routing_repair_ordinary(false).await;
+    hosted_routing_repair_ordinary(false,true).await;
 }
-async fn hosted_routing_repair_ordinary(follow_schema: bool) {
+#[tokio::test]
+async fn quality_closure_base_model_can_propose_a_fetched_exact_dub_product() {
+    hosted_routing_repair_ordinary(true,false).await;
+    hosted_routing_repair_ordinary(false,false).await;
+}
+async fn hosted_routing_repair_ordinary(follow_schema: bool, hosted: bool) {
     let root=crate::commands::auto_tag::tests::temp_root();
     let album=root.join("Beyoncé/Single Ladies (Put A Ring On It)");let queue=WriteQueue::default();
     let path=super::super::paired_tests::make_track(&queue,&album,"Single Ladies (Put A Ring On It Escape _ Dom Capello Dub)",
@@ -259,6 +305,10 @@ async fn hosted_routing_repair_ordinary(follow_schema: bool) {
             let envelope:Value=serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
             match envelope["response_format"]["json_schema"]["name"].as_str().unwrap() {
                 "AlbumFirstGenreDiscovery"=>{
+                    if !hosted {
+                        assert_eq!(envelope["model"],"scripted/album-first");
+                        assert!(envelope.get("plugins").is_none(),"a base-model URL lead must not enable paid hosted search");
+                    }
                     let mut response=actual.clone();
                     let allowed=&envelope["response_format"]["json_schema"]["schema"]["properties"]["leads"]["items"]["properties"]["track"]["enum"];
                     if follow_schema && allowed==&json!([0]) {response["leads"][0]["track"]=json!(0);}
@@ -279,7 +329,7 @@ async fn hosted_routing_repair_ordinary(follow_schema: bool) {
     let cache=CacheState::new_in(root.join("cache"));assert!(cache.initialize(None));
     let result=REPLAY.scope(replay,resolve_and_apply_album(&album,&AutoTagConfig{album_first_fallback:true,remote_lookup_enabled:Some(true),
         discogs_enabled:Some(true),llm_api_key:Some("test-only".into()),llm_base_url:Some(format!("{base}/v1")),llm_provider:Some("openai".into()),
-        llm_model:Some("scripted/album-first:online".into()),..Default::default()},
+        llm_model:Some(if hosted{"scripted/album-first:online"}else{"scripted/album-first"}.into()),..Default::default()},
         AutoTagServices{providers:&providers,cache:&cache,queue:&queue,alias_file:&root.join("aliases.json")},&AtomicBool::new(false),|_,_|{},|_,_,_|{})).await.unwrap();
     drop(stop);server.join().unwrap();let after=read_track_metadata_without_lyrics(&path).unwrap();
     assert_eq!(after.genre.as_deref(),if follow_schema{Some("Electronic")}else{None},
@@ -700,6 +750,13 @@ async fn quality_four_catalog_case(case: &str) {
     super::super::paired_tests::make_track(&queue,&album,"Glass Harbour (Rowan Vale & North Cape Remix)","Glass Harbour","Arlen Lake",4,false).await;
     let name=case.to_owned();
     let (base,stop,server)=crate::commands::auto_tag::collection_tests::review_fixture_server(move |request| {
+        if request.starts_with("POST /v1/chat/completions ") {
+            let envelope:Value=serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(envelope["response_format"]["json_schema"]["name"],"AlbumFirstGenreDiscovery");
+            assert_eq!(envelope["model"],"configured/deepseek");
+            assert!(envelope.get("plugins").is_none());
+            return ("200 OK".into(),json!({"choices":[{"message":{"content":"{\"leads\":[]}"}}]}).to_string());
+        }
         if name=="failed" {return ("429 Too Many Requests".into(),"rate limited".into());}
         let body=if request.starts_with("GET /database/search?") {
             if name=="no_match"{json!({"pagination":{"items":0,"pages":0},"results":[]})}else{json!({"pagination":{"items":1,"pages":1},"results":[{"id":42,"title":"Arlen Lake - Glass Harbour","type":"release"}]})}
@@ -723,7 +780,11 @@ async fn quality_four_catalog_case(case: &str) {
     assert!(found.held.is_empty(),"a bounded no-match or failure cannot revoke authorized contextual genre estimates");
     if case!="valid" {
         assert!(found.contexts.is_empty());
-        if ["disabled","cancelled"].contains(&case) {assert!(requests.is_empty());}
+        assert_eq!(found.diagnostic["unresolvedTracks"],json!([0]),"acquisition failures remain visible even without a hosted-search hold");
+        assert_eq!(found.diagnostic["publicDiscovery"],if case=="cancelled"{"cancelled"}else{"base_model_url_leads_fetched_independently"});
+        if case=="cancelled" {assert!(requests.is_empty());}
+        else {assert_eq!(requests.iter().filter(|r|r.starts_with("POST /v1/chat/completions ")).count(),1);}
+        if case=="disabled" {assert_eq!(requests.len(),1,"disabled Discogs must not receive provider requests");}
         let attempts=found.diagnostic["providerAttempts"].as_array().unwrap();
         if case=="no_match" {assert_eq!(attempts[0]["status"],"no_match");}
         if case=="failed" {assert_eq!(attempts[0]["status"],"unavailable");assert!(attempts[0]["reason"].as_str().is_some());}

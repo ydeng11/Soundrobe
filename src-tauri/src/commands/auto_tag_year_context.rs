@@ -1251,7 +1251,7 @@ mod scope_tests {
         // Failed acquisition is visible, while an actual validated programme
         // forbids borrowing the underlying song year from an unscoped answer.
         for (source, year) in [("unavailable", None), ("invalid", None), ("ambiguous", None),
-            ("wrong_year", None), ("no_source", Some("2008"))] {
+            ("wrong_year", None), ("no_source", None)] {
             ordinary_named_dub("~deepseek/deepseek-v4-flash-latest", source, year).await;
         }
     }

@@ -247,13 +247,20 @@ impl ProviderState {
             .user_agent(USER_AGENT)
             .build()
             .expect("reqwest RustLS client configuration is valid");
-        Self {
+        let state = Self {
             http,
             musicbrainz_base: "https://musicbrainz.org/ws/2".to_string(),
             discogs_base: DISCOGS_BASE.to_string(),
             apple_catalog_base: (!cfg!(test)).then(|| "https://itunes.apple.com".into()),
             artist_cache: Mutex::new(HashMap::new()),
+        };
+        #[cfg(feature = "wdio")]
+        if let Ok(endpoint) = std::env::var("SOUNDROBE_E2E_PROVIDER_BASE") {
+            let base = replay_provider_base(&endpoint).expect("E2E provider must be a literal loopback endpoint");
+            return Self { musicbrainz_base: format!("{base}/mb"), discogs_base: format!("{base}/dg"),
+                apple_catalog_base: None, ..state };
         }
+        state
     }
 
     #[cfg(test)]
@@ -8471,4 +8478,27 @@ mod tests {
 
         assert_eq!(context.retry_delay(0, Some(60)), Duration::from_secs(60));
     }
+}
+
+#[cfg(test)]
+mod e2e_endpoint_tests {
+    #[test]
+    fn replay_endpoint_cannot_escape_loopback_or_smuggle_a_path() {
+        assert_eq!(super::replay_provider_base("http://127.0.0.1:12345"), Ok("http://127.0.0.1:12345".into()));
+        for invalid in ["https://127.0.0.1:12345", "http://example.com:12345", "http://127.0.0.1", "http://user:password@127.0.0.1:12345", "http://127.0.0.1:12345/mb", "http://127.0.0.1:12345?x=1", "http://127.0.0.1:12345#x"] {
+            assert!(super::replay_provider_base(invalid).is_err(), "{invalid}");
+        }
+    }
+}
+
+// Only the explicitly built E2E app accepts this transport override.
+#[cfg(any(test, feature = "wdio"))]
+fn replay_provider_base(value: &str) -> Result<String, &'static str> {
+    let url = reqwest::Url::parse(value).map_err(|_| "invalid replay URL")?;
+    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1")
+        || url.port().is_none_or(|port| port == 0) || !url.username().is_empty()
+        || url.password().is_some() || url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err("replay URL must be a bare literal loopback origin");
+    }
+    Ok(value.trim_end_matches('/').into())
 }
