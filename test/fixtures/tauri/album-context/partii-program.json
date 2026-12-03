@@ -1,0 +1,21 @@
+{
+  "albumid": "3991508",
+  "name": "Part&nbsp;II&nbsp;(On&nbsp;The&nbsp;Run)&nbsp;[Solo&nbsp;Version]&nbsp;-&nbsp;Single",
+  "artist": "Beyoncé",
+  "pub": "2013-07-07",
+  "hts_img": "https://img3.kuwo.cn/star/albumcover/240/s4s4/12/3644551994.jpg",
+  "info": "",
+  "songnum": "1",
+  "musiclist": [
+    {
+      "albumId": 3991508,
+      "musicrid": "3419719",
+      "songname": "Part&nbsp;II&nbsp;(On&nbsp;The&nbsp;Run)&nbsp;(Solo&nbsp;Version)",
+      "artist": "Beyoncé",
+      "duration": "300",
+      "track": "1",
+      "MINFO": "level:h,bitrate:100,format:ogg,size:3.25Mb;level:s,bitrate:48,format:aac,size:1.75Mb;level:h,bitrate:128,format:mp3,size:4.59Mb",
+      "releasedate": "2013-07-07"
+    }
+  ]
+}

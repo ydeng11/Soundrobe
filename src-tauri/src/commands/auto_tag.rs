@@ -51,6 +51,12 @@ use super::track_matcher::{
     MatchEvidence, MatchedCandidate, SkipKind,
 };
 
+#[path = "auto_tag_field_sources.rs"]
+mod field_sources;
+
+#[path = "auto_tag_fields.rs"]
+pub mod fields;
+
 #[path = "auto_tag_editions.rs"]
 pub(super) mod editions;
 
@@ -83,6 +89,10 @@ pub struct RecordingSource {
 }
 
 impl RecordingSource {
+    fn content_sha256(&self) -> &str {
+        &self.fingerprint
+    }
+
     pub(crate) fn capture(path: &Path) -> Result<Self, ApiError> {
         Self::capture_into(path, None)
     }
@@ -600,7 +610,7 @@ pub fn build_lookup_request(album_path: &Path) -> Result<LookupRequest, ApiError
     .expect("valid CD subfolder regex")
     .is_match(supplied_folder);
     // Extract disc number from folder suffix like "CD1", "Disc 2", "(CD1)", "挑信 CD1".
-    let selected_disc_number = Regex::new(r"(?i)(?:cd|disc|disk)\s*(\d+)")
+    let selected_disc_number = Regex::new(r"(?i)(?:cd|disc|disk|ディスク)\s*(\d+)")
         .expect("valid disc number regex")
         .captures(supplied_folder)
         .and_then(|c| c.get(1))
@@ -1119,6 +1129,42 @@ pub(crate) fn split_collaborative_artists(
     }
 }
 
+/// Ordered comparison credit for research; never rewrites the captured display tags.
+fn validated_recording_credit(artist: Option<&str>, artists: &[String]) -> Option<Vec<String>> {
+    if artists.len() > 24
+        || artists
+            .iter()
+            .any(|s| s.trim().is_empty() || s.len() > 400 || s.chars().any(char::is_control))
+        || artist.is_some_and(|s| s.len() > 400 || s.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let scalar = artist
+        .filter(|s| !s.trim().is_empty())
+        .map(crate::infra::text::comparison_text)
+        .into_iter()
+        .collect::<Vec<_>>();
+    let structured = artists
+        .iter()
+        .map(|s| crate::infra::text::comparison_text(s))
+        .collect::<Vec<_>>();
+    let names = crate::state::providers::split_artist_name_occurrences(&structured);
+    let display = crate::state::providers::split_artist_name_occurrences(&scalar);
+    if names.is_empty() {
+        return (!display.is_empty()).then_some(display);
+    }
+    let same = |a: &str, b: &str| exact_artist_identity(a, b);
+    if !display.is_empty()
+        && (!display.iter().all(|d| names.iter().any(|n| same(d, n)))
+            || display.len() > 1
+                && (display.len() != names.len()
+                    || !display.iter().zip(&names).all(|(a, b)| same(a, b))))
+    {
+        return None;
+    }
+    Some(names)
+}
+
 fn candidate_priority(candidate: &AlbumCandidate) -> i8 {
     match candidate.source {
         LookupSource::Musicbrainz if candidate.musicbrainz_album_id.is_some() => return -1,
@@ -1550,6 +1596,7 @@ pub(crate) fn musicbrainz_candidate(album: ProviderAlbum) -> AlbumCandidate {
         tracks: album
             .tracks
             .into_iter()
+            .filter(|track| !crate::state::providers::is_video_medium(track.media_type.as_deref()))
             .map(|track| TrackCandidate {
                 title: track.title,
                 match_titles: track.match_titles,
@@ -1561,6 +1608,7 @@ pub(crate) fn musicbrainz_candidate(album: ProviderAlbum) -> AlbumCandidate {
                 track_number: track.track_number,
                 track_total: track.track_total,
                 disc_number: track.disc_number,
+                media_type: track.media_type,
                 musicbrainz_track_id: track.recording_id,
                 length: track.length,
                 ..TrackCandidate::default()
@@ -2648,6 +2696,17 @@ fn album_content_candidate(
     } else {
         selected
     };
+    let release_is_partial = album_coverage(&content_request, Some(&selected), 0)["releaseTracks"]
+        .as_u64()
+        .is_some_and(|count| count > content_request.tracks.len() as u64);
+    let would_invent_disc = request.selected_disc_number.is_none()
+        && request
+            .tracks
+            .iter()
+            .any(|track| track.disc_number.is_none());
+    if release_is_partial && would_invent_disc {
+        return Ok(None);
+    }
     let genre_source_track_binding = genre_source_track_binding(&content_request, &selected);
     let genre_source_release_id = genre_source_track_binding
         .as_ref()
@@ -2709,8 +2768,7 @@ fn album_content_candidate(
                     .or(Some(request.tracks.len() as u32)),
                 disc_number: request.tracks[index]
                     .disc_number
-                    .or(request.selected_disc_number)
-                    .or(Some(1)),
+                    .or(request.selected_disc_number),
                 disc_total: request.tracks[index].disc_total,
                 length: request.tracks[index].length,
                 ..Default::default()
@@ -2738,7 +2796,7 @@ fn album_content_candidate(
             album_artists,
             artist: Some(artist.clone()),
             artists: vec![artist],
-            year: request.year_hint.clone().or(selected.year),
+            year: None,
             genre: protected.genre,
             tracks,
             source: selected.source,
@@ -3706,6 +3764,8 @@ pub struct AutoTagRunResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completion_basis: Option<&'static str>,
     pub written: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub field_review: Vec<fields::FieldReviewResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3734,6 +3794,7 @@ impl Default for AutoTagRunResult {
             candidate: None,
             completion_basis: None,
             written: 0,
+            field_review: Vec::new(),
             reason_code: None,
             diagnostics: Vec::new(),
             provider_attempts: Vec::new(),
@@ -3757,6 +3818,7 @@ fn diagnostic_configuration(config: &AutoTagConfig) -> serde_json::Value {
         "acoustidConfigured": config.acoustid_api_key.as_deref().is_some_and(|key| !key.is_empty()),
         "remoteLookupEnabled": config.remote_lookup_enabled != Some(false),
         "discogsEnabled": config.discogs_enabled != Some(false),
+        "albumFirstFallback": config.album_first_fallback,
         "discogsConfigured": config.discogs_token.as_deref().is_some_and(|key| !key.is_empty()),
         "chineseScript": config.chinese_script,
         "clearTagsEnabled": config.clear_tags_enabled,
@@ -3930,6 +3992,7 @@ fn providers_confirmed_no_match(
         && acoustid_attempt.is_none_or(|attempt| attempt.status == ProviderAttemptStatus::NoMatch)
 }
 
+#[derive(Clone, Copy)]
 pub struct AutoTagServices<'a> {
     pub providers: &'a ProviderState,
     pub cache: &'a CacheState,
@@ -5209,6 +5272,35 @@ pub(crate) async fn resolve_and_apply_album_with_retry_context(
     .await
 }
 
+#[cfg(any(feature = "server", feature = "desktop"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn resolve_or_review_album(
+    album_path: &Path,
+    field_review: Option<fields::FieldReviewRequest>,
+    config: &AutoTagConfig,
+    services: AutoTagServices<'_>,
+    cancelled: &AtomicBool,
+    retry_contexts: Option<AutoTagRetryContexts>,
+    review_intent: impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
+    progress: impl FnMut(u64, &str),
+    report: impl FnMut(&'static str, String, Option<serde_json::Value>),
+) -> Result<AutoTagRunResult, ApiError> {
+    if let Some(request) = field_review {
+        return fields::review_album(album_path, request, services.queue, cancelled).await;
+    }
+    resolve_and_apply_album_with_review_intent(
+        album_path,
+        config,
+        services,
+        cancelled,
+        retry_contexts,
+        review_intent,
+        progress,
+        report,
+    )
+    .await
+}
+
 // The server adds one pre-write durability hook to the established resolver
 // callbacks; keeping it here avoids a parallel tagging path.
 #[allow(clippy::too_many_arguments)]
@@ -5219,14 +5311,17 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
     cancelled: &AtomicBool,
     retry_contexts: Option<AutoTagRetryContexts>,
     review_intent: impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
-    progress: impl FnMut(u64, &str),
-    report: impl FnMut(&'static str, String, Option<serde_json::Value>),
+    mut progress: impl FnMut(u64, &str),
+    mut report: impl FnMut(&'static str, String, Option<serde_json::Value>),
 ) -> Result<AutoTagRunResult, ApiError> {
     // Check before provider calls. Each actual mutation reacquires its target
     // lease under WriteQueue, so a busy library cannot bypass target admission.
     services.queue.admit_album(album_path)?;
     let request = build_lookup_request(album_path)?;
     checkpoint_evidence(serde_json::json!({"configuration": diagnostic_configuration(config), "localFiles":request.tracks.len()})).map_err(ApiError::Message)?;
+    let mut evidence = field_sources::CatalogEvidence::default();
+    let field_retry = retry_contexts.as_ref().map(|contexts| contexts.musicbrainz.clone());
+    let research_retry = retry_contexts.clone();
     let mut result = resolve_and_apply_album_with_acoustid_override(
         album_path,
         config,
@@ -5235,16 +5330,103 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
         retry_contexts,
         review_intent,
         None,
-        progress,
-        report,
+        Some(&mut evidence),
+        &mut progress,
+        &mut report,
     )
     .await?;
+    if config.album_first_fallback {
+        return album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await;
+    }
     finalize_album_coverage(&request, &mut result, cancelled.load(Ordering::Acquire));
+    if config.remote_lookup_enabled != Some(false)
+        && result.outcome == AutoTagOutcome::NeedsReview
+        && !cancelled.load(Ordering::Acquire)
+    {
+        let hard_hold = match result.reason_code.as_deref() {
+            Some("duplicate_metadata_conflict" | "provider_credit_conflict" | "recording_conflict"
+                | "recording_readback_conflict" | "basic_tag_clear_conflict") => Some("album_evidence_conflict"),
+            _ if result.written > 0 => Some("requires_review_after_album_write"),
+            _ => None,
+        };
+        let (mut observations, hold_reason, mut year_anchors) = if let Some(reason) = hard_hold {
+            (Vec::new(), reason, Vec::new())
+        } else {
+            progress(9, "Gathering field evidence from provider tracklists...");
+            let collected = field_sources::gather(album_path, &evidence, &services, cancelled, field_retry).await;
+            result.diagnostics.push(collected.diagnostic);
+            (collected.observations, collected.hold_reason, collected.year_anchors)
+        };
+        let clear = configured_clear_tag_ids(config);
+        observations.retain(|observation| !clear.iter().any(|field| observation.field.is_id(field)));
+        let mut research_decisions = std::collections::BTreeMap::new();
+        if !year_anchors.is_empty() && !clear.iter().any(|id| fields::Field::Year.is_id(id)) {
+            let anchored = field_sources::research::resolve_year_anchors(
+                &evidence, &year_anchors, services, research_retry.clone(), cancelled,
+            ).await;
+            year_anchors.retain(|anchor| !anchored.decisions.contains_key(&(anchor.file_name.clone(), fields::Field::Year)));
+            observations.retain(|row| !anchored.decisions.contains_key(&(row.file_name.clone(), row.field)));
+            observations.extend(anchored.observations);
+            research_decisions.extend(anchored.decisions);
+            result.diagnostics.push(anchored.diagnostic);
+        }
+        if hard_hold.is_none() && field_sources::research::enabled(config) {
+            let mut preview = fields::review_album(
+                album_path,
+                fields::FieldReviewRequest { apply: false, observations: observations.clone() },
+                services.queue,
+                cancelled,
+            ).await?;
+            for row in &mut preview.field_review {
+                row.explain_missing_evidence(hold_reason, &clear);
+            }
+            preview.field_review.retain(|row| {
+                !clear.iter().any(|id| row.field.is_id(id))
+                    && !research_decisions.contains_key(&(row.file_name.clone(), row.field))
+            });
+            progress(9, "Researching unresolved tag evidence...");
+            let research = field_sources::research::gather(
+                config, &evidence, &year_anchors, &observations, &preview.field_review,
+                services, research_retry, cancelled,
+            ).await;
+            observations.extend(research.observations);
+            for (field, decision) in research.decisions {
+                research_decisions.entry(field).or_insert(decision);
+            }
+            if !research.diagnostic.is_null() {
+                result.diagnostics.push(research.diagnostic);
+            }
+        }
+        if !cancelled.load(Ordering::Acquire) {
+            let review = fields::review_album(
+                album_path,
+                fields::FieldReviewRequest { apply: true, observations },
+                services.queue,
+                cancelled,
+            ).await?;
+            result.written += review.written;
+            result.field_review = review.field_review;
+            for row in &mut result.field_review {
+                row.explain_missing_evidence(hold_reason, &clear);
+                if let Some(research) = research_decisions.remove(&(row.file_name.clone(), row.field)) {
+                    row.attach_research(research);
+                }
+            }
+            if review.written > 0 {
+                result.diagnostics.push(serde_json::json!({
+                    "stage":"automatic_field_review", "writtenFiles": review.written
+                }));
+            }
+        }
+    }
     result.diagnostics.push(
         serde_json::json!({"stage":"configuration", "settings":diagnostic_configuration(config)}),
     );
     Ok(result)
 }
+
+#[path = "auto_tag_album_first.rs"]
+mod album_first;
 
 fn finalize_album_coverage(
     request: &LookupRequest,
@@ -5309,16 +5491,21 @@ async fn resolve_and_apply_album_with_acoustid_override(
     retry_contexts: Option<AutoTagRetryContexts>,
     mut review_intent: impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
     acoustid_override: Option<(&crate::infra::acoustid::AcoustidClient, &Path)>,
+    field_evidence: Option<&mut field_sources::CatalogEvidence>,
     mut progress: impl FnMut(u64, &str),
     mut report: impl FnMut(&'static str, String, Option<serde_json::Value>),
 ) -> Result<AutoTagRunResult, ApiError> {
     progress(1, "Parsing folder hints...");
-    let sources = collect_audio_files(album_path);
+    let album_policy_lookup = config.album_first_fallback && field_evidence.is_some();
+    let (sources, mut request) = if album_policy_lookup {
+        album_first::lookup(album_path, services.queue)?
+    } else {
+        (collect_audio_files(album_path), build_lookup_request(album_path)?)
+    };
     let bindings = sources
         .iter()
         .map(|file| RecordingSource::capture(Path::new(file)))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut request = build_lookup_request(album_path)?;
     if sources.len() != request.tracks.len() {
         return Err(ApiError::Message(
             "audio source coverage changed before lookup".into(),
@@ -5353,9 +5540,14 @@ async fn resolve_and_apply_album_with_acoustid_override(
         let mut nominated = nominated.into_iter().collect::<Vec<_>>();
         nominated.sort_unstable();
         progress(2, "Checking nominated exact FLAC copies...");
+        let evidence_root = if album_policy_lookup && album_path.file_name().and_then(|s| s.to_str()).is_some_and(album_first::cd_label) {
+            album_path.parent().unwrap_or(album_path)
+        } else {
+            album_path
+        };
         request.audio_groups = Some(
             crate::infra::audio_evidence::prove_duplicate_groups(
-                &album_path.canonicalize()?,
+                &evidence_root.canonicalize()?,
                 &lookup_sources(&request).unwrap(),
                 &[nominated],
                 cancelled,
@@ -5424,6 +5616,21 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 }) =>
             {
                 early_acoustid_diagnostics.push(serde_json::json!({"stage":"acoustid", "status":"incomplete", "trackMatches":evidence.track_matches}));
+                early_acoustid_attempt = Some(attempt);
+            }
+            super::auto_tag_acoustid::AcoustidResolution::Recordings { evidence, reason_code, .. }
+                if album_policy_lookup => {
+                if reason_code == "recording_conflict" || evidence.track_matches.iter().any(|row| {
+                    matches!(row.reason.as_deref(), Some("recording_audio_conflict" | "duplicate_comparison_incomplete"))
+                }) {
+                    return Ok(AutoTagRunResult {
+                        reason_code: Some("recording_conflict".into()),
+                        provider_attempts: vec![attempt],
+                        diagnostics: vec![serde_json::json!({"stage":"acoustid","status":"conflict","trackMatches":evidence.track_matches})],
+                        ..AutoTagRunResult::default()
+                    });
+                }
+                early_acoustid_diagnostics.push(serde_json::json!({"stage":"acoustid","status":"recordings_only","trackMatches":evidence.track_matches}));
                 early_acoustid_attempt = Some(attempt);
             }
             result @ super::auto_tag_acoustid::AcoustidResolution::Recordings { .. } => {
@@ -5799,6 +6006,15 @@ async fn resolve_and_apply_album_with_acoustid_override(
     }
     check_cancelled(cancelled)?;
 
+    let ordinary_field_research = field_evidence.is_some() && field_sources::research::enabled(config);
+    if let Some(evidence) = field_evidence {
+        evidence.request = Some(request.clone());
+        evidence.candidates.clone_from(&fresh);
+        if album_policy_lookup {
+            evidence.candidates.extend(early_acoustid_candidate.iter().cloned());
+        }
+        evidence.attempts.clone_from(&provider_attempts);
+    }
     progress(7, "Selecting authoritative metadata...");
     let provider_decision =
         provider_authority_decision(&request, fresh.clone(), &provider_attempts);
@@ -5827,6 +6043,14 @@ async fn resolve_and_apply_album_with_acoustid_override(
             "trackMatches":evidence.track_matches,
             "acceptedMappingIsCurrentRunOnly":true,
         }));
+    }
+    if album_policy_lookup {
+        return Ok(AutoTagRunResult {
+            reason_code: Some("album_first_catalog_collected".into()),
+            provider_attempts,
+            diagnostics: provider_diagnostics,
+            ..AutoTagRunResult::default()
+        });
     }
     let mut candidate = match &provider_decision {
         ProviderAuthorityDecision::Selected(candidate) => Some((**candidate).clone()),
@@ -6030,9 +6254,6 @@ async fn resolve_and_apply_album_with_acoustid_override(
                     ..Default::default()
                 });
             }
-            if clear_tags.iter().any(|tag| tag == "year") {
-                basic.year = None;
-            }
             if clear_tags.iter().any(|tag| tag == "genre") {
                 basic.genre = None;
                 for track in &mut basic.tracks {
@@ -6050,6 +6271,18 @@ async fn resolve_and_apply_album_with_acoustid_override(
             basic = convert_candidate_chinese(&basic, config.chinese_script.as_deref());
             report_genre_fill(genre_outcome, &mut provider_diagnostics, &mut report);
             check_cancelled(cancelled)?;
+            if clear_tags.is_empty() && field_sources::leaves_all_gaps(&request, &basic)? {
+                provider_diagnostics.push(diagnostic);
+                return Ok(AutoTagRunResult {
+                    reason_code: Some("provider_left_gaps".into()),
+                    diagnostics: provider_diagnostics,
+                    provider_attempts,
+                    ..Default::default()
+                });
+            }
+            let clear_year = clear_tags.iter().any(|tag| tag == "year");
+            let clears = |field: &str| clear_tags.iter().any(|tag| tag == field);
+            let before = read_album(album_path)?;
             #[cfg(test)]
             crate::infra::bounded_eval::paired_event(
                 serde_json::json!({"kind":"branch", "name":"album_content"}),
@@ -6096,12 +6329,13 @@ async fn resolve_and_apply_album_with_acoustid_override(
             let validate_readback = true;
             if validate_readback
                 && (written != basic.tracks.len()
+                    || before.tracks.len() != basic.tracks.len()
                     || readback.tracks.len() != basic.tracks.len()
                     || readback
                         .tracks
                         .iter()
-                        .zip(&basic.tracks)
-                        .any(|(actual, expected)| {
+                        .zip(basic.tracks.iter().zip(&before.tracks))
+                        .any(|(actual, (expected, original))| {
                             actual.title != expected.title
                                 || actual.artist != expected.artist
                                 || actual.artists != expected.artists
@@ -6111,7 +6345,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
                                 || actual.track_number != expected.track_number
                                 || actual.track_total != expected.track_total
                                 || actual.disc_number != expected.disc_number
-                                || actual.year != basic.year
+                                || actual.year.as_ref() != if clear_year { None } else { original.year.as_ref() }
                                 || actual.genre.as_ref()
                                     != expected
                                         .genre
@@ -6119,9 +6353,16 @@ async fn resolve_and_apply_album_with_acoustid_override(
                                         .filter(|genre| !genre.trim().is_empty())
                                         .or(basic.genre.as_ref())
                                 || actual.disc_total != expected.disc_total
-                                || actual.musicbrainz_album_id.is_some()
-                                || actual.discogs_release_id.is_some()
-                                || actual.musicbrainz_track_id.is_some()
+                                || actual.musicbrainz_album_id.as_ref()
+                                    != original.musicbrainz_album_id.as_ref().filter(|_| !clears("musicbrainzAlbumId"))
+                                || actual.musicbrainz_artist_id.as_ref()
+                                    != original.musicbrainz_artist_id.as_ref().filter(|_| !clears("musicbrainzArtistId"))
+                                || actual.discogs_release_id.as_ref()
+                                    != original.discogs_release_id.as_ref().filter(|_| !clears("discogsReleaseId"))
+                                || actual.discogs_artist_id.as_ref()
+                                    != original.discogs_artist_id.as_ref().filter(|_| !clears("discogsArtistId"))
+                                || actual.musicbrainz_track_id.as_ref()
+                                    != original.musicbrainz_track_id.as_ref().filter(|_| !clears("musicbrainzTrackId"))
                         }))
             {
                 return Err(ApiError::Message(
@@ -6185,9 +6426,38 @@ async fn resolve_and_apply_album_with_acoustid_override(
     let providers_confirmed_no_match =
         providers_confirmed_no_match(&provider_decision, acoustid_attempt.as_ref());
     let mut ai_failure = None;
-    if candidate.is_none() && providers_confirmed_no_match {
+    if candidate.is_none() && providers_confirmed_no_match && !ordinary_field_research {
         match resolve_tags_via_llm(&request, config, cancelled).await {
-            Ok(ai_candidate) => candidate = Some(ai_candidate),
+            Ok(proposal) => {
+                check_cancelled(cancelled)?;
+                let mut proposal =
+                    convert_candidate_chinese(&proposal, config.chinese_script.as_deref());
+                checkpoint_candidate_review(&mut proposal, &mut review_intent)?;
+                let reason_code = proposal.review_reason();
+                let reason = "Model proposal needs corroborating release evidence";
+                progress(9, reason);
+                report(
+                    "needs_review",
+                    reason.into(),
+                    Some(serde_json::json!({"reasonCode": reason_code})),
+                );
+                provider_diagnostics.push(
+                    serde_json::json!({"stage": "ai_fallback", "reason": reason}),
+                );
+                provider_diagnostics.push(album_coverage(&request, None, 0));
+                return Ok(AutoTagRunResult {
+                    ai_confidence: proposal.confidence,
+                    candidate: Some(proposal),
+                    reason_code: Some(reason_code.into()),
+                    ai_status: Some("review_pending".into()),
+                    ai_threshold: Some(AI_TAG_CONFIDENCE_THRESHOLD),
+                    diagnostics: provider_diagnostics,
+                    provider_attempts,
+                    cleared_tags: configured_clear_tag_labels(config),
+                    kept_tags: configured_kept_tag_labels(config),
+                    ..AutoTagRunResult::default()
+                });
+            }
             Err(error) => ai_failure = Some(error),
         }
         check_cancelled(cancelled)?;
@@ -6263,6 +6533,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             candidate: None,
             completion_basis: None,
             written: 0,
+            field_review: Vec::new(),
             reason_code: Some(reason_code.to_string()),
             diagnostics: provider_diagnostics
                 .into_iter()
@@ -6396,6 +6667,8 @@ async fn resolve_and_apply_album_with_acoustid_override(
     if let Some(receipt) = complete_provider_genre(&request, &mut candidate, &fresh) {
         provider_diagnostics.push(receipt);
     }
+    let leaves_all_gaps = configured_clear_tag_ids(config).is_empty()
+        && field_sources::leaves_all_gaps(&request, &candidate)?;
     for (index, (track, local)) in candidate.tracks.iter_mut().zip(&request.tracks).enumerate() {
         track.source = local.source.clone();
         if local
@@ -6434,12 +6707,11 @@ async fn resolve_and_apply_album_with_acoustid_override(
             ..ArtistIdentity::default()
         },
     );
-    let (candidate, genre_outcome) = if candidate.source == LookupSource::Llm {
-        (candidate, None)
-    } else {
-        fill_genre_if_missing(&candidate, &request, config, cancelled).await
-    };
+    let (candidate, genre_outcome) =
+        fill_genre_if_missing(&candidate, &request, config, cancelled).await;
     report_genre_fill(genre_outcome, &mut provider_diagnostics, &mut report);
+    check_cancelled(cancelled)?;
+
     report(
         "source",
         format!(
@@ -6468,6 +6740,25 @@ async fn resolve_and_apply_album_with_acoustid_override(
     if let Some(review) = super::auto_tag_review::active_review() {
         review.evidence("providerAttempts", serde_json::json!(provider_attempts));
         review.evidence("diagnostics", serde_json::json!(provider_diagnostics));
+    }
+
+    if leaves_all_gaps && (candidate.assisted_genre.is_none() || assistance_withheld) {
+        let reason = "Provider match did not supply any missing fields";
+        progress(9, reason);
+        report(
+            "needs_review",
+            reason.into(),
+            Some(serde_json::json!({"reasonCode": "provider_left_gaps"})),
+        );
+        provider_diagnostics.push(serde_json::json!({"stage":"missing_fields","reason":reason}));
+        return Ok(AutoTagRunResult {
+            authority: Some(candidate.source),
+            candidate: Some(candidate),
+            reason_code: Some("provider_left_gaps".into()),
+            diagnostics: provider_diagnostics,
+            provider_attempts,
+            ..AutoTagRunResult::default()
+        });
     }
 
     // Fetch lyrics before writing tags so both can be written in one pass,
@@ -6562,19 +6853,17 @@ async fn resolve_and_apply_album_with_acoustid_override(
             Some(serde_json::json!({"reasonCode": reason_code})),
         );
     }
-    let ai_status = if candidate.assisted_genre.is_some() {
-        Some("genre_inferred".to_string())
-    } else {
-        (candidate.source == LookupSource::Llm).then(|| "accepted".to_string())
-    };
+    let ai_status = candidate
+        .assisted_genre
+        .as_ref()
+        .map(|_| "genre_inferred".to_string());
     let ai_confidence = candidate.confidence;
-    let ai_threshold =
-        (candidate.source == LookupSource::Llm).then_some(AI_TAG_CONFIDENCE_THRESHOLD);
     provider_diagnostics.push(album_coverage(&request, Some(&candidate), written));
     Ok(AutoTagRunResult {
         completion_basis: None,
         proof_version: None,
         core_receipts: Vec::new(),
+        field_review: Vec::new(),
         outcome,
         authority: Some(candidate.source),
         candidate: Some(candidate),
@@ -6584,7 +6873,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
         provider_attempts,
         ai_status,
         ai_confidence,
-        ai_threshold,
+        ai_threshold: None,
         cleared_tags: configured_clear_tag_labels(config),
         kept_tags: configured_kept_tag_labels(config),
     })
@@ -6684,6 +6973,7 @@ pub(crate) async fn complete_auto_tag_run(
 #[tauri::command]
 pub fn album_auto_tag(
     album_path: String,
+    field_review: Option<fields::FieldReviewRequest>,
     app: AppHandle,
     tasks: State<'_, TaskRegistry>,
 ) -> Result<String, ApiError> {
@@ -6745,8 +7035,9 @@ pub fn album_auto_tag(
         });
         let resolver = super::auto_tag_review::ACTIVE_REVIEW.scope(
             review,
-            resolve_and_apply_album_with_review_intent(
+            resolve_or_review_album(
                 &path,
+                field_review,
                 &config,
                 AutoTagServices {
                     providers: &providers,
@@ -7143,6 +7434,7 @@ async fn apply_recording_resolution(
         completion_basis: complete_core.then_some("verified_track_core"),
         proof_version: Some(1),
         core_receipts,
+        field_review: Vec::new(),
         written,
         authority: (complete_core || written > 0).then_some(LookupSource::Musicbrainz),
         candidate: Some(candidate),
@@ -7401,38 +7693,39 @@ async fn apply_candidate_tags_reported(
     album_fields.insert("albumArtists".into(), serde_json::json!(album_artists));
     // Only write year when the candidate has one; a missing year must not
     // remove an existing YEAR tag (insert_option would emit `null` → Patch::Null).
-    if let Some(year) = &candidate.year {
+    let content_only = candidate.verification.as_deref() == Some("album_content");
+    if let Some(year) = candidate.year.as_ref().filter(|_| !content_only) {
         album_fields.insert("year".into(), year.clone().into());
     }
     if let Some(genre) = &candidate.genre {
         album_fields.insert("genre".into(), genre.clone().into());
     }
-    if candidate.verification.as_deref() == Some("album_content") {
-        // Edition identity remains unresolved. Keep the existing date policy
-        // and omit a guessed disc count; per-file genres are handled below.
-        insert_option(&mut album_fields, "year", &candidate.year);
+    if content_only {
+        // The representative release cannot supply an edition year.
         album_fields.insert("discTotal".into(), serde_json::Value::Null);
     }
-    insert_option(
-        &mut album_fields,
-        "musicbrainzAlbumId",
-        &candidate.musicbrainz_album_id,
-    );
-    insert_option(
-        &mut album_fields,
-        "musicbrainzArtistId",
-        &candidate.musicbrainz_artist_id,
-    );
-    insert_option(
-        &mut album_fields,
-        "discogsReleaseId",
-        &candidate.discogs_release_id,
-    );
-    insert_option(
-        &mut album_fields,
-        "discogsArtistId",
-        &candidate.discogs_artist_id,
-    );
+    if !content_only {
+        insert_option(
+            &mut album_fields,
+            "musicbrainzAlbumId",
+            &candidate.musicbrainz_album_id,
+        );
+        insert_option(
+            &mut album_fields,
+            "musicbrainzArtistId",
+            &candidate.musicbrainz_artist_id,
+        );
+        insert_option(
+            &mut album_fields,
+            "discogsReleaseId",
+            &candidate.discogs_release_id,
+        );
+        insert_option(
+            &mut album_fields,
+            "discogsArtistId",
+            &candidate.discogs_artist_id,
+        );
+    }
 
     let files = collect_audio_files(album_path);
     validate_recording_sources(&files, &candidate.tracks)?;
@@ -7482,12 +7775,12 @@ async fn apply_candidate_tags_reported(
                 insert_number(&mut fields, "trackTotal", track.track_total);
                 insert_number(&mut fields, "discNumber", track.disc_number);
                 insert_number(&mut fields, "discTotal", track.disc_total);
-                if let Some(track_id) = &track.musicbrainz_track_id {
-                    fields.insert("musicbrainzTrackId".into(), track_id.clone().into());
-                } else if candidate.source == LookupSource::Llm
-                    || candidate.verification.as_deref() == Some("album_content")
-                {
-                    fields.insert("musicbrainzTrackId".into(), serde_json::Value::Null);
+                if !content_only {
+                    if let Some(track_id) = &track.musicbrainz_track_id {
+                        fields.insert("musicbrainzTrackId".into(), track_id.clone().into());
+                    } else if candidate.source == LookupSource::Llm {
+                        fields.insert("musicbrainzTrackId".into(), serde_json::Value::Null);
+                    }
                 }
             }
         }
@@ -8575,6 +8868,7 @@ mod tests {
             None,
             |_| Ok(()),
             Some((&client, &fpcalc)),
+            None,
             |_, _| {},
             |_, _, _| {},
         )
@@ -10947,6 +11241,11 @@ mod tests {
         let request2 = build_lookup_request(&bare).unwrap();
         assert_eq!(request2.selected_disc_number, Some(2));
 
+        let japanese = root.join("ディスク2");
+        fs::create_dir_all(&japanese).unwrap();
+        fs::copy(corpus_mp3(), japanese.join("01.mp3")).unwrap();
+        assert_eq!(build_lookup_request(&japanese).unwrap().selected_disc_number, Some(2));
+
         // No disc suffix → None.
         let plain = root.join("Plain Album");
         fs::create_dir_all(&plain).unwrap();
@@ -12870,6 +13169,55 @@ mod tests {
     }
 
     #[test]
+    fn partial_album_content_cannot_supply_a_guessed_disc() {
+        let song = TrackCandidate {
+            length: Some(247.6),
+            track_number: Some(1),
+            tagged_track_number: Some(1),
+            ..track("Naughty Girl", "Beyoncé")
+        };
+        let request = LookupRequest {
+            artist_hint: Some("Beyoncé".into()),
+            album_hint: Some("Live At Wembley".into()),
+            tracks: vec![song.clone()],
+            ..Default::default()
+        };
+        let candidate = AlbumCandidate {
+            album: Some("Live At Wembley".into()),
+            artist: Some("Beyoncé".into()),
+            source: LookupSource::Discogs,
+            discogs_release_id: Some("5479726".into()),
+            tracks: vec![
+                TrackCandidate {
+                    track_number: Some(1),
+                    track_total: Some(2),
+                    ..track("Baby Boy", "Beyoncé")
+                },
+                TrackCandidate {
+                    length: None,
+                    track_number: Some(2),
+                    track_total: Some(2),
+                    ..song
+                },
+            ],
+            ..Default::default()
+        };
+        let attempts = [ProviderAttempt {
+            provider: "discogs",
+            status: ProviderAttemptStatus::Matched,
+            diagnostic: None,
+            retryable: false,
+            retry_count: 0,
+            retry_after_seconds: None,
+        }];
+        let mut captured = request.clone();
+        captured.tracks[0].disc_number = Some(1);
+        assert!(album_content_candidate(&captured, std::slice::from_ref(&candidate), &attempts)
+            .unwrap().is_some(), "the partial candidate is otherwise credible");
+        assert!(album_content_candidate(&request, &[candidate], &attempts).unwrap().is_none());
+    }
+
+    #[test]
     fn album_content_omits_disputed_edition_album_credits() {
         let song = TrackCandidate {
             length: Some(180.0),
@@ -13347,21 +13695,83 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ai_fallback_candidate_is_marked_for_review_after_a_write() {
-        let (outcome, reason_code) = candidate_apply_outcome(&AlbumCandidate {
-            source: LookupSource::Llm,
-            ..Default::default()
+    #[tokio::test]
+    async fn model_only_album_proposal_goes_to_review_without_writing() {
+        let root = temp_root();
+        let album = root.join("Fixture Artist/Fixture Single");
+        fs::create_dir_all(&album).unwrap();
+        let file = album.join("Fixture Song.wav");
+        fs::copy(corpus_wav(), &file).unwrap();
+        let before = fs::read(&file).unwrap();
+        let (url, stop, server) = super::collection_tests::review_fixture_server(|request| {
+            assert!(request.starts_with("POST "));
+            let proposal = serde_json::json!({
+                "artist":"Fixture Artist", "artists":["Fixture Artist"],
+                "albumArtist":"Fixture Artist", "albumArtists":["Fixture Artist"],
+                "album":"Fixture Single", "year":"1999", "genre":null, "confidence":0.99,
+                "tracks":[{"index":0, "title":"Fixture Song", "artist":"Fixture Artist",
+                    "artists":["Fixture Artist"], "trackNumber":1, "trackTotal":1,
+                    "discNumber":1, "discTotal":1}]
+            });
+            (
+                "200 OK".into(),
+                serde_json::json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":proposal.to_string()}}]
+                })
+                .to_string(),
+            )
         });
-        assert_eq!(outcome, AutoTagOutcome::NeedsReview);
-        assert_eq!(reason_code, Some("ai_fallback"));
-
-        let (outcome, reason_code) = candidate_apply_outcome(&AlbumCandidate {
-            source: LookupSource::Musicbrainz,
+        let config = AutoTagConfig {
+            remote_lookup_enabled: Some(false),
+            discogs_enabled: Some(false),
+            lyrics_download_enabled: Some(false),
+            llm_api_key: Some("test-only-loopback-key".into()),
+            llm_model: Some("scripted/release".into()),
+            llm_base_url: Some(url),
             ..Default::default()
-        });
-        assert_eq!(outcome, AutoTagOutcome::Applied);
-        assert_eq!(reason_code, None);
+        };
+        let mut checkpointed = false;
+        let result = resolve_and_apply_album_with_review_intent(
+            &album,
+            &config,
+            AutoTagServices {
+                providers: &ProviderState::new(),
+                cache: &CacheState::new_in(root.join("cache")),
+                queue: &WriteQueue::default(),
+                alias_file: &root.join("aliases.json"),
+            },
+            &AtomicBool::new(false),
+            None,
+            |candidate| {
+                assert_eq!(candidate.source, LookupSource::Llm);
+                checkpointed = true;
+                Ok(())
+            },
+            |_, _| {},
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+        drop(stop);
+        server.join().unwrap();
+        assert_eq!(result.reason_code.as_deref(), Some("ai_fallback"));
+        assert!(checkpointed, "the review still retains the model proposal");
+        assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
+        assert_eq!(
+            result.written, 0,
+            "a plausible proposal cannot prove release fields"
+        );
+        let coverage = result
+            .diagnostics
+            .iter()
+            .find(|entry| entry["stage"] == "coverage")
+            .unwrap();
+        assert_eq!(
+            coverage["verifiedTracks"], 0,
+            "an unverified proposal is not coverage"
+        );
+        assert_eq!(fs::read(&file).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,0 +1,27 @@
+{
+  "@context": "https://schema.org",
+  "@type": "MusicRecording",
+  "name": "Yeah X3 (Robots With Rayguns Remix)",
+  "url": "https://musify.club/track/chris-brown-yeah-x3-robots-with-rayguns-remix-4783742",
+  "isAccessibleForFree": true,
+  "duration": "PT05M13S",
+  "datePublished": "2014-01-01",
+  "inAlbum": {
+    "@type": "MusicAlbum",
+    "name": "Robots With Rayguns - RWR Remixes ",
+    "url": "https://musify.club/release/robots-with-rayguns-rwr-remixes-2014-570972"
+  },
+  "byArtist": [
+    {
+      "@type": "MusicGroup",
+      "@id": "https://musify.club/artist/chris-brown-265#entity",
+      "name": "Chris Brown",
+      "url": "https://musify.club/artist/chris-brown-265"
+    }
+  ],
+  "genre": [
+    "Electronic",
+    "Synthpop",
+    "Dance-Pop"
+  ]
+}

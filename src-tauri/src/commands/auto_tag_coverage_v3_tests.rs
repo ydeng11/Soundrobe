@@ -226,6 +226,7 @@ async fn coverage_v3_consensus_flows_through_normal_writer_without_an_id() {
                 None,
                 |_| Ok(()),
                 Some((&client, &fpcalc)),
+                None,
                 |_, _| {},
                 |_, _, _| {},
             )
@@ -1150,6 +1151,7 @@ async fn coverage_v3_acoustic_conflicts_never_escape_through_album_fallback() {
             None,
             |_| Ok(()),
             Some((&client, &fpcalc)),
+            None,
             |_, _| {},
             |_, _, _| {},
         )

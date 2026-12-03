@@ -1,0 +1,967 @@
+{
+  "packaging-id": "119eba76-b343-3e02-a292-f0f00644bb9b",
+  "barcode": "",
+  "release-group": {
+    "first-release-date": "2009-11-23",
+    "title": "I Am… Yours: An Intimate Performance at Wynn Las Vegas",
+    "artist-credit": [
+      {
+        "name": "Beyoncé",
+        "joinphrase": "",
+        "artist": {
+          "name": "Beyoncé",
+          "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+          "country": "US",
+          "disambiguation": "",
+          "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+          "sort-name": "Beyoncé",
+          "type": "Person"
+        }
+      }
+    ],
+    "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+    "secondary-types": [
+      "Live"
+    ],
+    "primary-type": "Album",
+    "disambiguation": "",
+    "id": "e423cbbe-239a-41fa-be5c-b3f150eedf61",
+    "secondary-type-ids": [
+      "6fd474e2-6b58-3102-9d17-d6f7eb7da0a0"
+    ]
+  },
+  "status": "Official",
+  "artist-credit": [
+    {
+      "name": "Beyoncé",
+      "joinphrase": "",
+      "artist": {
+        "type": "Person",
+        "country": "US",
+        "sort-name": "Beyoncé",
+        "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+        "disambiguation": "",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+        "name": "Beyoncé"
+      }
+    }
+  ],
+  "title": "Live in Vegas (Instrumentals)",
+  "date": "2010-09-28",
+  "release-events": [
+    {
+      "area": {
+        "type-id": null,
+        "disambiguation": "",
+        "sort-name": "United States",
+        "id": "489ce91b-6658-3307-9877-795b68554c98",
+        "name": "United States",
+        "type": null,
+        "iso-3166-1-codes": [
+          "US"
+        ]
+      },
+      "date": "2010-09-28"
+    }
+  ],
+  "id": "e0b98389-a335-4efb-a88b-f0ef38fe9628",
+  "packaging": "None",
+  "asin": null,
+  "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+  "cover-art-archive": {
+    "front": true,
+    "back": false,
+    "artwork": true,
+    "count": 1,
+    "darkened": false
+  },
+  "label-info": [
+    {
+      "label": {
+        "type-id": null,
+        "id": "3bce5c4b-578a-4ffb-a775-b8a2163f454b",
+        "sort-name": "Music World Music",
+        "disambiguation": "",
+        "name": "Music World Music",
+        "type": null,
+        "label-code": null
+      },
+      "catalog-number": "UMI_00044003123243"
+    }
+  ],
+  "media": [
+    {
+      "track-count": 19,
+      "title": "",
+      "id": "07ffb41e-bb12-3822-9b6d-bd59c2588921",
+      "format-id": "907a28d9-b3b2-3ef6-89a8-7b18d91d4794",
+      "tracks": [
+        {
+          "id": "ee51602a-c821-33f8-8374-fe3f41024c58",
+          "length": 226000,
+          "position": 1,
+          "recording": {
+            "artist-credit": [
+              {
+                "joinphrase": "",
+                "name": "Beyoncé",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US"
+                }
+              }
+            ],
+            "title": "Hello (instrumental)",
+            "first-release-date": "2010-09-28",
+            "id": "b17d9a6b-b4aa-46ba-b4ca-0588ee560566",
+            "disambiguation": "",
+            "video": false,
+            "length": 226000
+          },
+          "number": "1",
+          "title": "Hello (instrumental)",
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "type": "Person",
+                "name": "Beyoncé",
+                "disambiguation": "",
+                "sort-name": "Beyoncé",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+              }
+            }
+          ]
+        },
+        {
+          "number": "2",
+          "recording": {
+            "length": 322000,
+            "disambiguation": "",
+            "id": "98a50cf8-cc02-47e8-b99e-bf75cf7fd3e4",
+            "video": false,
+            "artist-credit": [
+              {
+                "joinphrase": "",
+                "name": "Beyoncé",
+                "artist": {
+                  "type": "Person",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US",
+                  "name": "Beyoncé"
+                }
+              }
+            ],
+            "title": "Halo (instrumental)",
+            "first-release-date": "2010-09-28"
+          },
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "name": "Beyoncé",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "disambiguation": "",
+                "sort-name": "Beyoncé",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type": "Person"
+              }
+            }
+          ],
+          "title": "Halo (instrumental)",
+          "length": 322000,
+          "id": "32834c86-378e-3602-ab99-448ab9815e1a",
+          "position": 2
+        },
+        {
+          "length": 311000,
+          "id": "e2c95de3-cf88-3403-9b86-4c362c644aad",
+          "position": 3,
+          "number": "3",
+          "recording": {
+            "artist-credit": [
+              {
+                "joinphrase": "",
+                "name": "Beyoncé",
+                "artist": {
+                  "name": "Beyoncé",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "country": "US",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "type": "Person"
+                }
+              }
+            ],
+            "title": "Irreplaceable (instrumental)",
+            "first-release-date": "2010-09-28",
+            "length": 311000,
+            "disambiguation": "",
+            "id": "942ada03-d796-4691-868e-9a2b55a6e149",
+            "video": false
+          },
+          "artist-credit": [
+            {
+              "artist": {
+                "type": "Person",
+                "name": "Beyoncé",
+                "disambiguation": "",
+                "country": "US",
+                "sort-name": "Beyoncé",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+              },
+              "joinphrase": "",
+              "name": "Beyoncé"
+            }
+          ],
+          "title": "Irreplaceable (instrumental)"
+        },
+        {
+          "id": "9e372cff-b583-37c4-8e91-262f80954c46",
+          "length": 559000,
+          "position": 4,
+          "recording": {
+            "video": false,
+            "disambiguation": "",
+            "id": "7bf3d0a4-1fc4-458c-9db9-8869ff52bb59",
+            "length": 559000,
+            "first-release-date": "2010-09-28",
+            "title": "Sweet Dreams (instrumental)",
+            "artist-credit": [
+              {
+                "artist": {
+                  "name": "Beyoncé",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "country": "US",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "type": "Person"
+                },
+                "joinphrase": "",
+                "name": "Beyoncé"
+              }
+            ]
+          },
+          "number": "4",
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "type": "Person",
+                "disambiguation": "",
+                "sort-name": "Beyoncé",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "name": "Beyoncé"
+              }
+            }
+          ],
+          "title": "Sweet Dreams (instrumental)"
+        },
+        {
+          "title": "If I Were a Boy (instrumental)",
+          "artist-credit": [
+            {
+              "artist": {
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "country": "US",
+                "sort-name": "Beyoncé",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "disambiguation": "",
+                "name": "Beyoncé",
+                "type": "Person"
+              },
+              "joinphrase": "",
+              "name": "Beyoncé"
+            }
+          ],
+          "recording": {
+            "first-release-date": "2010-09-28",
+            "artist-credit": [
+              {
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "disambiguation": "",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US",
+                  "sort-name": "Beyoncé",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                },
+                "name": "Beyoncé",
+                "joinphrase": ""
+              }
+            ],
+            "title": "If I Were a Boy (instrumental)",
+            "video": false,
+            "id": "3fe6aa1b-4549-44e4-acbb-1a94bbf99d2a",
+            "disambiguation": "",
+            "length": 289000
+          },
+          "number": "5",
+          "position": 5,
+          "id": "89bef5cf-4cd7-3418-8945-3e6b38bbb6ce",
+          "length": 289000
+        },
+        {
+          "number": "6",
+          "recording": {
+            "length": 246000,
+            "video": false,
+            "id": "2fae0596-b5d1-406c-acd0-fbe76af9b918",
+            "disambiguation": "",
+            "first-release-date": "2010-09-28",
+            "title": "Scared of Lonely (instrumental)",
+            "artist-credit": [
+              {
+                "joinphrase": "",
+                "name": "Beyoncé",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "country": "US",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                }
+              }
+            ]
+          },
+          "title": "Scared of Lonely (instrumental)",
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "type": "Person",
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "country": "US",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "name": "Beyoncé"
+              }
+            }
+          ],
+          "length": 246000,
+          "id": "02a263df-24ed-3932-b667-2b3beef4390d",
+          "position": 6
+        },
+        {
+          "length": 190000,
+          "id": "0b42e192-d314-3530-81fb-d91a56f676df",
+          "position": 7,
+          "number": "7",
+          "recording": {
+            "disambiguation": "",
+            "id": "4a39fffa-172f-4599-90ec-5d41a79d9535",
+            "video": false,
+            "length": 190000,
+            "title": "That’s Why You Are Beautiful (instrumental)",
+            "artist-credit": [
+              {
+                "artist": {
+                  "type": "Person",
+                  "country": "US",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "name": "Beyoncé"
+                },
+                "name": "Beyoncé",
+                "joinphrase": ""
+              }
+            ],
+            "first-release-date": "2010-09-28"
+          },
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "country": "US",
+                "name": "Beyoncé",
+                "type": "Person"
+              }
+            }
+          ],
+          "title": "That’s Why You Are Beautiful (instrumental)"
+        },
+        {
+          "position": 8,
+          "id": "9f50efbb-6f20-3a85-b36a-81239faee93c",
+          "length": 138000,
+          "title": "Satellites (instrumental)",
+          "artist-credit": [
+            {
+              "joinphrase": "",
+              "name": "Beyoncé",
+              "artist": {
+                "type": "Person",
+                "disambiguation": "",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "country": "US",
+                "sort-name": "Beyoncé",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "name": "Beyoncé"
+              }
+            }
+          ],
+          "recording": {
+            "disambiguation": "",
+            "id": "4a4fb32c-9b42-4d5f-a490-bfa05e69f044",
+            "video": false,
+            "length": 138000,
+            "artist-credit": [
+              {
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "sort-name": "Beyoncé",
+                  "disambiguation": "",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                },
+                "name": "Beyoncé",
+                "joinphrase": ""
+              }
+            ],
+            "title": "Satellites (instrumental)",
+            "first-release-date": "2010-09-28"
+          },
+          "number": "8"
+        },
+        {
+          "length": 345000,
+          "id": "38a5cd6e-652b-350d-9075-f21d72f8c4d0",
+          "position": 9,
+          "number": "9",
+          "recording": {
+            "artist-credit": [
+              {
+                "name": "Beyoncé",
+                "joinphrase": "",
+                "artist": {
+                  "type": "Person",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US",
+                  "name": "Beyoncé"
+                }
+              }
+            ],
+            "title": "Resentment (instrumental)",
+            "first-release-date": "2010-09-28",
+            "length": 345000,
+            "disambiguation": "",
+            "id": "5683bb30-b6f7-4e2c-ab3a-595d6a9c4ae6",
+            "video": false
+          },
+          "title": "Resentment (instrumental)",
+          "artist-credit": [
+            {
+              "artist": {
+                "name": "Beyoncé",
+                "disambiguation": "",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "sort-name": "Beyoncé",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "type": "Person"
+              },
+              "joinphrase": "",
+              "name": "Beyoncé"
+            }
+          ]
+        },
+        {
+          "length": 210000,
+          "id": "0b6e0a53-1374-3f96-bc8d-228a9ab3cfc4",
+          "position": 10,
+          "number": "10",
+          "recording": {
+            "length": 210000,
+            "disambiguation": "",
+            "id": "14fcdfb5-e640-49c1-9699-8c539b3f6e72",
+            "video": false,
+            "title": "Deja Vu (instrumental)",
+            "artist-credit": [
+              {
+                "name": "Beyoncé",
+                "joinphrase": "",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "country": "US",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "disambiguation": ""
+                }
+              }
+            ],
+            "first-release-date": "2010-09-28"
+          },
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "name": "Beyoncé",
+                "sort-name": "Beyoncé",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "disambiguation": "",
+                "country": "US",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "type": "Person"
+              }
+            }
+          ],
+          "title": "Deja Vu (instrumental)"
+        },
+        {
+          "id": "de5bf84e-84e9-3ab3-9654-4a8edf85bb30",
+          "length": 119000,
+          "position": 11,
+          "recording": {
+            "length": 119000,
+            "video": false,
+            "id": "904d4fde-4dc7-4069-99dc-1237de6dacec",
+            "disambiguation": "",
+            "first-release-date": "2010-09-28",
+            "artist-credit": [
+              {
+                "artist": {
+                  "name": "Beyoncé",
+                  "disambiguation": "",
+                  "country": "US",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "type": "Person"
+                },
+                "name": "Beyoncé",
+                "joinphrase": ""
+              }
+            ],
+            "title": "I Wanna Be Where You Are (instrumental)"
+          },
+          "number": "11",
+          "title": "I Wanna Be Where You Are (instrumental)",
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "type": "Person",
+                "name": "Beyoncé",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "disambiguation": "",
+                "sort-name": "Beyoncé",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "country": "US"
+              }
+            }
+          ]
+        },
+        {
+          "id": "190d09a8-06c3-304d-8e3b-c3a67cc0d66e",
+          "length": 656000,
+          "position": 12,
+          "recording": {
+            "title": "Destiny’s Child Medley (instrumental)",
+            "artist-credit": [
+              {
+                "name": "Beyoncé",
+                "joinphrase": "",
+                "artist": {
+                  "disambiguation": "",
+                  "country": "US",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "name": "Beyoncé",
+                  "type": "Person"
+                }
+              }
+            ],
+            "first-release-date": "2010-09-28",
+            "length": 656000,
+            "id": "7de4afb7-df7b-4e03-8bdf-4209dae446c8",
+            "disambiguation": "",
+            "video": false
+          },
+          "number": "12",
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "name": "Beyoncé",
+                "disambiguation": "",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "sort-name": "Beyoncé",
+                "country": "US",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "type": "Person"
+              }
+            }
+          ],
+          "title": "Destiny’s Child Medley (instrumental)"
+        },
+        {
+          "position": 13,
+          "id": "5b6b9eec-125b-353d-9595-c7e38a1c269a",
+          "length": 208000,
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "country": "US",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "name": "Beyoncé",
+                "type": "Person"
+              }
+            }
+          ],
+          "title": "Work It Out (instrumental)",
+          "recording": {
+            "length": 208000,
+            "video": false,
+            "id": "66ee610d-7411-4cd2-9115-3cc0f5ec1df1",
+            "disambiguation": "",
+            "first-release-date": "2010-09-28",
+            "artist-credit": [
+              {
+                "joinphrase": "",
+                "name": "Beyoncé",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "sort-name": "Beyoncé",
+                  "country": "US",
+                  "disambiguation": "",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                }
+              }
+            ],
+            "title": "Work It Out (instrumental)"
+          },
+          "number": "13"
+        },
+        {
+          "id": "6ecb83f4-23cb-301e-92eb-5e26b32f00ad",
+          "length": 96000,
+          "position": 14,
+          "recording": {
+            "video": false,
+            "disambiguation": "",
+            "id": "83e029f4-f2e8-44dc-8fc8-078188912cb6",
+            "length": 96000,
+            "first-release-date": "2010-09-28",
+            "title": "Bonnie & Clyde (instrumental)",
+            "artist-credit": [
+              {
+                "artist": {
+                  "type": "Person",
+                  "disambiguation": "",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "name": "Beyoncé"
+                },
+                "joinphrase": "",
+                "name": "Beyoncé"
+              }
+            ]
+          },
+          "number": "14",
+          "title": "Bonnie & Clyde (instrumental)",
+          "artist-credit": [
+            {
+              "name": "Beyoncé",
+              "joinphrase": "",
+              "artist": {
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "name": "Beyoncé",
+                "type": "Person"
+              }
+            }
+          ]
+        },
+        {
+          "recording": {
+            "first-release-date": "2010-09-28",
+            "artist-credit": [
+              {
+                "joinphrase": "",
+                "name": "Beyoncé",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "sort-name": "Beyoncé",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "country": "US",
+                  "disambiguation": "",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                }
+              }
+            ],
+            "title": "Crazy in Love (instrumental)",
+            "video": false,
+            "id": "0895e4e6-382b-40f4-a0b6-eec9e85aea91",
+            "disambiguation": "",
+            "length": 412000
+          },
+          "number": "15",
+          "artist-credit": [
+            {
+              "artist": {
+                "type": "Person",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "name": "Beyoncé"
+              },
+              "joinphrase": "",
+              "name": "Beyoncé"
+            }
+          ],
+          "title": "Crazy in Love (instrumental)",
+          "id": "0963fb21-7090-31b4-a54a-6e3448e699ea",
+          "length": 412000,
+          "position": 15
+        },
+        {
+          "position": 16,
+          "length": 157000,
+          "id": "a71b4d42-e27d-3a44-b9b8-ecda9ca90c70",
+          "title": "Naughty Girl (instrumental)",
+          "artist-credit": [
+            {
+              "artist": {
+                "type": "Person",
+                "name": "Beyoncé",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "disambiguation": "",
+                "country": "US",
+                "sort-name": "Beyoncé",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8"
+              },
+              "joinphrase": "",
+              "name": "Beyoncé"
+            }
+          ],
+          "number": "16",
+          "recording": {
+            "length": 157000,
+            "id": "090f4af8-8c8f-4e3e-b185-88901ba2dcde",
+            "disambiguation": "",
+            "video": false,
+            "title": "Naughty Girl (instrumental)",
+            "artist-credit": [
+              {
+                "name": "Beyoncé",
+                "joinphrase": "",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "disambiguation": "",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "sort-name": "Beyoncé",
+                  "country": "US"
+                }
+              }
+            ],
+            "first-release-date": "2010-09-28"
+          }
+        },
+        {
+          "length": 151000,
+          "id": "d8849805-0d9e-3323-a86b-3cbf37314fbf",
+          "position": 17,
+          "number": "17",
+          "recording": {
+            "first-release-date": "2010-09-28",
+            "artist-credit": [
+              {
+                "artist": {
+                  "sort-name": "Beyoncé",
+                  "disambiguation": "",
+                  "country": "US",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "name": "Beyoncé",
+                  "type": "Person"
+                },
+                "joinphrase": "",
+                "name": "Beyoncé"
+              }
+            ],
+            "title": "Get Me Bodied (instrumental)",
+            "video": false,
+            "disambiguation": "",
+            "id": "7aee0f53-8623-4287-b925-bd4dfe66a0e9",
+            "length": 151000
+          },
+          "artist-credit": [
+            {
+              "artist": {
+                "type": "Person",
+                "name": "Beyoncé",
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "country": "US",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+              },
+              "joinphrase": "",
+              "name": "Beyoncé"
+            }
+          ],
+          "title": "Get Me Bodied (instrumental)"
+        },
+        {
+          "recording": {
+            "first-release-date": "2010-09-28",
+            "title": "Single Ladies (Put a Ring on It) (instrumental)",
+            "artist-credit": [
+              {
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                  "sort-name": "Beyoncé",
+                  "disambiguation": "",
+                  "country": "US",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8"
+                },
+                "joinphrase": "",
+                "name": "Beyoncé"
+              }
+            ],
+            "video": false,
+            "id": "ea93da67-f632-4aa4-b10c-fb0d8ceb8e8d",
+            "disambiguation": "",
+            "length": 339000
+          },
+          "number": "18",
+          "title": "Single Ladies (Put a Ring on It) (instrumental)",
+          "artist-credit": [
+            {
+              "artist": {
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "disambiguation": "",
+                "country": "US",
+                "sort-name": "Beyoncé",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "name": "Beyoncé",
+                "type": "Person"
+              },
+              "name": "Beyoncé",
+              "joinphrase": ""
+            }
+          ],
+          "id": "1ac960f1-d474-3bb4-8f75-68cece5fee13",
+          "length": 339000,
+          "position": 18
+        },
+        {
+          "title": "Finale (It Don’t Mean a Thing If It Ain’t Got That Swing) (instrumental)",
+          "artist-credit": [
+            {
+              "joinphrase": "",
+              "name": "Beyoncé",
+              "artist": {
+                "name": "Beyoncé",
+                "country": "US",
+                "sort-name": "Beyoncé",
+                "disambiguation": "",
+                "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                "type": "Person"
+              }
+            }
+          ],
+          "recording": {
+            "first-release-date": "2010-09-28",
+            "artist-credit": [
+              {
+                "name": "Beyoncé",
+                "joinphrase": "",
+                "artist": {
+                  "type": "Person",
+                  "name": "Beyoncé",
+                  "country": "US",
+                  "disambiguation": "",
+                  "id": "859d0860-d480-4efd-970c-c05d5f1776b8",
+                  "sort-name": "Beyoncé",
+                  "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                }
+              }
+            ],
+            "title": "Finale (It Don’t Mean a Thing If It Ain’t Got That Swing) (instrumental)",
+            "length": 98000,
+            "video": false,
+            "disambiguation": "",
+            "id": "331e7f8c-5209-4fa8-9f13-ba3621448de2"
+          },
+          "number": "19",
+          "position": 19,
+          "id": "69f782b4-1e99-3e04-aec5-8442d39b24f4",
+          "length": 98000
+        }
+      ],
+      "format": "Digital Media",
+      "position": 1,
+      "track-offset": 0
+    }
+  ],
+  "country": "US",
+  "quality": "normal",
+  "disambiguation": "",
+  "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+  }
+}

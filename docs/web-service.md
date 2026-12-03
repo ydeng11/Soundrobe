@@ -208,8 +208,8 @@ Its log source selector covers two files in the service data directory:
 A source with no file yet reports that plainly instead of showing an empty log.
 Provider outages, rate-limit exhaustion, and incomplete artist catalogs remain
 explicit deferred outcomes; they do not become guessed misses or trigger the AI
-fallback. If the AI fallback does write tags, Monitoring labels the release
-**Needs review**. That flag is stored in `~/.soundrobe/worker.db`, survives a
+fallback. A model-only album proposal goes to **Needs review** before any of its
+tags are written. That flag is stored in `~/.soundrobe/worker.db`, survives a
 restart, and disappears only after the operator presses **Acknowledge review**.
 Background tagging is on by default because the service already swept mounted
 libraries at startup before it was configurable; turning it off is one switch in
@@ -285,3 +285,47 @@ that is safe to point at a library and one that is not:
   title, artist, track or disc number that will be written, or set the file to
   "Do not update" to leave it alone. Only the mapped files are written, and
   pointing two files at the same provider track is flagged before you apply.
+
+
+### Field review for an auto-tag task
+
+`album:auto-tag` accepts an optional `fieldReview` object. The same option is
+available as the second argument to `DesktopAPI.autoTagAlbum`. This mode uses
+reviewed observations from the caller. An ordinary auto-tag request uses the provider and assistant resolver first.
+If the album still needs review and no file has been written, it can gather
+file-bound observations from matched tracklists and fill corroborated missing fields.
+Album conflicts, cleared fields, and uncertain release years remain held.
+Supplemental Apple catalog search runs only when remote lookup is enabled.
+The same recording may occur on different media or editions. Automatic disc
+number review requires an audio medium tied to a captured release ID, as well
+as corroborated positions. Its diagnostics retain candidate disc values when
+the file has no verified medium. Year evidence comes from a matching release
+ID and still requires independent corroboration.
+
+For a spoken interlude omitted from a corroborated alternate digital program,
+ordinary auto-tag can compare a public retailer preview locally. The collector
+uses complete tracklists from two catalogs and existing neighboring positions.
+It checks the captured issue title, year and medium against the program and
+holds a field when an alternate title or tracklist could change its value.
+It fills supported position and issue-year fields and retains existing credits.
+
+For an already tagged album, a provider match that supplies none of the missing
+fields enters field review before any tag, lyric, or artwork write. A complete
+single-medium release family can support a shared disc number without identifying
+an exact issue. A radio-edit single can contribute missing artist and position
+fields when two complete catalogs, a matching preview, and local B-side evidence
+agree. Conflicting issue years stay in review.
+
+The field review request defaults to preview. Supply `observations` as an array
+of objects with `fileName`, `inputSha256`, `field`, `value`, `authority`, `source`
+and `scope`. The filename is relative to the selected album. Each SHA-256 is
+the full digest of that physical file at review time. Use `releaseProgram` for
+year, track number, disc number and album artist. Use `recording` for genre.
+Authorities are reviewed by the caller. The native task checks that distinct
+authorities and source identifiers agree with each other.
+
+The task result contains `fieldReview` decisions with the filename, field,
+status, reason, proposed value and sources. To apply reviewed proposals, submit
+their observations again with `apply: true`. All source and missing-field
+checks run again. Recheck the new task result for `applied`, `held` and
+`write_failed`. Applies use the normal library authority and write queue.

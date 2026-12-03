@@ -44,7 +44,7 @@ use crate::commands::audit::{
 };
 use crate::commands::auto_tag::{
     auto_tag_event, complete_auto_tag_run, resolve_and_apply_album_with_review_intent,
-    AutoTagOutcome, AutoTagRetryContexts, AutoTagServices, LookupSource,
+    resolve_or_review_album, AutoTagOutcome, AutoTagRetryContexts, AutoTagServices, LookupSource,
 };
 use crate::commands::configuration::test_llm_connection_at;
 use crate::commands::covers::{
@@ -1311,6 +1311,14 @@ struct AlbumReadCommandRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AlbumAutoTagCommandRequest {
+    album_path: String,
+    #[serde(default)]
+    field_review: Option<crate::commands::auto_tag::fields::FieldReviewRequest>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuditRunCommandRequest {
     #[serde(rename = "libraryPath")]
@@ -1987,7 +1995,11 @@ async fn execute_audit(state: &ServerState, paths: Vec<String>) -> Response {
     }
 }
 
-fn start_auto_tag_task(state: &ServerState, album_path: PathBuf) -> Response {
+fn start_auto_tag_task(
+    state: &ServerState,
+    album_path: PathBuf,
+    field_review: Option<crate::commands::auto_tag::fields::FieldReviewRequest>,
+) -> Response {
     let token = match state.operations.try_start(OperationKind::AutoTag) {
         Ok(token) => token,
         Err(_) => return error_response(StatusCode::CONFLICT, "another operation is busy"),
@@ -2058,8 +2070,9 @@ fn start_auto_tag_task(state: &ServerState, album_path: PathBuf) -> Response {
         let result = crate::commands::auto_tag::EVIDENCE_CHECKPOINT
             .scope(
                 checkpoint,
-                resolve_and_apply_album_with_review_intent(
+                resolve_or_review_album(
                     &album_path,
+                    field_review,
                     &config_values,
                     AutoTagServices {
                         providers: providers.as_ref(),
@@ -3060,7 +3073,7 @@ async fn command(
             Json(serde_json::Value::Null).into_response()
         }
         "album:auto-tag" => {
-            let request = match decode_command_payload::<AlbumReadCommandRequest>(payload) {
+            let request = match decode_command_payload::<AlbumAutoTagCommandRequest>(payload) {
                 Ok(request) => request,
                 Err(_) => {
                     return error_response(StatusCode::BAD_REQUEST, "invalid command request")
@@ -3082,7 +3095,7 @@ async fn command(
             if !album.is_dir() {
                 return error_response(StatusCode::BAD_REQUEST, "album path not found");
             }
-            start_auto_tag_task(&state, album)
+            start_auto_tag_task(&state, album, request.field_review)
         }
         "background:get-settings" => Json(state.background.settings()).into_response(),
         "background:set-settings" => {
@@ -4472,7 +4485,7 @@ mod tests {
         .unwrap();
         let stub = StubProvider::start();
         let state = smoke_state(&root, &stub.base);
-        let response = start_auto_tag_task(&state, album.clone());
+        let response = start_auto_tag_task(&state, album.clone(), None);
         assert_eq!(response.status(), StatusCode::OK);
         let task_id: String = serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), usize::MAX)

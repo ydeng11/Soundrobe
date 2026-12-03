@@ -1,0 +1,24 @@
+{
+  "candidate": null,
+  "selectionReason": "No official album candidate; only a single-track remix program from Kuwo. The program context supports a 2016 year. Genre evidence for the Cella Remix is not explicit, but the original 'XO' is classified as Pop and Electro-Rock; remixes are often classified as Dance or Electronic, but no direct catalog evidence for this remix was found.",
+  "genre": "Pop",
+  "year": "2016",
+  "discOrder": [0],
+  "trackGenres": [
+    {
+      "track": 0,
+      "value": "Pop",
+      "ref": null
+    }
+  ],
+  "trackYears": [
+    {
+      "track": 0,
+      "year": "2016",
+      "interpretation": "program",
+      "basis": "Distributor-program context from Kuwo for XO (Cella Remix), release date 2016-01-17.",
+      "ref": 0
+    }
+  ],
+  "albumCredit": null
+}

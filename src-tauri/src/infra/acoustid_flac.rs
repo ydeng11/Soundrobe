@@ -124,7 +124,7 @@ impl FlacInput {
     }
 }
 
-fn ffmpeg_executable() -> PathBuf {
+pub(crate) fn ffmpeg_executable() -> PathBuf {
     if let Some(configured) = std::env::var_os("AUTO_TAG_FFMPEG_PATH") {
         return configured.into();
     }

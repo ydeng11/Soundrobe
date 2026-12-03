@@ -996,11 +996,27 @@ fn readback_matches(
     } else {
         Some(candidate.album_artists.join(" & "))
     };
+    let content_only = candidate.verification.as_deref() == Some("album_content");
+    if content_only && baseline.len() != detail.tracks.len() {
+        return false;
+    }
+    let preserves = |id: &str, after: &Option<String>, before: &Option<String>| {
+        let label = crate::infra::tag_catalog::suggestions(id)
+            .into_iter()
+            .find(|suggestion| suggestion.id == id)
+            .map(|suggestion| suggestion.label);
+        let cleared = result
+            .cleared_tags
+            .iter()
+            .any(|field| field == id || Some(field) == label.as_ref());
+        after.as_ref() == before.as_ref().filter(|_| !cleared)
+    };
     detail
         .tracks
         .iter()
         .zip(&candidate.tracks)
-        .all(|(written, expected)| {
+        .enumerate()
+        .all(|(index, (written, expected))| {
             expected
                 .title
                 .as_deref()
@@ -1019,27 +1035,32 @@ fn readback_matches(
                     .is_none_or(|value| written.album_artist.as_deref() == Some(value))
                 && (candidate.album_artists.is_empty()
                     || written.album_artists == candidate.album_artists)
-                && (candidate.verification.as_deref() != Some("album_content")
-                    || (written.musicbrainz_album_id.is_none()
-                        && written.discogs_release_id.is_none()
-                        && written.musicbrainz_track_id.is_none()
-                        && written.track_total == expected.track_total
-                        && written.genre.as_ref()
-                            == expected
-                                .genre
-                                .as_ref()
-                                .filter(|genre| !genre.trim().is_empty())
-                                .or(candidate.genre.as_ref())))
-                && candidate
-                    .year
-                    .as_deref()
-                    .is_none_or(|value| written.year.as_deref() == Some(value))
                 && expected
                     .track_number
                     .is_none_or(|value| written.track_number == Some(value))
                 && expected
                     .disc_number
                     .is_none_or(|value| written.disc_number == Some(value))
+                && if content_only {
+                    let before = &baseline[index];
+                    preserves("year", &written.year, &before.year)
+                        && preserves("musicbrainzAlbumId", &written.musicbrainz_album_id, &before.musicbrainz_album_id)
+                        && preserves("musicbrainzArtistId", &written.musicbrainz_artist_id, &before.musicbrainz_artist_id)
+                        && preserves("musicbrainzTrackId", &written.musicbrainz_track_id, &before.musicbrainz_track_id)
+                        && preserves("discogsReleaseId", &written.discogs_release_id, &before.discogs_release_id)
+                        && preserves("discogsArtistId", &written.discogs_artist_id, &before.discogs_artist_id)
+                        && written.track_total == expected.track_total
+                        && written.disc_number == expected.disc_number
+                        && written.disc_total == expected.disc_total
+                        && written.genre.as_ref()
+                            == expected.genre.as_ref()
+                                .filter(|genre| !genre.trim().is_empty())
+                                .or(candidate.genre.as_ref())
+                } else {
+                    candidate
+                    .year
+                    .as_deref()
+                    .is_none_or(|value| written.year.as_deref() == Some(value))
                 && expected
                     .musicbrainz_track_id
                     .as_deref()
@@ -1060,6 +1081,7 @@ fn readback_matches(
                     .discogs_release_id
                     .as_deref()
                     .is_none_or(|value| written.discogs_release_id.as_deref() == Some(value))
+                }
         })
 }
 
@@ -2909,6 +2931,16 @@ async fn basic_tag_readback_is_independent_of_reviewed_edition_identity() {
     fs::create_dir_all(&album).unwrap();
     let file = album.join("01.wav");
     fs::copy(super::tests::corpus_wav(), &file).unwrap();
+    write_track_queued(
+        &WriteQueue::default(),
+        file.clone(),
+        serde_json::from_value(json!({
+            "year":"1999",
+            "musicbrainzTrackId":"44444444-4444-4444-8444-444444444444"
+        })).unwrap(),
+    )
+    .await
+    .unwrap();
     let baseline = crate::commands::tracks::read_album(&album).unwrap().tracks;
     let candidate = AlbumCandidate {
         album: Some("Album".into()),
@@ -2917,6 +2949,7 @@ async fn basic_tag_readback_is_independent_of_reviewed_edition_identity() {
         genre: Some("Pop".into()),
         verification: Some("album_content".into()),
         source: LookupSource::Musicbrainz,
+        discogs_artist_id: Some("5590213".into()),
         tracks: vec![TrackCandidate {
             title: Some("Song (instrumental)".into()),
             artist: Some("Lead".into()),
@@ -2952,6 +2985,16 @@ async fn basic_tag_readback_is_independent_of_reviewed_edition_identity() {
         readback_matches(&album, Some(&result), &baseline),
         "review status must not turn correct written tags into a readback failure"
     );
+    for (year, correct) in [("2014", false), ("1999", true)] {
+        write_track_queued(
+            &WriteQueue::default(),
+            file.clone(),
+            serde_json::from_value(json!({"year":year})).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(readback_matches(&album, Some(&result), &baseline), correct);
+    }
     for (genre, correct) in [("Pop", false), ("User choice", true)] {
         write_track_queued(
             &WriteQueue::default(),
@@ -3255,6 +3298,7 @@ fn native_outcome_classification_keeps_safety_and_provider_failures_distinct() {
     let corpus = load_corpus();
     let case = &corpus.cases[0];
     let needs_review = AutoTagRunResult {
+        field_review: Vec::new(),
         outcome: AutoTagOutcome::NeedsReview,
         proof_version: None,
         core_receipts: Vec::new(),

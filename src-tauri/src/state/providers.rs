@@ -121,6 +121,11 @@ impl ProviderRetryContext {
     pub(crate) fn metrics(&self) -> ProviderRetryMetrics {
         self.metrics.clone()
     }
+
+    pub(crate) fn with_metrics(mut self, metrics: ProviderRetryMetrics) -> Self {
+        self.metrics = metrics;
+        self
+    }
 }
 
 pub fn convert_chinese_text(value: &str, target: &str) -> String {
@@ -130,6 +135,14 @@ pub fn convert_chinese_text(value: &str, target: &str) -> String {
         "simplified" => converter.convert(value, "t2s", false),
         _ => value.to_string(),
     }
+}
+
+#[cfg(test)]
+fn mock_provider_origin(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    let host = url.host_str()?;
+    (host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())).then(|| url.origin().ascii_serialization())
 }
 
 struct DiscogsRateLimiter {
@@ -145,6 +158,20 @@ impl DiscogsRateLimiter {
                 maximum: AtomicUsize::new(25),
             })
         }))
+    }
+
+    #[cfg(test)]
+    fn for_test_origin(base_url: &str) -> Arc<Self> {
+        static ORIGINS: OnceLock<Mutex<HashMap<String, Arc<DiscogsRateLimiter>>>> = OnceLock::new();
+        if let Some(origin) = mock_provider_origin(base_url) {
+            return Arc::clone(ORIGINS.get_or_init(|| Mutex::new(HashMap::new()))
+                .lock().unwrap().entry(origin)
+                .or_insert_with(|| Arc::new(Self {
+                    timestamps: tokio::sync::Mutex::new(Vec::new()),
+                    maximum: AtomicUsize::new(25),
+                })));
+        }
+        Self::shared()
     }
 
     fn observe(&self, response: &reqwest::Response) {
@@ -209,6 +236,7 @@ pub struct ProviderState {
     http: Client,
     musicbrainz_base: String,
     discogs_base: String,
+    apple_catalog_base: Option<String>,
     artist_cache: Mutex<HashMap<String, CachedArtistIdentity>>,
 }
 
@@ -223,6 +251,7 @@ impl ProviderState {
             http,
             musicbrainz_base: "https://musicbrainz.org/ws/2".to_string(),
             discogs_base: DISCOGS_BASE.to_string(),
+            apple_catalog_base: (!cfg!(test)).then(|| "https://itunes.apple.com".into()),
             artist_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -233,6 +262,7 @@ impl ProviderState {
             http,
             musicbrainz_base: musicbrainz_base.trim_end_matches('/').to_string(),
             discogs_base: discogs_base.trim_end_matches('/').to_string(),
+            apple_catalog_base: None,
             artist_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -247,6 +277,16 @@ impl ProviderState {
 
     pub fn discogs_base(&self) -> &str {
         &self.discogs_base
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_apple_catalog(mut self, endpoint: &str) -> Self {
+        self.apple_catalog_base = Some(endpoint.into());
+        self
+    }
+
+    pub(crate) fn apple_catalog_base(&self) -> Option<&str> {
+        self.apple_catalog_base.as_deref()
     }
 
     pub async fn resolve_artist_identity(
@@ -553,12 +593,11 @@ impl DiscogsGenreNotesObservation {
 }
 
 impl DiscogsReleaseReceipt {
-    /// Return bounded release notes only when this process captured and bound
-    /// the response itself. Deserialized receipts intentionally have no origin.
-    pub(crate) fn genre_notes_observation(
+    /// Deserialized receipts intentionally have no retrieval origin.
+    fn verified_release_body(
         &self,
         expected_release_id: &str,
-    ) -> Option<DiscogsGenreNotesObservation> {
+    ) -> Option<serde_json::Value> {
         use sha2::{Digest, Sha256};
 
         let capture = self.retrieval_origin.as_ref()?;
@@ -621,8 +660,41 @@ impl DiscogsReleaseReceipt {
             .map(|id| id.to_string())
             .as_deref()
             != Some(expected_release_id)
-            || merge_genre_style(raw.get("genres"), raw.get("styles")).is_some()
         {
+            return None;
+        }
+        Some(raw)
+    }
+
+    /// Bare integer positions only establish disc 1 when the raw tracklist
+    /// contains every position on an explicitly single-CD release.
+    pub(crate) fn numbered_single_cd_track_count(&self, id: &str) -> Option<usize> {
+        let raw = self.verified_release_body(id)?;
+        let [format] = raw["formats"].as_array()?.as_slice() else {
+            return None;
+        };
+        if format["name"].as_str() != Some("CD") || format["qty"].as_str() != Some("1") {
+            return None;
+        }
+        let rows = raw["tracklist"].as_array()?;
+        (rows.len() >= 2 && rows.iter().enumerate().all(|(index, row)| {
+            row["type_"].as_str() == Some("track")
+                && row["position"].as_str().and_then(|p| p.parse::<usize>().ok())
+                    == Some(index + 1)
+        }))
+        .then_some(rows.len())
+    }
+
+    /// Return bounded release notes only when this process captured and bound
+    /// the response itself.
+    pub(crate) fn genre_notes_observation(
+        &self,
+        expected_release_id: &str,
+    ) -> Option<DiscogsGenreNotesObservation> {
+        use sha2::{Digest, Sha256};
+
+        let raw = self.verified_release_body(expected_release_id)?;
+        if merge_genre_style(raw.get("genres"), raw.get("styles")).is_some() {
             return None;
         }
         let text = raw.get("notes")?.as_str()?.trim();
@@ -634,7 +706,7 @@ impl DiscogsReleaseReceipt {
             response_sha256: self.response_sha256.clone(),
             text_sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
             text: text.to_string(),
-            origin: capture.origin,
+            origin: self.retrieval_origin.as_ref()?.origin,
         })
     }
 }
@@ -697,6 +769,24 @@ pub struct ProviderAlbum {
     #[serde(default)]
     pub linked_discogs_release_id: Option<String>,
     pub tracks: Vec<ProviderTrack>,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+pub(crate) struct SingleMediumGroup {
+    pub(crate) id: String,
+    pub(crate) releases: Vec<ProviderAlbum>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ReleaseGroupFailure {
+    Unavailable { reason: String, group: Option<String> },
+    Rejected(String),
+}
+
+impl From<&str> for ReleaseGroupFailure {
+    fn from(reason: &str) -> Self {
+        Self::Rejected(reason.into())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -820,6 +910,7 @@ impl MusicBrainzClient {
                 }
             }
             if !wait_for_musicbrainz_with_cancellation(
+                &url,
                 self.retry_context
                     .as_ref()
                     .map(|context| context.cancelled.as_ref()),
@@ -890,6 +981,62 @@ impl MusicBrainzClient {
 
     pub async fn release_by_id(&self, release_id: &str) -> Option<ProviderAlbum> {
         self.release_by_id_result(release_id).await.ok()
+    }
+
+    /// Retain release-track lengths and media for field evidence. The general
+    /// album matcher deliberately uses recording lengths instead.
+    pub(crate) async fn release_evidence_json(
+        &self,
+        release: Option<uuid::Uuid>,
+        query: &[(&str, String)],
+    ) -> Result<serde_json::Value, String> {
+        let endpoint = reqwest::Url::parse(&self.base_url).map_err(|_| "invalid_provider_base")?;
+        let path = release.map_or_else(|| "release".into(), |id| format!("release/{id}"));
+        let mut response = self
+            .send_with_retry(format!("{}/{path}", self.base_url), query)
+            .await?;
+        if response.url().origin() != endpoint.origin() {
+            return Err("unexpected_provider_origin".into());
+        }
+        if !response.status().is_success() {
+            return Err(format!("http_{}", response.status().as_u16()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "release_evidence_body_failed")? {
+            if bytes.len().saturating_add(chunk.len()) > 2 * 1024 * 1024 {
+                return Err("release_evidence_too_large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| "invalid_release_evidence".into())
+    }
+
+    /// Fetch career-wide MusicBrainz artist genre votes for a bound credit.
+    pub(crate) async fn artist_genre_evidence_json(
+        &self,
+        artist_id: uuid::Uuid,
+    ) -> Result<serde_json::Value, String> {
+        let endpoint = reqwest::Url::parse(&self.base_url).map_err(|_| "invalid_provider_base")?;
+        let mut response = self
+            .send_with_retry(
+                format!("{}/artist/{artist_id}", self.base_url),
+                &[("fmt", "json".into()), ("inc", "genres".into())],
+            )
+            .await?;
+        if response.url().origin() != endpoint.origin() {
+            return Err("unexpected_provider_origin".into());
+        }
+        if !response.status().is_success() {
+            return Err(format!("http_{}", response.status().as_u16()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "artist_evidence_body_failed")? {
+            if bytes.len().saturating_add(chunk.len()) > 128 * 1024 {
+                return Err("artist_evidence_too_large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| "invalid_artist_evidence".into())
     }
 
     /// Fetch the complete media count without parsing or enriching an album.
@@ -998,6 +1145,112 @@ impl MusicBrainzClient {
             "recordings":recordings,"roleScope":"only_relationships_present_in_response_not_inferred",
             "identityScope":"Catalog hypotheses only; search scores, IDs and billing do not bind local audio."}),
         )
+    }
+
+    /// Separate escaped clauses for every credited performer; catalog hypotheses only.
+    /// The scalar discovery API above deliberately retains its original wire contract.
+    pub(crate) async fn discover_recordings_for_credits(
+        &self,
+        credits: &[String],
+        title: &str,
+    ) -> Result<serde_json::Value, String> {
+        if !(2..=8).contains(&credits.len())
+            || credits
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(title))
+                .any(|s| s.trim().is_empty() || s.len() > 400 || s.chars().any(char::is_control))
+        {
+            return Err("invalid recording discovery credits or title".into());
+        }
+        let mut query = format!("recording:\"{}\"", escape_musicbrainz_query(title));
+        for credit in credits {
+            query.push_str(&format!(
+                " AND artist:\"{}\"",
+                escape_musicbrainz_query(credit)
+            ));
+        }
+        let document = self
+            .catalog_evidence_document(
+                "recording",
+                &[
+                    ("query", query.clone()),
+                    ("fmt", "json".into()),
+                    ("limit", "10".into()),
+                    ("offset", "0".into()),
+                ],
+            )
+            .await?;
+        let value = &document["document"];
+        let rows = value["recordings"]
+            .as_array()
+            .ok_or("recording search missing recordings array")?;
+        let total = value["count"]
+            .as_u64()
+            .ok_or("recording search missing result count")?;
+        if value["offset"].as_u64() != Some(0)
+            || rows.len() > 10
+            || total < rows.len() as u64
+            || (total > 0 && rows.is_empty())
+            || rows.iter().any(|r| !r.is_object())
+        {
+            return Err("inconsistent recording search page".into());
+        }
+        Ok(
+            serde_json::json!({"provider":"musicbrainz","query":query,"recordings":rows,
+            "responseUrl":document["responseUrl"],"responseDigest":document["responseDigest"],
+            "digestBasis":"response_bytes_sha256","totalResults":total,
+            "retainedSetComplete":total == rows.len() as u64,"omittedResults":total-rows.len() as u64}),
+        )
+    }
+
+    /// Raw-byte receipt for bounded research; does not change the ordinary detail API.
+    pub(crate) async fn release_evidence_document(
+        &self,
+        release: uuid::Uuid,
+    ) -> Result<serde_json::Value, String> {
+        self.catalog_evidence_document(
+            &format!("release/{release}"),
+            &[
+                ("fmt", "json".into()),
+                ("inc", "recordings+artist-credits+release-groups".into()),
+            ],
+        )
+        .await
+    }
+
+    async fn catalog_evidence_document(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<serde_json::Value, String> {
+        let endpoint = reqwest::Url::parse(&self.base_url).map_err(|_| "invalid_provider_base")?;
+        let mut response = self
+            .send_with_retry(format!("{}/{path}", self.base_url), query)
+            .await?;
+        if response.url().origin() != endpoint.origin() {
+            return Err("unexpected_provider_origin".into());
+        }
+        if !response.status().is_success() {
+            return Err(format!("http_{}", response.status().as_u16()));
+        }
+        let url = response.url().to_string();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "catalog_evidence_body_failed")?
+        {
+            if bytes.len().saturating_add(chunk.len()) > 2 * 1024 * 1024 {
+                return Err("catalog_evidence_too_large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid_catalog_evidence")?;
+        use sha2::{Digest, Sha256};
+        Ok(serde_json::json!({"document":body,"responseUrl":url,
+            "responseDigest":format!("{:x}",Sha256::digest(&bytes)),"digestBasis":"response_bytes_sha256"}))
     }
 
     /// Recording identity is independent of an edition or album track position.
@@ -1233,6 +1486,193 @@ impl MusicBrainzClient {
         self.artist_release_page_result(artist_id, page, limit)
             .await
             .unwrap_or_default()
+    }
+
+    /// Discover the unique matching release group and require a complete,
+    /// bounded inventory before using any across-edition position invariant.
+    pub(crate) async fn single_medium_release_group(
+        &self,
+        artist: &str,
+        album: &str,
+    ) -> Result<SingleMediumGroup, ReleaseGroupFailure> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let query = format!(
+            "artist:\"{}\" AND release:\"{}\"",
+            escape_musicbrainz_query(artist),
+            escape_musicbrainz_query(album)
+        );
+        let search = self
+            .release_group_projection(
+                &[
+                    ("query", query),
+                    ("fmt", "json".into()),
+                    ("limit", "25".into()),
+                ],
+                deadline,
+                None,
+            )
+            .await?;
+        let found = search["releases"]
+            .as_array()
+            .ok_or("missing release search rows")?;
+        if found.len() > 25 || search["count"].as_u64() != Some(found.len() as u64) {
+            return Err("release group discovery is incomplete".into());
+        }
+        let groups = found
+            .iter()
+            .filter(|row| {
+                row["status"].as_str() != Some("Bootleg")
+                    && row["title"].as_str().is_some_and(|name| {
+                        name.eq_ignore_ascii_case(album)
+                            || name
+                                .split_once('(')
+                                .is_some_and(|(base, _)| base.trim().eq_ignore_ascii_case(album))
+                    })
+            })
+            .map(|row| {
+                row["release-group"]["id"].as_str()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    .ok_or("invalid release group ID")
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if groups.len() != 1 {
+            return Err("release group identity is missing or ambiguous".into());
+        }
+        let group = groups.first().unwrap().to_string();
+        let browse = self
+            .release_group_projection(
+                &[
+                    ("release-group", group.clone()),
+                    ("fmt", "json".into()),
+                    ("limit", "25".into()),
+                    ("inc", "recordings+artist-credits".into()),
+                ],
+                deadline,
+                Some(&group),
+            )
+            .await?;
+        let rows = browse["releases"]
+            .as_array()
+            .ok_or("missing release group rows")?;
+        if rows.is_empty()
+            || rows.len() > 25
+            || browse["release-offset"].as_u64() != Some(0)
+            || browse["release-count"].as_u64() != Some(rows.len() as u64)
+        {
+            return Err("release group inventory is incomplete".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let releases = rows
+            .iter()
+            .map(|row| {
+                let id = row["id"].as_str().ok_or("missing release ID")?;
+                if uuid::Uuid::parse_str(id).is_err() || !ids.insert(id) {
+                    return Err("invalid or duplicate release group entry".into());
+                }
+                if row.get("release-group").is_some_and(|value| value["id"] != group) {
+                    return Err("release group membership mismatch".into());
+                }
+                parse_single_medium_release(row, id)
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(ReleaseGroupFailure::Rejected)?;
+        Ok(SingleMediumGroup { id: group, releases })
+    }
+
+    async fn release_group_projection(
+        &self,
+        query: &[(&str, String)],
+        deadline: tokio::time::Instant,
+        group: Option<&str>,
+    ) -> Result<serde_json::Value, ReleaseGroupFailure> {
+        let unavailable = |reason| ReleaseGroupFailure::Unavailable {
+            reason,
+            group: group.map(str::to_owned),
+        };
+        tokio::time::timeout_at(deadline, async {
+            let mut response = self.send_with_retry(format!("{}/release", self.base_url), query)
+                .await.map_err(unavailable)?;
+            let status = response.status();
+            if !status.is_success() {
+                let reason = format!("MusicBrainz HTTP {status}");
+                return Err(if retryable_status(status) {
+                    unavailable(reason)
+                } else {
+                    ReleaseGroupFailure::Rejected(reason)
+                });
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|error| unavailable(error.to_string()))? {
+                if body.len() + chunk.len() > 4 * 1024 * 1024 {
+                    return Err("release group response exceeds the byte limit".into());
+                }
+                body.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&body).map_err(|error| ReleaseGroupFailure::Rejected(error.to_string()))
+        }).await.map_err(|_| unavailable("deadline".into()))?
+    }
+
+    pub(crate) async fn single_medium_release_by_id(
+        &self,
+        id: &str,
+    ) -> Result<ProviderAlbum, String> {
+        let (id, body) = self.single_medium_release_response(id).await?;
+        parse_single_medium_release(&body, &id)
+    }
+
+    async fn single_medium_release_response(
+        &self,
+        id: &str,
+    ) -> Result<(String, serde_json::Value), String> {
+        let id = uuid::Uuid::parse_str(id)
+            .map_err(|error| error.to_string())?
+            .to_string();
+        let body = self
+            .send_with_retry(
+                format!("{}/release/{id}", self.base_url),
+                &[
+                    ("fmt", "json".into()),
+                    ("inc", "recordings+artist-credits+labels+url-rels".into()),
+                ],
+            )
+            .await?
+            .error_for_status()
+            .map_err(|error| error.to_string())?
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok((id, body))
+    }
+
+    pub(crate) async fn recording_release_titles(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let id = uuid::Uuid::parse_str(id).map_err(|e| e.to_string())?.to_string();
+        let body = request_musicbrainz_json(
+            &self.http,
+            format!("{}/release", self.base_url),
+            &[("recording", id), ("fmt", "json".into()), ("limit", "25".into())],
+            "recording release membership",
+            self.retry_context.as_ref(),
+        ).await?;
+        parse_recording_release_titles(&body)
+    }
+
+    pub(crate) async fn linked_digital_single(
+        &self, id: &str,
+    ) -> Result<(ProviderAlbum, Vec<String>), String> {
+        let (id, body) = self.single_medium_release_response(id).await?;
+        let album = parse_single_medium_release(&body, &id)?;
+        if body["status"].as_str() != Some("Official")
+            || album.formats.as_slice() != ["Digital Media"] || album.tracks.len() != 1 {
+            return Err("recording release is not an official one-track digital issue".into());
+        }
+        let links = body["relations"].as_array().into_iter().flatten()
+            .filter(|row| matches!(row["type"].as_str(), Some("free streaming" | "streaming")))
+            .filter_map(|row| row["url"]["resource"].as_str().map(str::to_owned))
+            .collect();
+        Ok((album, links))
     }
 
     pub async fn artist_release_page_result(
@@ -1601,6 +2041,7 @@ async fn request_musicbrainz_json(
             }
         }
         if !wait_for_musicbrainz_with_cancellation(
+            &url,
             retry_context.map(|value| value.cancelled.as_ref()),
         )
         .await
@@ -1972,14 +2413,19 @@ fn musicbrainz_media_track_count(media: &[serde_json::Value]) -> Option<u32> {
     {
         return None;
     }
-    let mut seen_signatures: Vec<Vec<String>> = Vec::new();
+    let mut seen_signatures = Vec::new();
     let mut total = 0_u32;
-    for medium in media {
+    for (index, medium) in media.iter().enumerate() {
         let tracks = medium.get("tracks")?.as_array()?;
         if tracks.is_empty() {
             continue;
         }
-        let signature = musicbrainz_medium_signature(medium)?;
+        let format = musicbrainz_medium_format(medium);
+        let signature = (
+            is_video_medium(format),
+            (format == Some("Blu-ray Audio")).then_some(index),
+            musicbrainz_medium_signature(medium)?,
+        );
         if seen_signatures.contains(&signature) {
             continue;
         }
@@ -1987,6 +2433,175 @@ fn musicbrainz_media_track_count(media: &[serde_json::Value]) -> Option<u32> {
         total = total.checked_add(u32::try_from(tracks.len()).ok()?)?;
     }
     (total > 0).then_some(total)
+}
+
+pub(crate) fn is_video_medium(label: Option<&str>) -> bool {
+    label.is_some_and(|label| {
+        let label = label.to_ascii_lowercase();
+        label.contains("video")
+            || (label.contains("blu-ray") && label != "blu-ray audio")
+            || label == "vcd"
+            || label == "dvd"
+    })
+}
+
+pub(crate) fn musicbrainz_medium_format(medium: &serde_json::Value) -> Option<&str> {
+    let format = medium["format"].as_str()?;
+    if matches!(format.to_ascii_lowercase().as_str(), "blu-ray" | "blu-ray audio") {
+        if medium["tracks"].as_array().is_some_and(|tracks| {
+            !tracks.is_empty()
+                && medium["track-count"].as_u64() == Some(tracks.len() as u64)
+                && tracks.iter().all(|track| track["recording"]["video"].is_boolean())
+                && tracks.iter().any(|track| track["recording"]["video"].as_bool() == Some(false))
+        })
+        {
+            return Some("Blu-ray Audio");
+        }
+        return Some("Blu-ray");
+    }
+    Some(format)
+}
+
+fn parse_recording_release_titles(body: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
+    let rows = body["releases"]
+        .as_array()
+        .ok_or("missing recording release inventory")?;
+    if rows.is_empty() || rows.len() > 25
+        || body["release-offset"].as_u64() != Some(0)
+        || body["release-count"].as_u64() != Some(rows.len() as u64)
+    {
+        return Err("recording release inventory is incomplete".into());
+    }
+    let mut ids = HashSet::new();
+    rows.iter().map(|row| {
+        let id = row["id"].as_str().and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+            .ok_or("missing recording release ID")?.to_string();
+        if !ids.insert(id.clone()) {
+            return Err("duplicate recording release ID".into());
+        }
+        let title = row["title"].as_str().filter(|title| !title.trim().is_empty())
+            .ok_or("missing recording release title")?.to_owned();
+        Ok((id, title))
+    }).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn recording_release_inventory_must_begin_at_zero_and_have_distinct_rows() {
+    let mut body = serde_json::json!({"release-count":2,"release-offset":0,"releases":[
+        {"id":"11111111-1111-4111-8111-111111111111","title":"Title"},
+        {"id":"22222222-2222-4222-8222-222222222222","title":"Other Issue"}
+    ]});
+    assert_eq!(parse_recording_release_titles(&body).unwrap().len(), 2);
+    body["release-offset"] = 1.into();
+    assert!(parse_recording_release_titles(&body).is_err());
+    body["release-offset"] = 0.into();
+    body["releases"][1]["id"] = body["releases"][0]["id"].clone();
+    assert!(parse_recording_release_titles(&body).is_err());
+}
+
+fn parse_single_medium_release(row: &serde_json::Value, id: &str) -> Result<ProviderAlbum, String> {
+    let [medium] = row["media"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Err("release has a competing medium".into());
+    };
+    let tracks = medium["tracks"].as_array().ok_or("missing medium tracks")?;
+    let format = musicbrainz_medium_format(medium);
+    if row["id"].as_str() != Some(id)
+        || medium["position"].as_u64() != Some(1)
+        || is_video_medium(format)
+        || (format == Some("Blu-ray Audio")
+            && tracks.iter().any(|track| track["recording"]["video"].as_bool() == Some(true)))
+        || tracks.is_empty()
+        || medium["track-count"].as_u64() != Some(tracks.len() as u64)
+        || tracks
+            .iter()
+            .enumerate()
+            .any(|(index, track)| track["position"].as_u64() != Some(index as u64 + 1))
+    {
+        return Err("release medium is incomplete".into());
+    }
+    parse_musicbrainz_release(row, id).ok_or_else(|| "release tracklist could not be parsed".into())
+}
+
+#[cfg(test)]
+#[test]
+fn an_identical_second_medium_cannot_establish_disc_one() {
+    let medium = serde_json::json!({"position":1,"track-count":1,"tracks":[
+        {"position":1,"recording":{"id":"track","title":"Song","length":100000}}
+    ]});
+    let mut release = serde_json::json!({"id":"fixture","title":"Single","media":[medium.clone()]});
+    assert!(parse_single_medium_release(&release, "fixture").is_ok());
+    release["media"][0]["track-count"] = 2.into();
+    assert!(parse_single_medium_release(&release, "fixture").is_err());
+    release["media"] = serde_json::json!([medium.clone(), medium]);
+    release["media"][1]["position"] = 2.into();
+    assert!(parse_single_medium_release(&release, "fixture").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn musicbrainz_blu_ray_requires_complete_explicit_audio_track_metadata() {
+    let track = serde_json::json!({
+        "position":1,"title":"Come Together (2019 mix)",
+        "recording":{"id":"track","title":"Come Together (2019 mix)","video":false}
+    });
+    let mut release = serde_json::json!({
+        "id":"fixture","title":"Abbey Road (anniversary super deluxe edition)",
+        "media":[{"position":1,"format":"Blu-ray","track-count":1,"tracks":[track]}]
+    });
+    let parsed = parse_single_medium_release(&release, "fixture").unwrap();
+    assert!(!is_video_medium(parsed.tracks[0].media_type.as_deref()));
+    assert!(!is_video_medium(Some(&parsed.formats[0])));
+    let candidate = crate::commands::auto_tag::musicbrainz_candidate(parsed);
+    assert_eq!(candidate.tracks[0].disc_number, Some(1));
+
+    for video in [Some(true), None] {
+        let recording = release["media"][0]["tracks"][0]["recording"]
+            .as_object_mut().unwrap();
+        if let Some(video) = video {
+            recording.insert("video".into(), video.into());
+        } else {
+            recording.remove("video");
+        }
+        assert!(parse_single_medium_release(&release, "fixture").is_err());
+        let candidate = crate::commands::auto_tag::musicbrainz_candidate(
+            parse_musicbrainz_release(&release, "fixture").unwrap()
+        );
+        assert!(candidate.tracks.is_empty());
+    }
+    release["media"][0]["tracks"][0]["recording"]["video"] = false.into();
+    release["media"][0]["track-count"] = 2.into();
+    assert!(parse_single_medium_release(&release, "fixture").is_err());
+    release["media"][0]["track-count"] = 1.into();
+    release["media"][0]["format"] = "DVD-Video".into();
+    assert!(parse_single_medium_release(&release, "fixture").is_err());
+
+    release["media"][0]["format"] = "Blu-ray".into();
+    release["media"][0]["track-count"] = 2.into();
+    release["media"][0]["tracks"].as_array_mut().unwrap().push(serde_json::json!({
+        "position":2,"title":"Come Together (video)","recording":{"id":"video","video":true}
+    }));
+    let candidate = crate::commands::auto_tag::musicbrainz_candidate(
+        parse_musicbrainz_release(&release, "fixture").unwrap()
+    );
+    assert_eq!(candidate.tracks.len(), 1);
+    assert_eq!(candidate.tracks[0].musicbrainz_track_id.as_deref(), Some("track"));
+    assert!(parse_single_medium_release(&release, "fixture").is_err());
+
+    let mut cd = release["media"][0].clone();
+    cd["format"] = "CD".into();
+    cd["position"] = 2.into();
+    release["media"].as_array_mut().unwrap().push(cd);
+    assert_eq!(musicbrainz_media_track_count(release["media"].as_array().unwrap()), Some(4));
+    let candidate = crate::commands::auto_tag::musicbrainz_candidate(
+        parse_musicbrainz_release(&release, "fixture").unwrap()
+    );
+    assert_eq!(candidate.tracks.iter().filter(|t| t.musicbrainz_track_id.as_deref() == Some("track"))
+        .map(|t| t.disc_number).collect::<Vec<_>>(), [Some(1),Some(2)]);
 }
 
 fn parse_musicbrainz_release(
@@ -2019,9 +2634,10 @@ fn parse_musicbrainz_release(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut tracks = Vec::new();
-    let mut seen_signatures: Vec<Vec<String>> = Vec::new();
-    for medium in media {
+    let mut seen_signatures = Vec::new();
+    for (index, medium) in media.iter().enumerate() {
         let disc_number = positive_integer(medium.get("position"));
+        let media_type = musicbrainz_medium_format(medium);
         let medium_tracks = medium
             .get("tracks")
             .and_then(serde_json::Value::as_array)
@@ -2042,7 +2658,11 @@ fn parse_musicbrainz_release(
         // release).  Recording IDs are intentionally excluded from the
         // signature because different formats often use different recordings
         // for the same track.
-        let signature = musicbrainz_medium_signature(medium).unwrap_or_default();
+        let signature = (
+            is_video_medium(media_type),
+            (media_type == Some("Blu-ray Audio")).then_some(index),
+            musicbrainz_medium_signature(medium).unwrap_or_default(),
+        );
         if seen_signatures.contains(&signature) {
             continue;
         }
@@ -2050,6 +2670,13 @@ fn parse_musicbrainz_release(
 
         for track in medium_tracks {
             let recording = track.get("recording");
+            let track_media_type = if media_type == Some("Blu-ray Audio")
+                && track["recording"]["video"].as_bool() == Some(true)
+            {
+                Some("Blu-ray Video")
+            } else {
+                media_type
+            };
             let recording_title = recording
                 .and_then(|recording| recording.get("title"))
                 .and_then(serde_json::Value::as_str);
@@ -2084,7 +2711,7 @@ fn parse_musicbrainz_release(
                     .or_else(|| positive_integer(track.get("position"))),
                 track_total,
                 disc_number,
-                media_type: None,
+                media_type: track_media_type.map(str::to_owned),
                 recording_id: recording
                     .and_then(|recording| recording.get("id"))
                     .and_then(serde_json::Value::as_str)
@@ -2124,7 +2751,7 @@ fn parse_musicbrainz_release(
             .map(str::to_string),
         formats: media
             .iter()
-            .filter_map(|medium| medium.get("format").and_then(serde_json::Value::as_str))
+            .filter_map(musicbrainz_medium_format)
             .map(str::to_string)
             .collect(),
         catalog_number: value
@@ -2847,6 +3474,9 @@ impl DiscogsClient {
     }
 
     pub fn at(http: Client, token: Option<String>, base_url: &str) -> Self {
+        #[cfg(test)]
+        let limiter = DiscogsRateLimiter::for_test_origin(base_url);
+        #[cfg(not(test))]
         let limiter = DiscogsRateLimiter::shared();
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -4275,7 +4905,7 @@ impl RemoteArtworkClient {
     }
 
     async fn musicbrainz_aliases(&self, artist: &str) -> Vec<String> {
-        wait_for_musicbrainz().await;
+        wait_for_musicbrainz(&self.endpoints.musicbrainz).await;
         let query = format!("artist:\"{}\"", artist.replace('"', "\\\""));
         let response = self
             .http
@@ -4428,12 +5058,23 @@ impl RemoteArtworkClient {
     }
 }
 
-async fn wait_for_musicbrainz() {
-    let _ = wait_for_musicbrainz_with_cancellation(None).await;
+async fn wait_for_musicbrainz(url: &str) {
+    let _ = wait_for_musicbrainz_with_cancellation(url, None).await;
 }
 
-async fn wait_for_musicbrainz_with_cancellation(cancelled: Option<&AtomicBool>) -> bool {
+async fn wait_for_musicbrainz_with_cancellation(_url: &str, cancelled: Option<&AtomicBool>) -> bool {
     let limiter = MUSICBRAINZ_LAST_REQUEST.get_or_init(|| tokio::sync::Mutex::new(None));
+    #[cfg(test)]
+    let mock_limiter = mock_provider_origin(_url).map(|origin| {
+        // Loopback fixture servers are independent providers; real providers
+        // and all production builds retain the process-wide one-second queue.
+        static ORIGINS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Instant>>>>>> = OnceLock::new();
+        Arc::clone(ORIGINS.get_or_init(|| Mutex::new(HashMap::new()))
+            .lock().unwrap().entry(origin)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))))
+    });
+    #[cfg(test)]
+    let limiter = mock_limiter.as_deref().unwrap_or(limiter);
     let delay = {
         let mut last_request = limiter.lock().await;
         let now = Instant::now();
@@ -4469,6 +5110,63 @@ mod tests {
         assert_eq!(album.artists, ["Billie Eilish", "ROSALÍA"]);
         assert_eq!(album.tracks[0].artists, ["Billie Eilish"]);
         assert!(album.tracks[0].performer_entities.is_empty());
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_mock_origins_do_not_queue_behind_another_fixtures_requests() {
+        let busy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_base = format!("http://{}", busy_listener.local_addr().unwrap());
+        fn route(_: &str, _: &str) -> (&'static str, String, &'static str) {
+            ("200 OK", r#"{"media":[{"track-count":1}]}"#.into(), "application/json")
+        }
+        let (other_base, requests) = server(1, route);
+        let busy = MusicBrainzClient::at(Client::new(), &busy_base);
+        // Each timed-out native request reserves the next shared slot before
+        // cancellation, reproducing a parallel fixture queue without HTTP.
+        for _ in 0..3 {
+            assert!(tokio::time::timeout(Duration::from_millis(20), busy.search_track_count("busy"))
+                .await.is_err());
+        }
+        let same = MusicBrainzClient::at(Client::new(), &busy_base);
+        assert!(tokio::time::timeout(Duration::from_millis(100), same.search_track_count("same"))
+            .await.is_err(), "same-origin clients must still share pacing");
+        let other = MusicBrainzClient::at(Client::new(), &other_base);
+        let result = tokio::time::timeout(Duration::from_millis(500), other.search_track_count("42")).await;
+        assert!(result.is_ok(), "unrelated MusicBrainz fixture queued behind another origin");
+        assert_eq!(result.unwrap().unwrap(), Some(1));
+        assert!(requests.recv_timeout(Duration::from_millis(100)).unwrap().contains("/release/42"));
+    }
+
+    #[tokio::test]
+    async fn discogs_mock_origins_do_not_consume_each_others_request_budget() {
+        let busy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_base = format!("http://{}", busy_listener.local_addr().unwrap());
+        fn route(_: &str, _: &str) -> (&'static str, String, &'static str) {
+            ("200 OK", r#"{"tracklist":[{"type_":"track","position":"1"}]}"#.into(), "application/json")
+        }
+        let (other_base, requests) = server(1, route);
+        let http = Client::new();
+        let busy = DiscogsClient::at(http.clone(), None, &busy_base);
+        let same = DiscogsClient::at(http.clone(), Some("fixture-token".into()), &busy_base);
+        let other = DiscogsClient::at(http.clone(), None, &other_base);
+        assert!(Arc::ptr_eq(&busy.limiter, &same.limiter),
+            "same-origin fixtures still exercise the shared authenticated/anonymous ceiling");
+        for _ in 0..25 {
+            assert!(busy.limiter.wait(None).await);
+        }
+        let blocked = tokio::time::timeout(Duration::from_millis(100), same.limiter.wait(None)).await;
+        assert!(blocked.is_err(), "exhaustion must still block the same origin");
+        let result = tokio::time::timeout(Duration::from_millis(500), other.search_track_count("42", None)).await;
+        assert!(result.is_ok(), "an unrelated fixture origin waited on another test's exhausted budget");
+        assert_eq!(result.unwrap().unwrap(), Some(1));
+        assert!(requests.recv_timeout(Duration::from_millis(100)).unwrap().contains("/releases/42"),
+            "the native request must actually reach the unrelated origin");
+        let anonymous = DiscogsClient::new(http.clone(), None);
+        let authenticated = DiscogsClient::new(http.clone(), Some("fixture-token".into()));
+        let remote = DiscogsClient::at(http, None, "https://example.invalid/discogs");
+        assert!(Arc::ptr_eq(&anonymous.limiter, &authenticated.limiter));
+        assert!(Arc::ptr_eq(&anonymous.limiter, &remote.limiter),
+            "test isolation must never create a separate budget for non-loopback providers");
     }
 
     #[test]
@@ -4564,6 +5262,41 @@ mod tests {
     use std::thread;
 
     type Route = fn(&str, &str) -> (&'static str, String, &'static str);
+
+    #[tokio::test]
+    async fn release_group_positions_need_only_the_tracklist_projection() {
+        fn route(path: &str, _: &str) -> (&'static str, String, &'static str) {
+            if path.contains("query=") {
+                let search = serde_json::json!({"count":1,"releases":[{
+                    "title":"Here I Stand",
+                    "release-group":{"id":"7f9fe29a-b7db-3218-be0e-a8abbf1b2683"}
+                }]});
+                return ("200 OK", search.to_string(), "application/json");
+            }
+            if path.contains("release-group=7f9fe29a-b7db-3218-be0e-a8abbf1b2683")
+                && path.contains("inc=recordings%2Bartist-credits")
+                && !path.contains("labels")
+            {
+                let inventory = serde_json::json!({"release-offset":0,"release-count":1,"releases":[{
+                    "id":"365d725a-127a-4842-8df4-a39ed039b99c",
+                    "title":"Here I Stand",
+                    "media":[{"format":"Digital Media","position":1,"track-count":2,"tracks":[
+                        {"position":1,"title":"Intro","recording":{"id":"intro","length":73000}},
+                        {"position":2,"title":"Love in This Club","recording":{"id":"song","length":259720}}
+                    ]}]
+                }]});
+                return ("200 OK", inventory.to_string(), "application/json");
+            }
+            ("503 Service Unavailable", "{}".into(), "application/json")
+        }
+        let (base, _) = server(2, route);
+        let group = MusicBrainzClient::at(Client::new(), &base)
+            .single_medium_release_group("Usher", "Here I Stand")
+            .await
+            .expect("position proof should not require overloaded label and link projections");
+        let position = &group.releases[0].tracks[1];
+        assert_eq!((position.disc_number, position.track_number), (Some(1), Some(2)));
+    }
 
     #[tokio::test]
     async fn partial_recording_observations_survive_strict_duration_failure() {
@@ -5838,6 +6571,36 @@ mod tests {
         }
     }
     // BEGIN PAIRED_PROVIDER_RECEIPT_TEST
+    #[tokio::test]
+    async fn numbered_discogs_positions_require_a_verified_single_cd() {
+        use serde_json::json;
+
+        fn route(path: &str, _: &str) -> (&'static str, String, &'static str) {
+            let id: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
+            (
+                "200 OK",
+                json!({
+                    "id": id, "title": "Mixes",
+                    "formats": [{"name":"CD", "qty": if id == 51 {"2"} else {"1"}}],
+                    "tracklist": [
+                        {"type_":"track","position":"1","title":"Track One"},
+                        {"type_":"track","position":if id == 52 {"3"} else {"2"},"title":"Track Two"}
+                    ]
+                }).to_string(),
+                "application/json",
+            )
+        }
+        let (base, _) = server(3, route);
+        let client = DiscogsClient::at(ProviderState::new().http(), None, &format!("{base}/discogs"));
+        for (id, count) in [("50", Some(2)), ("51", None), ("52", None)] {
+            let album = client.release_metadata_result(id).await.unwrap();
+            let receipt = album.discogs_release_receipt.unwrap();
+            assert_eq!(receipt.numbered_single_cd_track_count(id), count);
+            let cached: DiscogsReleaseReceipt = serde_json::from_value(json!(receipt)).unwrap();
+            assert_eq!(cached.numbered_single_cd_track_count(id), None);
+        }
+    }
+
     #[tokio::test]
     async fn discogs_genre_notes_require_a_same_run_bound_receipt() {
         use sha2::{Digest, Sha256};
@@ -7247,6 +8010,99 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn recording_discovery_credit_clauses_escape_each_name_and_keep_scalar_wire_unchanged() {
+        let (base, requests) = server(2, |_, _| {
+            (
+                "200 OK",
+                r#"{"count":0,"offset":0,"recordings":[]}"#.into(),
+                "application/json",
+            )
+        });
+        let client = MusicBrainzClient::at(ProviderState::new().http(), &base);
+        let lead = "Arlen \"Lake\"";
+        let guest = "Mira AND artist:Other";
+        let scalar = client
+            .discover_recordings(lead, "Glass Harbour", Some("Remix"))
+            .await
+            .unwrap();
+        let added = client
+            .discover_recordings_for_credits(&[lead.into(), guest.into()], "Glass Harbour")
+            .await
+            .unwrap();
+        let decode = |raw: String| {
+            let path = raw
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            let url = reqwest::Url::parse(&format!("http://localhost{path}")).unwrap();
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let old = decode(requests.recv().unwrap());
+        let new = decode(requests.recv().unwrap());
+        assert_eq!(old["query"],format!("recording:\"Glass Harbour\" AND artist:\"{}\" AND (recording:\"Remix\" OR comment:\"Remix\")",escape_musicbrainz_query(lead)));
+        assert_eq!(
+            new["query"],
+            format!(
+                "recording:\"Glass Harbour\" AND artist:\"{}\" AND artist:\"{}\"",
+                escape_musicbrainz_query(lead),
+                escape_musicbrainz_query(guest)
+            )
+        );
+        for query in [&old, &new] {
+            assert_eq!(query["limit"], "10");
+            assert_eq!(query["offset"], "0");
+            assert_eq!(query["fmt"], "json");
+        }
+        assert_eq!(scalar["status"], "successful_empty");
+        assert_eq!(added["retainedSetComplete"], true);
+        assert_eq!(added["responseDigest"].as_str().unwrap().len(), 64);
+    }
+
+    #[tokio::test]
+    async fn recording_discovery_credit_api_retains_partial_results_and_raw_digest() {
+        let raw = r#"{ "count": 2, "offset": 0, "recordings": [{"id":"hypothesis"}] }"#;
+        let (base, _) = server(1, |_, _| {
+            (
+                "200 OK",
+                r#"{ "count": 2, "offset": 0, "recordings": [{"id":"hypothesis"}] }"#.into(),
+                "application/json",
+            )
+        });
+        let result = MusicBrainzClient::at(ProviderState::new().http(), &base)
+            .discover_recordings_for_credits(
+                &["Arlen Lake".into(), "Mira Vale".into()],
+                "Glass Harbour",
+            )
+            .await
+            .unwrap();
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            result["responseDigest"],
+            format!("{:x}", Sha256::digest(raw.as_bytes()))
+        );
+        assert_eq!(result["retainedSetComplete"], false);
+        assert_eq!(result["omittedResults"], 1);
+        let (base, _) = server(1, |_, _| {
+            ("503 Service Unavailable", "busy".into(), "text/plain")
+        });
+        assert_eq!(
+            MusicBrainzClient::at(ProviderState::new().http(), &base)
+                .discover_recordings_for_credits(
+                    &["Arlen Lake".into(), "Mira Vale".into()],
+                    "Glass Harbour"
+                )
+                .await
+                .unwrap_err(),
+            "http_503"
+        );
     }
 
     #[test]

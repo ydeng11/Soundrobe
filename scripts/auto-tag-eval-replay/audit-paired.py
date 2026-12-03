@@ -779,6 +779,14 @@ def reviewed_fields(review, truth, fixtures):
             raise ValueError(f'{review["caseId"]}: ambiguous reviewed credits; not eligible for this checker')
         credits.append(list(options.pop()))
     expected = dict(album=album, credits=credits, **reviewed_alias_fields(review, truth, fixtures))
+    if (review['caseId'] == 'fbd49f56b4d7' and review['provider'] == 'musicbrainz'
+            and review['releaseId'] == 'a50c69a4-4eed-467d-9907-feb39e53cd21'
+            and review.get('artistAliases') == ['Beyoncé']):
+        if sha(snapshot) != '1d824258ca9e1dd9461a3f7120c3f09bbf30f95729c5b958ead0217699aecdea':
+            raise ValueError('7/11 album credit requires the reviewed MusicBrainz release')
+        # The folder uses a damaged personal name. The review accepts the sole credited stage name.
+        expected['albumArtists'] = [credit['name'] for credit in source['artist-credit']]
+        expected['albumArtistDisplays'] = expected['albumArtists']
     if (review['caseId'] in {'3b95f81ac351', '4060f1de6662'}
             and review['provider'] == 'musicbrainz'
             and str(review['releaseId']) == '2ca2b5dd-1695-40e2-8947-9baf4b4c12b0'

@@ -1,0 +1,1237 @@
+{
+  "note": "Public reference rows, field tasks and model recommendations retained from the Wynn reference-binding failure. Contextual dates are estimates, not pressing facts.",
+  "references": [
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 0,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 15,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 0,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 1,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 15,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 0,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 2,
+      "source": {
+        "date": "2009-11-23",
+        "kind": "explicit-arrangement",
+        "medium": 1,
+        "position": 10,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 1,
+      "values": [
+        "Jazz"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 3,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 12,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 2,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 4,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 12,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 2,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 5,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 10,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 4,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 6,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 10,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 4,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 7,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 19,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 5,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 8,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 19,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 5,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 9,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 1,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 6,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 10,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 1,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 6,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "recording-first-release"
+      ],
+      "ref": 11,
+      "source": {
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 1,
+        "position": 1,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 7,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 12,
+      "source": {
+        "classificationSources": [
+          {
+            "provider": "discogs",
+            "releaseId": "11811470"
+          },
+          {
+            "provider": "discogs",
+            "releaseId": "14972944"
+          }
+        ],
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 1,
+        "position": 1,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 7,
+      "values": [
+        "Hip Hop",
+        "Pop",
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 13,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 5,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 8,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 14,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 5,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 8,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 15,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 6,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 9,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 16,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 6,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 9,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 17,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 18,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 10,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 18,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 18,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 10,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 19,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 7,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 12,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 20,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 7,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 12,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "recording-first-release"
+      ],
+      "ref": 21,
+      "source": {
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 1,
+        "position": 7,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 13,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 22,
+      "source": {
+        "classificationSources": [
+          {
+            "provider": "discogs",
+            "releaseId": "11811470"
+          },
+          {
+            "provider": "discogs",
+            "releaseId": "14972944"
+          }
+        ],
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 1,
+        "position": 7,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 13,
+      "values": [
+        "Hip Hop",
+        "Pop",
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "recording-first-release"
+      ],
+      "ref": 23,
+      "source": {
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 2,
+        "position": 4,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 14,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 24,
+      "source": {
+        "classificationSources": [
+          {
+            "provider": "discogs",
+            "releaseId": "11811470"
+          },
+          {
+            "provider": "discogs",
+            "releaseId": "14972944"
+          }
+        ],
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 2,
+        "position": 4,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 14,
+      "values": [
+        "Hip Hop",
+        "Pop",
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "recording-first-release"
+      ],
+      "ref": 25,
+      "source": {
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 2,
+        "position": 9,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 15,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 26,
+      "source": {
+        "classificationSources": [
+          {
+            "provider": "discogs",
+            "releaseId": "11811470"
+          },
+          {
+            "provider": "discogs",
+            "releaseId": "14972944"
+          }
+        ],
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 2,
+        "position": 9,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 15,
+      "values": [
+        "Hip Hop",
+        "Pop",
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "recording-first-release"
+      ],
+      "ref": 27,
+      "source": {
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 2,
+        "position": 7,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 16,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 28,
+      "source": {
+        "classificationSources": [
+          {
+            "provider": "discogs",
+            "releaseId": "11811470"
+          },
+          {
+            "provider": "discogs",
+            "releaseId": "14972944"
+          }
+        ],
+        "date": "2009-11-23",
+        "kind": "live-occurrence",
+        "medium": 2,
+        "position": 7,
+        "provider": "musicbrainz",
+        "releaseId": "999fe38e-693c-4c1d-a774-166c6122c856"
+      },
+      "track": 16,
+      "values": [
+        "Hip Hop",
+        "Pop",
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 29,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 3,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 17,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 30,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 3,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 17,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program",
+        "recording-first-release"
+      ],
+      "ref": 31,
+      "source": {
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 4,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 18,
+      "values": [
+        "2010"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 32,
+      "source": {
+        "classificationSources": [],
+        "date": "2010-09-28",
+        "kind": "recording-program",
+        "medium": 1,
+        "position": 4,
+        "provider": "musicbrainz",
+        "releaseId": "e0b98389-a335-4efb-a88b-f0ef38fe9628"
+      },
+      "track": 18,
+      "values": [
+        "Instrumental"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program"
+      ],
+      "ref": 33,
+      "source": {
+        "date": "2009",
+        "kind": "video-program",
+        "medium": 3,
+        "position": 10,
+        "provider": "musik-sammler",
+        "releaseId": "455147"
+      },
+      "track": 1,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program"
+      ],
+      "ref": 34,
+      "source": {
+        "assetId": "1286346",
+        "date": "2009-11-23",
+        "kind": "distributor-live-program",
+        "position": 13,
+        "provider": "kuwo",
+        "releaseId": "118148"
+      },
+      "track": 3,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 35,
+      "source": {
+        "date": "2009",
+        "kind": "distributor-live-program-style",
+        "provider": "discogs",
+        "releaseId": "11811470"
+      },
+      "track": 3,
+      "values": [
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    },
+    {
+      "field": "year",
+      "interpretations": [
+        "program"
+      ],
+      "ref": 36,
+      "source": {
+        "assetId": "1286347",
+        "date": "2009-11-23",
+        "kind": "distributor-live-program",
+        "position": 4,
+        "provider": "kuwo",
+        "releaseId": "118148"
+      },
+      "track": 11,
+      "values": [
+        "2009"
+      ]
+    },
+    {
+      "field": "genre",
+      "ref": 37,
+      "source": {
+        "date": "2009",
+        "kind": "distributor-live-program-style",
+        "provider": "discogs",
+        "releaseId": "11811470"
+      },
+      "track": 11,
+      "values": [
+        "R&B/Soul",
+        "RnB/Swing"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 0
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 0
+    },
+    {
+      "field": "albumArtist",
+      "track": 0
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 1
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 1
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 2
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 2
+    },
+    {
+      "field": "albumArtist",
+      "track": 2
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 3
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 3
+    },
+    {
+      "field": "albumArtist",
+      "track": 3
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 4
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 4
+    },
+    {
+      "field": "albumArtist",
+      "track": 4
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 5
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 5
+    },
+    {
+      "field": "albumArtist",
+      "track": 5
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 6
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 6
+    },
+    {
+      "field": "albumArtist",
+      "track": 6
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 7
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 7
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 8
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 8
+    },
+    {
+      "field": "albumArtist",
+      "track": 8
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 9
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 9
+    },
+    {
+      "field": "albumArtist",
+      "track": 9
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 10
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 10
+    },
+    {
+      "field": "albumArtist",
+      "track": 10
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 11
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 11
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 12
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 12
+    },
+    {
+      "field": "albumArtist",
+      "track": 12
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 13
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 13
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 14
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 14
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 15
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 15
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 16
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 16
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 17
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 17
+    },
+    {
+      "field": "albumArtist",
+      "track": 17
+    },
+    {
+      "field": "genre",
+      "referenceRequired": true,
+      "track": 18
+    },
+    {
+      "field": "year",
+      "referenceRequired": true,
+      "track": 18
+    },
+    {
+      "field": "albumArtist",
+      "track": 18
+    }
+  ],
+  "response": {
+    "albumCredit": 0,
+    "candidate": 0,
+    "discOrder": [
+      0
+    ],
+    "genre": null,
+    "selectionReason": "MusicBrainz release 999fe38e matches the local album title and artist, with complete CD/DVD tracklists and recording credits for all local tracks; closest eligible edition despite local mapping being unmapped due to title/version differences.",
+    "trackGenres": [
+      {
+        "genre": "Instrumental",
+        "ref": 1,
+        "track": 0
+      },
+      {
+        "genre": "Jazz",
+        "ref": 2,
+        "track": 1
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 4,
+        "track": 2
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 35,
+        "track": 3
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 6,
+        "track": 4
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 8,
+        "track": 5
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 10,
+        "track": 6
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 12,
+        "track": 7
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 14,
+        "track": 8
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 16,
+        "track": 9
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 18,
+        "track": 10
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 37,
+        "track": 11
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 20,
+        "track": 12
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 22,
+        "track": 13
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 24,
+        "track": 14
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 26,
+        "track": 15
+      },
+      {
+        "genre": "R&B/Soul",
+        "ref": 28,
+        "track": 16
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 30,
+        "track": 17
+      },
+      {
+        "genre": "Instrumental",
+        "ref": 32,
+        "track": 18
+      }
+    ],
+    "trackYears": [
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 0,
+        "track": 0,
+        "year": "2010"
+      },
+      {
+        "basis": "Explicit-arrangement reference: Deja Vu Jazz Medley in 2009 release; video-program reference also 2009.",
+        "interpretation": "program",
+        "ref": 3,
+        "track": 1,
+        "year": "2009"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 5,
+        "track": 2,
+        "year": "2010"
+      },
+      {
+        "basis": "Distributor-live-program reference: Kuwo asset dated 2009-11-23 for this live program.",
+        "interpretation": "program",
+        "ref": 34,
+        "track": 3,
+        "year": "2009"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 7,
+        "track": 4,
+        "year": "2010"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 9,
+        "track": 5,
+        "year": "2010"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 11,
+        "track": 6,
+        "year": "2010"
+      },
+      {
+        "basis": "Live-occurrence reference: MusicBrainz release 999fe38e dated 2009-11-23; corroborated by Kuwo.",
+        "interpretation": "recording-first-release",
+        "ref": 13,
+        "track": 7,
+        "year": "2009"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 15,
+        "track": 8,
+        "year": "2010"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 17,
+        "track": 9,
+        "year": "2010"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 19,
+        "track": 10,
+        "year": "2010"
+      },
+      {
+        "basis": "Distributor-live-program reference: Kuwo asset dated 2009-11-23 for this live program.",
+        "interpretation": "program",
+        "ref": 36,
+        "track": 11,
+        "year": "2009"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 21,
+        "track": 12,
+        "year": "2010"
+      },
+      {
+        "basis": "Live-occurrence reference: MusicBrainz release 999fe38e dated 2009-11-23; corroborated by Kuwo.",
+        "interpretation": "recording-first-release",
+        "ref": 23,
+        "track": 13,
+        "year": "2009"
+      },
+      {
+        "basis": "Live-occurrence reference: MusicBrainz release 999fe38e dated 2009-11-23.",
+        "interpretation": "recording-first-release",
+        "ref": 25,
+        "track": 14,
+        "year": "2009"
+      },
+      {
+        "basis": "Live-occurrence reference: MusicBrainz release 999fe38e dated 2009-11-23.",
+        "interpretation": "recording-first-release",
+        "ref": 27,
+        "track": 15,
+        "year": "2009"
+      },
+      {
+        "basis": "Live-occurrence reference: MusicBrainz release 999fe38e dated 2009-11-23; corroborated by Kuwo.",
+        "interpretation": "recording-first-release",
+        "ref": 29,
+        "track": 16,
+        "year": "2009"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 31,
+        "track": 17,
+        "year": "2010"
+      },
+      {
+        "basis": "Recording-program context: Live in Vegas (Instrumentals) release dated 2010-09-28; exact local cut unproven.",
+        "interpretation": "recording-first-release",
+        "ref": 33,
+        "track": 18,
+        "year": "2010"
+      }
+    ],
+    "year": null
+  }
+}

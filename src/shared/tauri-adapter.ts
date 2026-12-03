@@ -164,7 +164,8 @@ export function createTauriDesktopApi(): DesktopAPI {
     keepAutoTagRecoveryFile: (reviewId, path, expectedSha256) =>
       invokeCommand("auto-tag:review:keep-recovery-file", { reviewId, path, expectedSha256 }),
     getAutoTagReviewArtwork: (reviewId, artworkId) => invokeCommand("auto-tag:review:artwork", { reviewId, artworkId }),
-    autoTagAlbum: (albumPath) => invokeCommand("album:auto-tag", { albumPath }),
+    autoTagAlbum: (albumPath, fieldReview) =>
+      invokeCommand("album:auto-tag", fieldReview ? { albumPath, fieldReview } : { albumPath }),
     downloadAlbumLyrics: (albumPath) =>
       invokeCommand("album:download-lyrics", { albumPath }),
     onAutoTagEvent: (callback) =>

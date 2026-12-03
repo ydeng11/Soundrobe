@@ -469,6 +469,7 @@ async fn album_version_discovery_recovers_before_a_crowded_artist_catalog_spends
 async fn album_content_fallback_writes_basic_tags_without_guessing_an_edition() {
     run_album_content_controls(&[
         "clear_year",
+        "preserve_mixed_year",
         "clear_genre",
         "confirmed",
         "clear_title",
@@ -577,6 +578,18 @@ async fn run_album_content_controls(modes: &[&'static str]) {
                     &WriteQueue::default(),
                     album.join(name),
                     serde_json::from_value(serde_json::json!({"album":captured_album})).unwrap(),
+                )
+                .await
+                .unwrap();
+            }
+            if seconds == 2 && matches!(mode, "clear_year" | "preserve_mixed_year") {
+                write_track_queued(
+                    &WriteQueue::default(),
+                    album.join(name),
+                    serde_json::from_value(serde_json::json!({
+                        "year":"1999",
+                        "musicbrainzTrackId":"44444444-4444-4444-8444-444444444444"
+                    })).unwrap(),
                 )
                 .await
                 .unwrap();
@@ -771,7 +784,12 @@ async fn run_album_content_controls(modes: &[&'static str]) {
                 }));
                 assert_eq!(
                     read.year.as_deref(),
-                    (mode != "clear_year").then_some("2000")
+                    match (mode, index) {
+                        ("confirmed", _) => Some("2000"),
+                        ("preserve_mixed_year", 0) => Some("1999"),
+                        _ => None,
+                    },
+                    "{mode}: a release date requires an edition; captured years survive unless cleared"
                 );
                 assert_eq!(
                     read.artist.as_deref(),
@@ -844,11 +862,15 @@ async fn run_album_content_controls(modes: &[&'static str]) {
                         },
                         "captured per-file totals survive; missing edition totals are not guessed"
                     );
-                    if mode == "protected_content" {
-                        assert_eq!(read.disc_number, Some(index as u32 + 1));
-                    }
-                    assert!(
-                        read.musicbrainz_album_id.is_none() && read.musicbrainz_track_id.is_none()
+                    assert_eq!(read.disc_number,
+                        (mode == "protected_content").then_some(index as u32 + 1),
+                        "{mode}: the content-only branch must not invent a disc");
+                    assert!(read.musicbrainz_album_id.is_none());
+                    assert_eq!(
+                        read.musicbrainz_track_id.as_deref(),
+                        (index == 0 && matches!(mode, "clear_year" | "preserve_mixed_year"))
+                            .then_some("44444444-4444-4444-8444-444444444444"),
+                        "content matching preserves an existing recording identifier"
                     );
                 }
                 if matches!(mode, "composite_preserved" | "composite_cleanup") {
@@ -1269,11 +1291,13 @@ async fn album_content_accepts_country_and_recording_id_differences_but_not_inco
         wav[40..44].copy_from_slice(&176400_u32.to_le_bytes());
         fs::write(&file, wav).unwrap();
         let queue = WriteQueue::default();
-        let patch = serde_json::from_value(serde_json::json!({"title":"Song (Demo)","artist":"Lead","album":"Album","albumArtist":"Lead","year":"2000","trackNumber":7,"musicbrainzArtistId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"})).unwrap();
+        let patch = serde_json::from_value(serde_json::json!({"title":"Song (Demo)","artist":"Lead","album":"Album","year":"2000","trackNumber":7,"musicbrainzArtistId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"})).unwrap();
         write_track_queued(&queue, file.clone(), patch)
             .await
             .unwrap();
         let before = read_track_metadata(&file).unwrap();
+        assert!(before.album_artist.is_none());
+        let before_bytes = fs::read(&file).unwrap();
         let payload = track_payload_digest(&file).unwrap();
         let duration = build_lookup_request(&album).unwrap().tracks[0]
             .length
@@ -1308,6 +1332,9 @@ async fn album_content_accepts_country_and_recording_id_differences_but_not_inco
         let cache = CacheState::new_in(root.join("cache"));
         assert!(cache.initialize(None));
         for phase in ["cold", "warm"] {
+            if phase == "warm" {
+                fs::write(&file, &before_bytes).unwrap();
+            }
             let result = resolve_and_apply_album(
                 &album,
                 &AutoTagConfig {
@@ -1349,8 +1376,14 @@ async fn album_content_accepts_country_and_recording_id_differences_but_not_inco
             );
             let after = read_track_metadata(&file).unwrap();
             assert_eq!(after.album, before.album);
-            assert_eq!(after.album_artist, before.album_artist);
+            assert_eq!(
+                after.album_artist.as_deref(),
+                (!unavailable).then_some("Lead"),
+                "{case}/{phase}: only complete discovery can fill the missing album artist"
+            );
             assert_eq!(after.year, before.year);
+            assert!(after.disc_number.is_none());
+            assert_eq!(after.musicbrainz_artist_id, before.musicbrainz_artist_id);
             assert_eq!(
                 after.track_number,
                 Some(7),
@@ -1659,6 +1692,7 @@ async fn identified_single_track_case(
         None,
         |_| Ok(()),
         Some((&client, &fpcalc)),
+        None,
         |_, _| {},
         |_, _, _| {},
     )
@@ -1964,6 +1998,7 @@ async fn verified_collection_core_finishes_without_changing_edition_fields() {
             Ok(())
         },
         Some((&client, &fpcalc)),
+        None,
         |_, _| {},
         |_, _, _| {},
     )

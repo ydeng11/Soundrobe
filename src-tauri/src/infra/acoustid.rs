@@ -203,6 +203,7 @@ pub(crate) async fn fingerprint_file_with(
 
 #[path = "acoustid_flac.rs"]
 mod flac;
+pub(crate) use flac::ffmpeg_executable;
 
 pub(crate) async fn raw_fingerprint_file_with(
     executable: &Path,

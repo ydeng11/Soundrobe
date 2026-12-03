@@ -1,0 +1,11 @@
+{
+  "model": "openai/gpt-4.1",
+  "choices": [
+    {
+      "message": {
+        "content": "{\n  \"albumCredit\": null,\n  \"candidate\": null,\n  \"discOrder\": [0],\n  \"genre\": null,\n  \"selectionReason\": \"No eligible provider candidate matches the local album or remix version. No catalog or public reference supports a documented release date for this specific remix. The only date is an unverified local note, which cannot be used as a factual year estimate.\",\n  \"trackGenres\": [],\n  \"trackYears\": [\n    {\n      \"basis\": \"no catalog or public reference for this remix; only an unverified local note exists\",\n      \"interpretation\": \"commercial-release\",\n      \"track\": 0,\n      \"year\": null\n    }\n  ],\n  \"year\": null\n}"
+      },
+      "finish_reason": "stop"
+    }
+  ]
+}

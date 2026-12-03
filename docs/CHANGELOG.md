@@ -7,7 +7,143 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Album auto-tag can reuse complete catalogue evidence within the research request limit before holding an initially oversized album.
+
+- Album-first genre fallback treats distributor catalogue classifications as track-local context, independent of edition selection, and records why a bound label still leaves a genre unresolved.
+
+- Album auto-tag retains source programme classifications for genre estimates and keeps identical artwork from different source URLs tied to separate receipts.
+
+- Album auto-tag prioritizes unsupported years within bounded recording research and reads mixed-encoding download notes without treating corrupted text as source evidence.
+- Album auto-tag can use a source-bound individual programme date inside a mixed folder while keeping other recordings eligible for research.
+
+- Album-first auto-tag reports full candidate coverage only when every local recording maps uniquely, while keeping partial candidates eligible for closest-edition review.
+
+- Auto-tagging can retain complete catalogue evidence and repeated diagnostic context from multiple releases within the final research request limit.
+
+- Auto-tagging large albums can use newly found year evidence while retaining complete catalogue details.
+- Auto-tag compares bounded remix-programme evidence before estimating a version’s genre and keeps conflicting classifications visible for review.
+- Ordinary album auto-tag can research an uncovered remix collaboration for a circulation-year estimate while preserving uncertain cuts and later catalogue appearances.
+
+- Album-first auto-tag can acquire dated public dub-programme context with the configured base model, without requiring hosted web discovery.
+
+- Auto-tag year estimates keep each track tied to its own validated source context, preserving compatible programme and recording-era alternatives while holding unsupported cross-track dates.
+- Auto-tag rejects malformed genre suggestions and can recover catalog evidence for named edits, backing arrangements and shortened recordings while keeping estimates separate from exact-release facts.
+- Album auto-tagging asks configured OpenRouter models for direct answers within the existing response limits.
+
+- Improved contextual year estimates in mixed live and instrumental albums while keeping mismatched or unsupported evidence references held for review.
+
+- Album-first auto-tag can discover an exact dated public programme for a named dub before asking the assistant to estimate a missing year. The estimate retains competing programme dates and the limitations of a mutable source.
+
+- When a supported public remix tracklist is unavailable, auto-tag can validate an exact archived capture for a broad arrangement genre estimate, retaining the archive attribution and the original lookup failure.
+
+- Public metadata research reports rate limits and defers remaining requests to that source during the current research batch, while keeping unverified tags held.
+
+- Auto-tag holds malformed per-track estimates without discarding separately supported fields. Public metadata research now identifies the Soundrobe client.
+
+- Album-first auto-tag can retain exact remix credits and independently fetched named DJ-program rows for broad arrangement genre estimates. These estimates require a same-track source reference rather than borrowing the original song genre. Compatible single-program dates can also be recovered when only the album caption names the version, while preserving existing credits and tags.
+
+- Auto-tag can use recording-linked release programs to estimate missing dates and classifications for compatible versions, while preserving separate live and instrumental context. In mixed live and instrumental programs, estimates now require evidence for the specific track and field, so uncertain performances can stay blank.
+
+- Ordinary auto-tag can fill missing album credit, positions, and year for a qualified digital single when the captured recording, distributor asset, and linked storefront release agree.
+
+- Ordinary auto-tag can recover track numbers, disc numbers, and years for independently matched MP3s in a mixed-edition folder when the file, storefront, and release evidence agree.
+
 ### Added
+
+- With an OpenRouter `:online` model, album-first auto-tag can research an unclassified named mix, including one named in a same-title album with complete recording credits, when provider catalogs have no compatible recording entry.
+
+- Album-first auto-tag can use a compatible single-recording program to estimate a missing year for a credited collaboration with a blank album artist.
+
+- Album-first auto-tag can research a missing year using bounded public reporting when a remix or cover is named in the track or a same-title album. A supported estimate retains the publication date, cited version and any difference from the stored performer credit.
+- When recording-context lookups have limited capacity, album-first auto-tag gives priority to tracks whose missing year or genre still lacks compatible evidence.
+
+- Album-first auto-tag can fit larger research requests by omitting optional catalogue properties without values, while retaining complete tracklists and field evidence.
+
+- Album-first auto-tag can estimate a missing year and genre for a live track when complete catalogue records agree on the named programme and a compatible timed occurrence. The genre estimate uses a specific style from a release that names the track. It can use the corroborated performer credit when the album-artist tag is blank.
+
+- Album-first auto-tag can use a barcode-linked DVD or Blu-ray chapter to estimate a missing year when the programme, performer, live arrangement and duration agree. The estimate leaves audio positions and existing tags intact.
+
+- Album-first auto-tag can estimate a broad genre from a well-identified recording when catalogs omit its genre. MusicBrainz artist genre votes can provide additional context when the recording has a matching solo credit.
+
+- Album-first auto-tag can use bounded web search with an OpenRouter `:online` model to research the genre of an identified recording when local catalog evidence leaves it unclassified. Research requests ask for a strict structured response. Unrequested date suggestions cannot block a valid missing-genre estimate; malformed requested values remain held and are reported explicitly.
+
+- Album-first year estimates can use reviewed public release announcements while retaining competing source-program dates and the uncertainty about the original edition.
+
+- Album-first estimates can use dated licensed catalog occurrences after a native preview match, with exact-version and underlying-recording context kept distinct from source-edition facts.
+
+- Album-first research can use bounded, exact-recording catalog metadata as circulation and genre context; these estimates remain separate from verified source-edition facts.
+- An unresolved per-track year can stay blank while other supported album credits and estimates proceed.
+
+- Album-first estimates can use a uniquely compatible named distributor recording program, including sparse karaoke and solo/remix programs, while retaining their source and date interpretation.
+- Album-first auto-tag can choose a supported local compilation or companion album credit and separate year estimates per track without changing existing performer credits.
+- A duplicate recording with conflicting stored positions can still receive an independent year estimate when its other identity metadata and captured album years agree; the position conflict remains visible.
+
+- Offline provider comparisons accept identical frozen provider implementations without requiring obsolete receipt-change pins; differing implementations retain the existing compatibility checks.
+
+- Album-first year estimates can consider an explicitly dated local album note when its artist and full album title agree. The date remains an unverified claim, and the note text stays local.
+
+- Album-first auto-tag can use a compatible distributor compilation program as research context for missing-year estimates while preserving the distinction from verified release facts.
+
+- Auto-tag retains completed guest recordings as corroborating context when another recording still lacks a year, without changing their tags.
+- Opt-in album-first year estimates support a single-track release with complete album, title, and duration context; hosted requests require a four-digit year.
+
+- Opt-in album-first genre estimates can choose a classification already supported by the catalogs when those catalogs disagree. Receipts retain the alternatives and identify the choice as an estimate.
+
+- Album-first genre and year estimates receive the current field-review evidence and unresolved catalog alternatives as context.
+
+- The opt-in album-first auto-tag profile fills blank fields with provider matches, library ordering, and optional album-level estimates. Task receipts identify the origin of those fills.
+
+- Ordinary auto-tag can verify a missing year from a captured recording and complete, corroborating digital release tracklists before escalating to the assistant.
+
+- Ordinary auto-tag can recover track numbers and years for exact vocal MP3 assets in split distributor programs when an independent dated tracklist confirms each occurrence.
+
+- Ordinary auto-tag can recover positions and years for source-bound archived compilations when two catalogs agree on the numbered program.
+
+- Ordinary auto-tag can recover a named digital remix single’s year when the artwork, licensed preview, and matching Apple and Deezer product records agree.
+
+- Ordinary auto-tag can fill the year of a named single remix when its exact Kuwo MP3 asset and artwork are corroborated by an official dated remix tracklist.
+
+- When an AI model is configured, ordinary auto-tag can research unresolved fields with bounded provider lookups. Verified recordings start with a recording-ID browse that presents new candidates and exact comparison rows up front. Field review shows competing release positions and the evidence needed to resolve them.
+
+- Hosted field research compares local, Discogs, and MusicBrainz durations in milliseconds, preserving fractional-second differences.
+
+- Ordinary auto-tag can recover the track number of a source-bound collaborative single when its complete distributor program, an independent single-track promo, and a licensed preview agree.
+
+- Ordinary auto-tag can recover an instrumental track number when the exact distributor asset, a corroborating promo tracklist, and a licensed recording preview agree.
+
+- Ordinary auto-tag can verify a missing track number in a mixed deluxe folder from a captured guest recording ID and a positioned catalog preview. Release year and disc number remain held when the distributor asset cannot be bound.
+
+- MusicBrainz Blu-ray tracklists retain audio when the complete tracklist marks which recordings are video.
+
+- Auto-tag retries temporary MusicBrainz failures while acquiring complete single-medium release groups. It can reuse a recent complete inventory when current discovery confirms the same group and the tracklist request is temporarily unavailable.
+
+- Ordinary auto-tag can recover a missing track number and release year for an exact distributor asset in a mixed deluxe folder when independent digital issue evidence and a recording preview agree.
+
+- Ordinary auto-tag can recover missing positions and years for individually verified tracks from a sourced album when the distributor and storefront agree on the full dated program and artwork.
+
+- Ordinary auto-tag can fill missing edition tags for a named club mix edit when the original distributor notes, artwork, exact occurrence and licensed preview agree.
+
+- Album-content matches leave unresolved release years and disc numbers blank and preserve each file's existing release year.
+
+- Auto-tag can recover a missing album credit and year for corroborated guest versions without assuming the track or disc position of a different release.
+
+- Ordinary auto-tag can recover a missing release year when a complete catalog program matches the original distributor’s artwork and track list, and another storefront corroborates the year and recording.
+
+- Ordinary auto-tag can fill a missing album artist for a named mix edit when a verified storefront preview and an independent release credit agree.
+
+- Ordinary auto-tag can fill a missing disc number on a verified standalone digital single when the recording, linked storefront tracklist, and local release artwork match.
+
+- Ordinary auto-tag can fill positions that agree across verified remix single programs. It can also resolve conflicting track numbers when the original distributor matches every local file to the complete digital tracklist.
+
+- Ordinary auto-tag can recover missing positions from corroborated single-medium release families and recover radio-edit single fields when the published program, local companion metadata, and a preview match.
+
+- Ordinary auto-tag leaves existing tags and artwork alone when a provider match supplies none of an album's remaining fields.
+
+- Ordinary auto-tag keeps model-only album proposals in review until their fields have source evidence.
+
+- Ordinary auto-tag can fill missing positions and issue years for edition-exclusive interludes when complete digital tracklists, existing album context, and a local preview comparison agree.
+
+- Auto-tag can preview and apply individual missing fields backed by two reviewed sources. Each decision reports its evidence or the reason it was held. Ordinary auto-tag gathers these observations from matched provider tracklists, including Apple catalog search, when a whole-album write is unavailable.
 
 - On macOS and Linux, libraries stay browse-only until a Soundrobe profile is nominated to write. Other profiles can browse, and interrupted writes and album reversals stay tied to the nominated profile.
 - An interrupted album reversal can be resumed from Results after restart, with original files and artwork restored from a durable recovery manifest.
@@ -176,6 +312,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Monitoring can re-run the releases a background run left needing action. Only those releases are tagged; releases the run already tagged, and paths that no longer exist, are left alone. A retry with no run named retries the most recent run that finished, so asking while another run is in progress reports the run that is actually happening instead of "nothing left to retry".
 
 ### Fixed
+
+- Opt-in album-first tagging can use an AI-selected closest edition when catalogs disagree, then fill remaining gaps with labelled estimates and local ordering. Receipts distinguish these choices from independently verified release facts and preserve existing tags.
+
+- Album-first assistant fallback focuses on missing genre and year fields and considers track classifications separately when a shared album genre does not fit the evidence. Alternate accent spellings retain conflicting genre classifications for opt-in estimates without establishing release positions.
+
+- Ordinary auto-tag can recover a collaborative deluxe track’s position from an exact distributor asset and matching release evidence while holding conflicting disc assignments.
+
+- Ordinary auto-tag can recover a source-bound deluxe track’s position and year when another dated digital issue corroborates the surrounding first-medium tracklist and the licensed preview matches.
+
+- Album-first auto-tag requires a matching performer credit before filling a missing album artist from a named artist folder. Tracks by unrelated performers stay in review when release evidence is missing.
+
+- Ordinary field review preserves competing audio positions and distinguishes audio CDs from video bonus media. A missing disc number stays in review until a matching local release and medium can be corroborated. Alternate accent spellings can expose conflicting track positions.
+
+- Partial album matches no longer fill a missing disc number from a local default.
+
+- Offline replay now scores the reviewed “7/11” album credit against Beyoncé’s MusicBrainz release credit. The damaged artist-folder spelling previously caused a false failure.
 
 - Content-only auto-tagging keeps a shared `(Deluxe)` suffix when the provider supplies the matching base album title and the edition remains unresolved.
 - Auto-tagging retains the ordered album performers on jointly credited releases, including content-only matches. Track performer credits stay separate.

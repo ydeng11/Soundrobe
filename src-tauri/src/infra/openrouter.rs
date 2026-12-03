@@ -196,6 +196,9 @@ pub struct OpenRouterClient {
     timeout: Duration,
     retry_delays: Vec<Duration>,
     provider: ProviderKind,
+    online_web_search: bool,
+    schema_repair: bool,
+    disable_reasoning: bool,
     #[cfg(test)]
     pub(crate) test_policy: Option<TagCorrectionPolicy>,
 }
@@ -341,6 +344,9 @@ impl OpenRouterClient {
             timeout: DEFAULT_TIMEOUT,
             retry_delays: vec![Duration::from_millis(250), Duration::from_millis(500)],
             provider,
+            online_web_search: false,
+            schema_repair: true,
+            disable_reasoning: false,
             #[cfg(test)]
             test_policy: None,
         }
@@ -366,7 +372,9 @@ impl OpenRouterClient {
             && self.model == "deepseek/deepseek-v4-flash-0731"
             && schema_name == "TagCorrectionResponse";
         TagCorrectionPolicy {
-            disable_reasoning: targeted,
+            disable_reasoning: targeted
+                || (canonical && self.provider == ProviderKind::OpenAi
+                    && schema_name == "FieldResearchResponse"),
             performance_routing: targeted,
             router_metadata: targeted,
         }
@@ -378,8 +386,34 @@ impl OpenRouterClient {
         self
     }
 
+    /// Opt in only when the configured OpenAI-compatible provider supports this flag.
+    pub(crate) fn with_reasoning_disabled(mut self, disabled: bool) -> Self {
+        self.disable_reasoning = disabled;
+        self
+    }
+
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    pub(crate) fn online_model_base(&self) -> Option<&str> {
+        if self.provider != ProviderKind::OpenAi {
+            return None;
+        }
+        self.model
+            .strip_suffix(":online")
+            .filter(|base| !base.is_empty())
+    }
+
+    pub(crate) fn with_single_request(mut self) -> Self {
+        self.retry_delays.clear();
+        self.schema_repair = false;
+        self
+    }
+
+    pub(crate) fn with_online_web_search(mut self, enabled: bool) -> Self {
+        self.online_web_search = enabled;
         self
     }
 
@@ -486,7 +520,7 @@ impl OpenRouterClient {
         let mut payload = None;
         let mut parse_error = None;
 
-        for repair_attempt in 0..2 {
+        for repair_attempt in 0..=usize::from(self.schema_repair) {
             #[cfg(test)]
             if repair_attempt > 0 && crate::infra::bounded_eval::paired_active() {
                 crate::infra::bounded_eval::paired_stop();
@@ -508,7 +542,7 @@ impl OpenRouterClient {
                         schema_name,
                         schema: &schema,
                         max_tokens,
-                        disable_reasoning: repair_attempt > 0,
+                        disable_reasoning: self.disable_reasoning || repair_attempt > 0,
                         schema_repair: repair_attempt,
                     },
                     cancelled,
@@ -541,7 +575,7 @@ impl OpenRouterClient {
                 return Err(OpenRouterError::MissingChoices(preview));
             }
             if content.is_empty() {
-                if repair_attempt == 0 {
+                if self.schema_repair && repair_attempt == 0 {
                     payload = Some(response);
                     continue;
                 }
@@ -558,7 +592,7 @@ impl OpenRouterClient {
                         return Ok(build_response(current, data, &self.model));
                     }
                 }
-                if repair_attempt == 0 {
+                if self.schema_repair && repair_attempt == 0 {
                     messages.push(ChatMessage {
                         role: "assistant".into(),
                         content: trimmed.to_string(),
@@ -811,7 +845,7 @@ impl OpenRouterClient {
         schema: &Value,
         max_tokens: u32,
     ) -> Value {
-        json!({
+        let mut body = json!({
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
@@ -820,7 +854,21 @@ impl OpenRouterClient {
                 "type": "json_schema",
                 "json_schema": { "name": schema_name, "schema": schema }
             }
-        })
+        });
+        if let Some(model) = self.online_model_base().filter(|_| self.online_web_search) {
+            // An :online suffix also enables the legacy plugin. Use only the
+            // explicitly bounded server tool on this opted-in request.
+            body["model"] = json!(model);
+            body["response_format"]["json_schema"]["strict"] = json!(true);
+            body["tools"] = json!([{
+                "type": "openrouter:web_search",
+                "parameters": {
+                    "engine": "exa", "max_results": 3, "max_total_results": 3,
+                    "max_uses": 1, "max_characters": 2000
+                }
+            }]);
+        }
+        body
     }
 
     #[cfg(test)]
@@ -1509,6 +1557,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn structured_completion_opt_in_reaches_wire_without_changing_identity_or_limits() {
+        for disable_reasoning in [false, true] {
+            let server = TestServer::start(vec![TestResponse::json(
+                json!({"choices":[{"message":{"content":"{}"}}]}))]);
+            let model = "~deepseek/deepseek-v4-flash-latest";
+            let client = OpenRouterClient::at("fake", model, server.base_url())
+                .with_generation(0.0, 1100).with_timeout(Duration::from_secs(35));
+            let client = if disable_reasoning { client.with_reasoning_disabled(true) } else { client };
+            client.complete_json(vec![], "AlbumFirstFallback", json!({}),
+                &AtomicBool::new(false)).await.unwrap();
+            let sent = server.request(0);
+            if disable_reasoning {
+                assert_eq!(sent.body["reasoning"], json!({"enabled":false}));
+            } else {
+                assert!(sent.body.get("reasoning").is_none(), "generic clients retain their original contract");
+            }
+            assert_eq!(sent.body["model"], model);
+            assert_eq!(sent.body["max_tokens"], 1100);
+            assert_eq!(sent.body["temperature"], 0.0);
+            assert!(sent.body.get("provider").is_none());
+            assert!(sent.body.get("tools").is_none());
+            assert!(!sent.headers.contains_key("x-openrouter-metadata"));
+            assert_eq!(client.timeout, Duration::from_secs(35));
+            assert_eq!(server.request_count(), 1);
+        }
+    }
+
+    // Metadata-only projection of the retained reasoning-only response. The original
+    // response SHA is 17299a54af96e5188e5fe7b965983a3d1ff40c602889f2517d18b807a1dadc58.
+    fn captured_album_reasoning_only() -> Value {
+        json!({"model":"deepseek/deepseek-v4-flash-0731",
+            "choices":[{"finish_reason":"length","message":{"content":null}}],
+            "usage":{"prompt_tokens":6323,"completion_tokens":1100,"total_tokens":7423,
+                "completion_tokens_details":{"reasoning_tokens":1100}}})
+    }
+
+    #[tokio::test]
+    async fn album_reasoning_only_headers_after_deadline_cannot_trigger_paid_repair() {
+        let mut reply = TestResponse::json(captured_album_reasoning_only());
+        // Scale the captured 48.37s header arrival / 35s deadline by 1/100.
+        reply.headers_delay_ms = 484;
+        let server = TestServer::start(vec![reply]);
+        let mut diagnostics = CompletionDiagnostics::default();
+        let result = OpenRouterClient::at("fake", "~deepseek/deepseek-v4-flash-latest", server.base_url())
+            .with_generation(0.0, 1100).with_timeout(Duration::from_millis(350))
+            .complete_json_observed(vec![], "AlbumFirstFallback", json!({}),
+                &AtomicBool::new(false), &mut diagnostics).await;
+        assert!(matches!(result, Err(OpenRouterError::Timeout(350))));
+        assert_eq!(diagnostics.attempts.len(), 1);
+        assert_eq!(diagnostics.attempts[0].headers_elapsed_ms, None);
+        assert_eq!(diagnostics.attempts[0].max_tokens, 1100);
+        assert_eq!(server.request_count(), 1,
+            "a late response must not buy a fresh completion or repair deadline");
+    }
+
+    #[tokio::test]
+    async fn timely_album_reasoning_only_response_preserves_the_existing_bounded_repair() {
+        let server = TestServer::start(vec![TestResponse::json(captured_album_reasoning_only()),
+            TestResponse::json(json!({"choices":[{"message":{"content":"{}"}}]}))]);
+        let response = OpenRouterClient::at("fake", "~deepseek/deepseek-v4-flash-latest", server.base_url())
+            .with_reasoning_disabled(true)
+            .with_generation(0.0, 1100).with_timeout(Duration::from_secs(35))
+            .complete_json(vec![], "AlbumFirstFallback", json!({}), &AtomicBool::new(false)).await.unwrap();
+        assert_eq!(response.diagnostics.attempts.len(), 2);
+        assert_eq!(response.diagnostics.attempts[0].reasoning_tokens, Some(1100));
+        assert_eq!(response.diagnostics.attempts[0].finish_reason.as_deref(), Some("length"));
+        assert_eq!(server.request(0).body["max_tokens"], 1100);
+        assert_eq!(server.request(1).body["max_tokens"], 2200);
+        assert_eq!(server.request(1).body["reasoning"], json!({"enabled":false}));
+        assert_eq!(response.diagnostics.attempts[1].schema_repair, 1);
+    }
+
+    #[tokio::test]
     async fn targeted_policy_survives_schema_repair_and_sends_metadata_header() {
         let server = TestServer::start(vec![
             TestResponse::json(
@@ -1749,8 +1870,10 @@ mod tests {
             "stop_sequence": null,
             "usage": { "input_tokens": 10, "output_tokens": 5 }
         }))]);
-        let client = OpenRouterClient::at("secret", "test/model", server.base_url())
-            .with_provider(ProviderKind::Anthropic);
+        let client = OpenRouterClient::at("secret", "test/model:online", server.base_url())
+            .with_provider(ProviderKind::Anthropic)
+            .with_reasoning_disabled(true)
+            .with_online_web_search(true);
 
         let response = client
             .complete_json(
@@ -1772,7 +1895,57 @@ mod tests {
             Some("secret")
         );
         assert!(request.body["tool_choice"]["type"] == "tool");
+        assert_eq!(request.body["model"], "test/model:online");
+        assert_eq!(request.body["tools"].as_array().unwrap().len(), 1);
         assert!(request.body["tools"][0]["name"] == "AssistantResponse");
+        assert!(request.body.get("reasoning").is_none(),
+            "OpenAI reasoning control cannot leak into Anthropic's tool-use contract");
+    }
+
+    #[test]
+    fn base_and_unscoped_online_models_keep_the_same_structured_body() {
+        let schema = json!({"type":"object"});
+        let messages = [ChatMessage::user("test")];
+        for (model, enabled) in [("test/model", false), ("test/model", true), ("test/model:online", false)] {
+            let client = OpenRouterClient::new("test", model).with_online_web_search(enabled);
+            assert_eq!(client.openai_json_body(&messages, "Example", &schema, 1024), json!({
+                "model":model, "messages":messages, "temperature":0.7, "max_tokens":1024,
+                "response_format":{"type":"json_schema","json_schema":{"name":"Example","schema":schema}}
+            }));
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_online_web_tool_stays_bounded_on_http_retry_and_schema_repair() {
+        let server = TestServer::start(vec![
+            TestResponse::status(503, "fixture unavailable"),
+            TestResponse::json(json!({
+                "choices":[{"finish_reason":"length","message":{"content":"{\"tracks\":"}}]
+            })),
+            TestResponse::json(json!({
+                "choices":[{"finish_reason":"stop","message":{"content":"{\"tracks\":[]}"}}]
+            })),
+        ]);
+        let schema = json!({"type":"object"});
+        let response = OpenRouterClient::at("test", "test/model:online", server.base_url())
+            .with_online_web_search(true)
+            .with_retry_delays(vec![0])
+            .complete_json(vec![ChatMessage::user("test")], "Example", schema.clone(), &AtomicBool::new(false))
+            .await.unwrap();
+        assert_eq!(response.data, json!({"tracks":[]}));
+        assert_eq!(server.request_count(), 3);
+        for index in 0..server.request_count() {
+            let request = server.request(index);
+            assert_eq!(request.body["model"], "test/model");
+            assert_eq!(request.body["tools"], json!([{
+                "type":"openrouter:web_search","parameters":{"engine":"exa","max_results":3,
+                    "max_total_results":3,"max_uses":1,"max_characters":2000}
+            }]));
+            assert!(request.body.get("plugins").is_none());
+            assert_eq!(request.body["response_format"]["json_schema"]["schema"], schema);
+            assert_eq!(request.body["response_format"]["json_schema"]["strict"], true,
+                "searched metadata must preserve the closed schema through provider retries and repair");
+        }
     }
 
     #[tokio::test]
@@ -1901,7 +2074,8 @@ mod tests {
     #[tokio::test]
     async fn cancellation_before_request_makes_no_network_call() {
         let server = TestServer::start(vec![]);
-        let client = OpenRouterClient::at("secret", "test/model", server.base_url());
+        let client = OpenRouterClient::at("secret", "test/model:online", server.base_url())
+            .with_online_web_search(true);
         let cancelled = AtomicBool::new(true);
 
         let error = client
@@ -1982,6 +2156,10 @@ mod tests {
         assert_eq!(response.data, json!({ "ok": true }));
         assert!(!response.model.is_empty());
         assert!(response.usage.total_tokens > 0);
+        eprintln!("OpenRouter smoke model={:?} usage={:?} generation_ids={:?}",
+            diagnostic_label(Some(&response.model)), response.usage,
+            response.diagnostics.attempts.iter().filter_map(|a| a.generation_id.as_deref())
+                .collect::<Vec<_>>());
     }
 
     #[derive(Clone)]

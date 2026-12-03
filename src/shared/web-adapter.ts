@@ -286,7 +286,8 @@ export function createWebDesktopApi(options: WebDesktopApiOptions = {}): Desktop
     suggestTagNames: (query) => command("tags:suggest", { query }),
 
     // Auto-tag
-    autoTagAlbum: (albumPath) => command("album:auto-tag", { albumPath }),
+    autoTagAlbum: (albumPath, fieldReview) =>
+      command("album:auto-tag", fieldReview ? { albumPath, fieldReview } : { albumPath }),
     // Server-side automatic tagging exposes terminal outcomes through the
     // queue; desktop-only recovery journals remain unavailable in a browser.
     clearAutoTagReviews: async () => unsupportedWebAction("clearAutoTagReviews"),

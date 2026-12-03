@@ -167,6 +167,41 @@ export interface AutoTagReviewDetail {
   }>;
 }
 
+export interface AutoTagFieldReviewRequest {
+  apply?: boolean;
+  observations: Array<{
+    fileName: string;
+    inputSha256: string;
+    field: "albumArtist" | "discNumber" | "trackNumber" | "year" | "genre";
+    value: string | number;
+    authority: string;
+    source: string;
+    scope: "recording" | "releaseProgram";
+  }>;
+}
+
+export interface AutoTagFieldReviewDecision {
+  fileName: string;
+  field: string;
+  status: "held" | "proposed" | "applied" | "write_failed";
+  reason: string;
+  value: string | number | null;
+  sources: string[];
+  error?: string;
+  research?: {
+    status: "validated" | "held";
+    evidenceNeeded: string | null;
+    rivalDiscs: number[];
+    sources: {
+      source: string;
+      medium: number | null;
+      format: string | null;
+      position: number | null;
+      date: string | null;
+    }[];
+  };
+}
+
 export interface TaskProgress {
   taskId: string;
   status: "running" | "completed" | "needs_review" | "failed" | "cancelled";
@@ -667,7 +702,7 @@ export interface DesktopAPI {
   readDirectory: (dirPath: string) => Promise<DirectoryData>;
 
   // Auto-tag
-  autoTagAlbum: (albumPath: string) => Promise<string>;
+  autoTagAlbum: (albumPath: string, fieldReview?: AutoTagFieldReviewRequest) => Promise<string>;
   clearAutoTagReviews: () => Promise<void>;
   listAutoTagReviews: () => Promise<AutoTagReviewDetail[]>;
   getAutoTagReview: (reviewId: string) => Promise<AutoTagReviewDetail>;

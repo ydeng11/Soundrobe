@@ -303,3 +303,27 @@ it("keeps a failed restore retryable and reports its error", async () => {
   ).toBe(false);
   confirm.mockRestore();
 });
+
+it("shows proposed fields and the reason a separate field was held", async () => {
+  window.api = {
+    getAutoTagReview: vi.fn().mockResolvedValue({
+      ...review,
+      result: {
+        written: 0,
+        reasonCode: "field_review_preview",
+        fieldReview: [
+          { fileName: "1.flac", field: "trackNumber", status: "proposed",
+            reason: "corroborated_missing_field", value: 2, sources: ["Apple", "MusicBrainz"] },
+          { fileName: "1.flac", field: "genre", status: "held",
+            reason: "conflicting_evidence", value: null, sources: ["Apple", "Qobuz"] },
+        ],
+      },
+    }),
+  } as any;
+  render(<AutoTagReview reviewId="run" onRetry={vi.fn()} onSearch={vi.fn()} onChanged={vi.fn()} busy={false} />);
+  const table = within(await screen.findByRole("region", { name: "Field decisions" }));
+  expect(table.getByText(/Proposed · Corroborated missing field/)).toBeTruthy();
+  expect(table.getByText(/Held · Conflicting evidence/)).toBeTruthy();
+  expect(screen.queryByText(/No changes written/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Keep changes" })).toBeNull();
+});

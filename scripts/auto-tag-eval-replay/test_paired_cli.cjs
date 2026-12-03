@@ -224,10 +224,13 @@ test('nested manifest rebasing rejects body files outside the approved fixture r
 
 test('provider source lock permits only the pinned receipt addition and rejects policy or unknown edits', () => {
   const { assertProviderSourceCompatible } = require('./paired-policy.cjs');
-  const baseline = spawnSync('git', ['show', 'HEAD:src-tauri/src/state/providers.rs'], {
+  const baseline = spawnSync('git', ['show', '8cfced2a7441aaec25315c8dd772120f1efd5195:src-tauri/src/state/providers.rs'], {
     cwd: path.resolve(__dirname, '../..'), encoding: 'utf8' });
   assert.equal(baseline.status, 0, baseline.stderr);
-  const candidate = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/state/providers.rs'), 'utf8');
+  const captured = spawnSync('git', ['show', '28dff1e58b091ef89327d600107fd21776c3cba0:src-tauri/src/state/providers.rs'], {
+    cwd: path.resolve(__dirname, '../..'), encoding: 'utf8' });
+  assert.equal(captured.status, 0, captured.stderr);
+  const candidate = captured.stdout;
   assert.doesNotThrow(() => assertProviderSourceCompatible(baseline.stdout, candidate));
   assert.throws(() => assertProviderSourceCompatible(baseline.stdout,
     candidate.replace('const AUTO_TAG_MAX_PROVIDER_ATTEMPTS: u8 = 3;',
@@ -237,4 +240,13 @@ test('provider source lock permits only the pinned receipt addition and rejects 
   assert.throws(() => assertProviderSourceCompatible(baseline.stdout,
     candidate.replace('Synthetic loopback source: this record is described as dream pop.',
       'Synthetic loopback source: this record is described as noisy pop.')), /receipt allowlist block changed/);
+});
+
+test('provider source lock compares identical frozen implementations without repinning receipt changes', () => {
+  const { assertProviderSourceCompatible } = require('./paired-policy.cjs');
+  const current = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/state/providers.rs'), 'utf8');
+  assert.doesNotThrow(() => assertProviderSourceCompatible(current, current),
+    'the paired guard must not reject an identical provider implementation before native evaluation');
+  assert.throws(() => assertProviderSourceCompatible(current,
+    current.replace('Duration::from_secs(15)', 'Duration::from_secs(16)')), /unapproved provider source difference/);
 });

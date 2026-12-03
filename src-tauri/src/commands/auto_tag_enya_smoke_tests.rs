@@ -888,6 +888,7 @@ fn enya_classification_prioritizes_safety_and_provider_state() {
         FolderClassification::FailedVerification
     );
     let result = AutoTagRunResult {
+        field_review: Vec::new(),
         outcome: AutoTagOutcome::NeedsReview,
         proof_version: None,
         core_receipts: Vec::new(),

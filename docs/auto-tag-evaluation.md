@@ -158,10 +158,8 @@ positions and totals. Missing positive track positions and totals fall back to
 local file order and file count. Captured tags are observations, not proof of
 an exact edition or a verified user lock. Manual selected-track edits and
 recording-only recovery do not acquire this fallback numbering policy.
-Basic output prefers the folder year and does not assert release or recording
-IDs. Independently resolved album-artist IDs are
-retained for subsequent lookups; they do not identify an edition. The basic
-output's date policy remains unchanged. Captured disc totals and per-file genres
+Basic output preserves each file's captured year and provider identifiers and
+leaves missing years and unresolved disc numbers blank. Captured disc totals and per-file genres
 are retained unless cleanup explicitly removes them. Eligible provider genre
 precedes optional AI inference. Genre disagreement is not absence. An AI fill
 retains provider identity, records field provenance, and requires review. Keeping

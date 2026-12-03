@@ -1,0 +1,51 @@
+{
+  "albumid": "2167025",
+  "name": "The&nbsp;Beyonce&nbsp;Karaoke&nbsp;Songbook",
+  "artist": "Beyoncé",
+  "pub": "2008-12-01",
+  "hts_img": "https://img1.kuwo.cn/star/albumcover/240/s4s60/71/1260057438.jpg",
+  "info": "",
+  "songnum": "4",
+  "musiclist": [
+    {
+      "albumId": 2167025,
+      "musicrid": "88123",
+      "songname": "Me,&nbsp;Myself&nbsp;And&nbsp;I",
+      "artist": "Beyoncé",
+      "duration": "309",
+      "track": "2",
+      "MINFO": "level:h,bitrate:100,format:ogg,size:3.27Mb;level:s,bitrate:48,format:aac,size:1.77Mb;level:h,bitrate:128,format:mp3,size:4.73Mb",
+      "releasedate": "2008-12-01"
+    },
+    {
+      "albumId": 2167025,
+      "musicrid": "10654632",
+      "songname": "Baby&nbsp;Boy",
+      "artist": "Beyoncé",
+      "duration": "248",
+      "track": "6",
+      "MINFO": "level:h,bitrate:100,format:ogg,size:2.68Mb;level:s,bitrate:48,format:aac,size:1.43Mb;level:h,bitrate:128,format:mp3,size:3.79Mb",
+      "releasedate": "2008-12-01"
+    },
+    {
+      "albumId": 2167025,
+      "musicrid": "12908315",
+      "songname": "Deja&nbsp;Vu",
+      "artist": "Beyoncé",
+      "duration": "251",
+      "track": "9",
+      "MINFO": "level:h,bitrate:100,format:ogg,size:2.73Mb;level:s,bitrate:48,format:aac,size:1.42Mb;level:h,bitrate:128,format:mp3,size:3.84Mb",
+      "releasedate": "2008-12-01"
+    },
+    {
+      "albumId": 2167025,
+      "musicrid": "22841816",
+      "songname": "Yes",
+      "artist": "Beyoncé",
+      "duration": "263",
+      "track": "11",
+      "MINFO": "level:h,bitrate:100,format:ogg,size:2.73Mb;level:s,bitrate:48,format:aac,size:1.5Mb;level:h,bitrate:128,format:mp3,size:4.03Mb",
+      "releasedate": "2008-12-01"
+    }
+  ]
+}

@@ -86,6 +86,18 @@ class PairedReportTests(unittest.TestCase):
         self.assertNotEqual('correct', score('Book of Days (Live)', track))
         self.assertEqual({}, paired.reviewed_alias_fields(dict(shepherd, caseId='other'), {'mapping': [track]}, fixtures))
 
+    def test_711_album_credit_uses_reviewed_release_artist(self):
+        fixtures = Path(__file__).resolve().parents[2] / 'test/fixtures/tauri/auto-tag-eval'
+        review = next(row for row in paired.load(fixtures / 'reviewed-curated-2-20261108.json')['cases']
+                      if row['caseId'] == 'fbd49f56b4d7')
+        mapping = {'mapping': [{'providerTitle': '7/11'}]}
+        expected = paired.reviewed_fields(review, mapping, fixtures)
+        self.assertTrue(paired.album_credit_matches('Beyoncé', ['Beyoncé'], expected))
+        self.assertFalse(paired.album_credit_matches('Beyonc Giselle Knowles', ['Beyoncé'], expected))
+        self.assertFalse(paired.album_credit_matches('Beyoncé', ['Beyoncé', 'Guest'], expected))
+        for unreviewed in [dict(review, caseId='other'), dict(review, artistAliases=[])]:
+            self.assertNotIn('albumArtists', paired.reviewed_fields(unreviewed, mapping, fixtures))
+
     def test_lo_vas_a_olvidar_oracle_scores_album_display_and_ordered_performers(self):
         fixtures = Path(__file__).resolve().parents[2] / 'test/fixtures/tauri/auto-tag-eval'
         for case, manifest in [('3b95f81ac351', 'reviewed-expansion-2-20261108.json'),

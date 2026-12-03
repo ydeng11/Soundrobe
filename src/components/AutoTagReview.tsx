@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type {
+  AutoTagFieldReviewDecision,
   AutoTagReviewArtwork,
   AutoTagReviewDetail,
 } from "../shared/desktop-api";
@@ -223,10 +224,16 @@ export function AutoTagReview({
         {error ?? "Review unavailable"}
       </p>
     );
-  const skipped =
-    !review.recoveryRequired &&
-    review.outcome === "needs_review" &&
-    !(typeof review.result?.written === "number" && review.result.written > 0);
+  const rawFieldDecisions = review.result?.fieldReview;
+  const fieldDecisions: AutoTagFieldReviewDecision[] = Array.isArray(rawFieldDecisions)
+    ? rawFieldDecisions
+    : [];
+  const wroteTracks = typeof review.result?.written === "number" && review.result.written > 0;
+  const fieldReviewOnly =
+    typeof review.result?.reasonCode === "string" &&
+    review.result.reasonCode.startsWith("field_review_");
+  const skipped = !fieldReviewOnly && !review.recoveryRequired &&
+    review.outcome === "needs_review" && !wroteTracks;
   const candidate = review.result?.candidate;
   const inferredGenre =
     !review.fieldReviews && candidate && typeof candidate === "object" &&
@@ -256,7 +263,7 @@ export function AutoTagReview({
           <p className="text-amber-700">{review.canRevert ? "An album reversal was interrupted. Resume it to restore the remaining files." : "Resolve the interrupted write before running auto-tag again."}</p>
         ) : review.recovered ? (
           <p className="text-xs text-text-secondary">This review shows the assisted fields saved by the earlier run.</p>
-        ) : (
+        ) : fieldReviewOnly && !wroteTracks ? null : (
           <p className="text-xs text-text-muted">
             Full album undo is available until Soundrobe exits.
           </p>
@@ -302,7 +309,7 @@ export function AutoTagReview({
         </div>
       )}
       <div className="flex gap-2 flex-wrap">
-        {review.decision !== "reverted" && !review.recoveryRequired && (
+        {review.decision !== "reverted" && !review.recoveryRequired && (!fieldReviewOnly || wroteTracks) && (
           <button
             type="button"
             className={buttonClass}
@@ -355,7 +362,7 @@ export function AutoTagReview({
             Matching evidence and diagnostics
           </summary>
           <dl className="grid grid-cols-[minmax(100px,1fr)_3fr] gap-2 mt-2">
-            {Object.entries(review.result).map(([key, value]) => (
+            {Object.entries(review.result).filter(([key]) => key !== "fieldReview").map(([key, value]) => (
               <React.Fragment key={key}>
                 <dt className="text-text-muted">{label(key)}</dt>
                 <dd className="whitespace-pre-wrap break-words min-w-0">
@@ -388,6 +395,43 @@ export function AutoTagReview({
         <p>
           Restored. The comparison below records what this auto-tag run changed.
         </p>
+      )}
+      {fieldDecisions.length > 0 && (
+        <section aria-label="Field decisions">
+          <h4 className="font-semibold">Field review</h4>
+          <table className="w-full text-xs">
+            <thead>
+              <tr>
+                <th scope="col" className="text-left">Track</th>
+                <th scope="col" className="text-left">Field</th>
+                <th scope="col" className="text-left">Decision and evidence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fieldDecisions.map((entry) => (
+                <tr key={JSON.stringify([entry.fileName, entry.field])}>
+                  <td className="p-1 align-top break-all">{entry.fileName}</td>
+                  <td className="p-1 align-top">{label(entry.field)}</td>
+                  <td className="p-1 align-top break-all">
+                    {label(entry.status)} · {label(entry.reason)}
+                    {entry.value !== null && <span className="block">{valueText(entry.value)}</span>}
+                    {entry.sources.map((source) => <span key={source} className="block">{source}</span>)}
+                    {entry.research?.evidenceNeeded && (
+                      <span className="block">{entry.research.evidenceNeeded}</span>
+                    )}
+                    {entry.research?.sources.map((source, index) => (
+                      <span key={`${source.source}-${index}`} className="block">
+                        {[source.date, source.format, source.medium && `Disc ${source.medium}`,
+                          source.position && `Track ${source.position}`, source.source].filter(Boolean).join(" · ")}
+                      </span>
+                    ))}
+                    {entry.error && <span className="block">{entry.error}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
       <div className="space-y-2">
         {paths.map((path) => {

@@ -203,6 +203,7 @@ function normalizeProviderSource(source) {
 }
 
 function assertProviderSourceCompatible(baseline, candidate) {
+  if (baseline === candidate) return;
   let normalizedBaseline;
   let normalizedCandidate;
   try {

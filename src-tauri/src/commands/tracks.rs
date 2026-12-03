@@ -1391,7 +1391,7 @@ fn id3_user_text_values_at(data: &[u8], start: usize, wanted: &str) -> Vec<Strin
     values
 }
 
-fn syncsafe_u32(bytes: &[u8]) -> Option<u32> {
+pub(super) fn syncsafe_u32(bytes: &[u8]) -> Option<u32> {
     let bytes: [u8; 4] = bytes.try_into().ok()?;
     if bytes.iter().any(|byte| byte & 0x80 != 0) {
         return None;

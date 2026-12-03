@@ -1,0 +1,21 @@
+{
+  "albumid": "4425002",
+  "name": "Telephone&nbsp;(Official&nbsp;Instrumental&nbsp;with&nbsp;Background&nbsp;Vocals)",
+  "artist": "Lady&nbsp;Gaga&Beyoncé",
+  "pub": "2013-09-06",
+  "hts_img": "https://img3.kuwo.cn/star/albumcover/240/s4s67/81/3507832355.jpg",
+  "info": "这是官方和声伴奏。",
+  "songnum": "1",
+  "musiclist": [
+    {
+      "albumId": 4425002,
+      "musicrid": "30365448",
+      "songname": "Telephone&nbsp;(Official&nbsp;Instrumental&nbsp;with&nbsp;Background&nbsp;Vocals)",
+      "artist": "Lady&nbsp;Gaga&Beyoncé",
+      "duration": "220",
+      "track": "1",
+      "MINFO": "level:p,bitrate:192,format:ogg,size:5.28Mb;level:h,bitrate:100,format:ogg,size:2.51Mb;level:p,bitrate:320,format:mp3,size:8.4Mb;level:s,bitrate:48,format:aac,size:1.28Mb;level:h,bitrate:128,format:mp3,size:3.36Mb",
+      "releasedate": "2013-09-06"
+    }
+  ]
+}

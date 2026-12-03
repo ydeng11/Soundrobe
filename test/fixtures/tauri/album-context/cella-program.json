@@ -1,0 +1,21 @@
+{
+  "albumid": "3889042",
+  "name": "XO&nbsp;(Cella&nbsp;Remix)",
+  "artist": "Cella&Beyoncé",
+  "pub": "2016-01-17",
+  "hts_img": "https://img4.kuwo.cn/star/albumcover/240/s4s10/97/2066165258.jpg",
+  "info": "",
+  "songnum": "1",
+  "musiclist": [
+    {
+      "albumId": 3889042,
+      "musicrid": "66447788",
+      "songname": "XO&nbsp;(Cella&nbsp;Remix)",
+      "artist": "Cella&Beyoncé",
+      "duration": "200",
+      "track": "1",
+      "MINFO": "level:p,bitrate:192,format:ogg,size:4.85Mb;level:h,bitrate:100,format:ogg,size:2.38Mb;level:p,bitrate:320,format:mp3,size:7.63Mb;level:s,bitrate:48,format:aac,size:1.17Mb;level:h,bitrate:128,format:mp3,size:3.05Mb",
+      "releasedate": "2016-01-17"
+    }
+  ]
+}

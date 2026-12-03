@@ -36,6 +36,7 @@ pub struct AutoTagConfig {
     pub acoustid_api_key: Option<String>,
     pub remote_lookup_enabled: Option<bool>,
     pub discogs_enabled: Option<bool>,
+    pub album_first_fallback: bool,
     pub debug: Option<bool>,
     pub assistant_autonomous: Option<bool>,
     pub lyrics_download_enabled: Option<bool>,
@@ -226,6 +227,9 @@ fn apply_yaml_key(config: &mut AutoTagConfig, key: &str, value: &str) {
             if let Some(b) = parse_bool_or_null(value) {
                 config.discogs_enabled = Some(b);
             }
+        }
+        "album_first_fallback" => {
+            config.album_first_fallback = parse_bool_or_null(value) == Some(true);
         }
         "debug" => {
             if let Some(b) = parse_bool_or_null(value) {
