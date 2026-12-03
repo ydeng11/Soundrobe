@@ -608,19 +608,13 @@ async fn ordinary_genre_fallback_allows_context_for_mapped_unclassified_recordin
     let requests = server.join().unwrap();
     let model = requests.iter().find(|request| request.starts_with("POST /v1/chat/completions ")).unwrap();
     let envelope: Value = serde_json::from_str(model.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(envelope["tools"], json!([{
-        "type":"openrouter:web_search","parameters":{"engine":"exa","max_results":3,
-            "max_total_results":3,"max_uses":1,"max_characters":2000}
-    }]), "ordinary :online genre research must send an explicit bounded web tool");
+    assert!(envelope.get("tools").is_none());
     assert_eq!(envelope["model"], "scripted/album-first");
     assert_eq!(envelope["response_format"]["json_schema"]["name"], "AlbumFirstFallback");
-    assert_eq!(envelope["response_format"]["json_schema"]["strict"], true,
-        "genre research must request provider enforcement rather than silently lose a valid genre to malformed unrelated values");
-    assert!(envelope.get("plugins").is_none(), "use one search surface per request");
+    assert!(envelope.get("plugins").is_none());
     let packet: Value = serde_json::from_str(envelope["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(packet["fieldTasks"], json!([{"track":0,"field":"genre"},{"track":1,"field":"genre"}]));
-    assert_eq!(packet["webGenreResearchTracks"], json!([0,1]),
-        "search the mapped recording and exact unmapped dub while leaving the tagged companion out");
+    assert_eq!(packet["googleOverview"]["status"], "unavailable");
     assert_eq!(packet["groups"][0]["tracks"][0]["recordingId"], RECORDING);
     assert_eq!(packet["groups"][0]["tracks"][2]["genre"], "Soul");
     assert_eq!(packet["artistGenreContexts"], json!([{
@@ -635,23 +629,20 @@ async fn ordinary_genre_fallback_allows_context_for_mapped_unclassified_recordin
     assert_eq!(candidate["localMapping"][1]["status"], "unmapped");
 
     let tags = read_track_metadata_without_lyrics(&studio).unwrap();
-    assert_eq!(tags.genre.as_deref(), Some("Soul"));
+    assert_eq!(tags.genre, None);
     assert_eq!(tags.artist.as_deref(), Some("Solo"));
     assert_eq!(tags.comment.as_deref(), Some("preserve sentinel"));
     assert_eq!(crate::commands::mutations::track_payload_digest(&studio).unwrap(), payload);
     assert_eq!(std::fs::read(&dub).unwrap(), dub_before);
     assert_eq!(std::fs::read(&existing).unwrap(), existing_before);
     assert!(result.field_review.iter().any(|row| row.file_name == "A Evening.wav" && row.field == Field::Genre
-        && row.status == "applied" && json!(row)["origin"] == "modelEstimate"));
+        && row.status == "held" && json!(row)["suggestion"]["value"] == "Soul"));
     assert!(result.field_review.iter().any(|row| row.file_name == "B Evening (dub).wav" && row.field == Field::Genre
         && row.status == "held"));
 
     let prompt = envelope["messages"][0]["content"].as_str().unwrap();
-    assert!(prompt.contains("Search the exact title and performer")
-        && prompt.contains("over artist-wide votes")
-        && prompt.contains("Search only public release metadata")
-        && prompt.contains("all eight keys")
-        && prompt.contains("Do not put basis in trackGenres"));
+    assert!(prompt.contains("review, including plausible values without a qualifying source"));
+    assert!(!prompt.contains("Use the web search tool"));
     assert!(prompt.contains("Missing catalog genre does not by itself require null"),
         "the request must explicitly permit an estimate for an identified recording without a catalog genre");
     assert!(prompt.contains("estimate a broad musical family")
@@ -1165,8 +1156,9 @@ async fn real_resolver_uses_ai_selected_edition_despite_other_catalog_order() {
             .unwrap()
             .iter()
             .any(|row| row["field"] == "genre"
-                && row["origin"] == "modelEstimate"
-                && row["status"] == "applied"),
+                && row["fileName"] == "Unmatched demo.wav"
+                && row["suggestion"]["value"] == "Rock"
+                && row["status"] == "held"),
         "{decisions}"
     );
     for path in [&a, &b] {
@@ -1311,27 +1303,18 @@ async fn tied_groups_keep_local_order_and_genre_but_hold_unsupported_years() {
         let tags = read_track_metadata_without_lyrics(&path).unwrap();
         assert_eq!(tags.disc_number, Some(disc), "{:?}", result.field_review);
         assert_eq!(tags.year,None,"a model album year without a bound source must remain held");
-        assert_eq!(tags.genre.as_deref(), Some("Jazz"));
+        assert_eq!(tags.genre, None);
     }
     let decisions = serde_json::to_value(result.field_review).unwrap();
-    for field in ["discNumber", "genre"] {
-        let origin = if field == "discNumber" {
-            "localOrdering"
-        } else {
-            "modelEstimate"
-        };
-        assert_eq!(
-            decisions
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|row| row["field"] == field
-                    && row["origin"] == origin
-                    && row["status"] == "applied")
-                .count(),
-            2
-        );
-    }
+    let rows = decisions.as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["field"] == "discNumber"
+        && row["origin"] == "localOrdering" && row["status"] == "applied").count(), 2);
+    assert_eq!(rows.iter().filter(|row| row["field"] == "genre"
+        && row["suggestion"]["value"] == "Jazz" && row["status"] == "held").count(), 2);
+    assert_eq!(rows.iter().filter(|row| row["field"] == "year" && row["status"] == "held"
+        && row["suggestion"]["value"].as_str().is_some()
+        && row["suggestion"]["confidence"].is_null()).count(), 2);
+
     println!(
         "ALBUM_FIRST_TIE_PROOF {}",
         json!({"decisions":decisions,"modelRequests":1})
@@ -1908,14 +1891,13 @@ async fn unrequested_malformed_year_cannot_veto_a_requested_genre() {
                 "a requested malformed date must still fail the closed native contract");
             assert!(result.diagnostics.iter().any(|row|row["status"]=="validation_failed"));
         } else {
-            assert_eq!(tags.genre.as_deref(), Some("Soul"),
-                "a valid requested genre cannot be vetoed by malformed dates outside the worklist");
+            assert_eq!(tags.genre, None);
             assert_eq!(tags.year.as_deref(), Some("2007"));
             assert_eq!(tags.artist.as_deref(), Some("Solo"));
             assert_eq!(tags.comment.as_deref(), Some("preserve sentinel"));
             assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(), payload);
-            assert!(result.field_review.iter().any(|row|row.field==Field::Genre&&row.status=="applied"
-                &&json!(row)["origin"]=="modelEstimate"));
+            assert!(result.field_review.iter().any(|row|row.field==Field::Genre&&row.status=="held"
+                &&json!(row)["suggestion"]["value"]=="Soul"));
             assert!(result.diagnostics.iter().any(|row|row["discardedUnrequestedDates"]==true));
         }
     }
@@ -2391,9 +2373,7 @@ async fn year_only_gap_requests_bounded_discovery_and_keeps_the_frozen_null_with
             match envelope["response_format"]["json_schema"]["name"].as_str().unwrap() {
                 "AlbumFirstYearDiscovery" => {
                     assert_eq!(envelope["model"], "scripted/album-first");
-                    assert_eq!(envelope["tools"][0]["type"], "openrouter:web_search");
-                    assert_eq!(envelope["tools"][0]["parameters"]["max_uses"], 1);
-                    assert_eq!(envelope["tools"][0]["parameters"]["max_total_results"], 3);
+                    assert!(envelope.get("tools").is_none());
                     assert!(envelope.get("plugins").is_none());
                     assert!(!envelope["messages"][1]["content"].as_str().unwrap().contains("/private/"));
                     json!({"choices":[{"message":{"content":"{\"leads\":[]}"}}]}).to_string()
@@ -2478,9 +2458,7 @@ async fn year_context_replayed_publishers_reach_ordinary_guarded_field_write() {
             assert_eq!(envelope["model"],"scripted/album-first");
             match envelope["response_format"]["json_schema"]["name"].as_str().unwrap() {
                 "AlbumFirstYearDiscovery" => {
-                    assert_eq!(envelope["tools"][0]["type"], "openrouter:web_search");
-                    assert_eq!(envelope["tools"][0]["parameters"]["max_uses"], 1);
-                    assert_eq!(envelope["tools"][0]["parameters"]["max_total_results"], 3);
+                    assert!(envelope.get("tools").is_none());
                     assert!(envelope.get("plugins").is_none());
                     assert_eq!(packet["tracks"][0]["title"], title);
                     assert_eq!(packet["tracks"][0]["performer"], "Beyoncé");
@@ -2740,11 +2718,8 @@ async fn bounded_dub_genre_research_reaches_ordinary_unmapped_named_versions() {
                 assert_eq!(packet["fieldTasks"], json!([{"track":0,"field":"genre","referenceRequired":true}]));
                 assert!(packet.get("artistGenreContexts").is_none());
                 let scoped = envelope["model"] == "scripted/album-first"
-                    && envelope["tools"][0]["type"] == "openrouter:web_search"
-                    && envelope["tools"][0]["parameters"]["max_uses"] == 1
-                    && envelope["tools"][0]["parameters"]["max_total_results"] == 3
-                    && envelope.get("plugins").is_none()
-                    && packet["webGenreResearchTracks"] == json!([0]);
+                    && envelope.get("tools").is_none()
+                    && envelope.get("plugins").is_none();
                 reply(json!({"candidate":null,"genre":null,"year":null,"discOrder":[],
                     "trackGenres": if scoped { json!([{"track":0,"genre":expected_genre}]) } else { json!([]) }}))
             } else {
@@ -2765,50 +2740,6 @@ async fn bounded_dub_genre_research_reaches_ordinary_unmapped_named_versions() {
         assert_eq!(crate::commands::mutations::track_payload_digest(&file).unwrap(), audio);
         assert!(!result.field_review.iter().any(|r| r.field == Field::Genre && r.status == "applied"));
     }
-}
-
-#[tokio::test]
-async fn bounded_dub_genre_research_controls_exclude_covered_and_held_version_tasks() {
-    let root = super::super::tests::temp_root();
-    let album = root.join("North Singer/Sessions");
-    let queue = WriteQueue::default();
-    make_track(&queue, &album, "Harbour Road (Night Ensemble Dub)", "Sessions", "North Singer", 1, false).await;
-    let (mut groups, _) = inventory(&album, &queue).unwrap();
-    let seed = &groups[0].tracks[0];
-    let mut request = build_lookup_request(&album).unwrap();
-    let seed_local = request.tracks[0].clone();
-    request.tracks.clear();
-    let tracks: Vec<_> = (0..10).map(|index| {
-        let title = format!("Version {index} (Night Ensemble Dub)");
-        let mut data = seed.data.clone();
-        data.title = Some(title.clone());
-        let mut local = seed_local.clone();
-        local.title = Some(title.clone());
-        local.filename = Some(title);
-        local.source = (index != 8).then(|| seed.bound.clone());
-        if index == 2 {
-            local.artists = vec!["North Singer".into(), "Different Guest".into()];
-        }
-        if index == 5 {
-            local.filename = Some("Different Singer-Version 5 (Night Ensemble Dub)".into());
-        }
-        request.tracks.push(local);
-        Track { bound:seed.bound.clone(), data }
-    }).collect();
-    groups[0].tracks = tracks;
-    let tasks: Vec<_> = [0,2,3,4,5,6,7,8,9].into_iter()
-        .map(|index| json!({"track":index,"field":"genre","referenceRequired":index==3})).collect();
-    let packet = json!({"fieldTasks":tasks,"candidates":[{"genre":"Soul",
-        "localMapping":[{"track":0,"status":"mapped"}]}]});
-    let holds = BTreeMap::from([(4,"local_version_audio_collision")]);
-    let targets = artist_genre_context::web_targets(&groups, &request, &packet, &[], &holds);
-    assert_eq!(targets, vec![6,7,9], "known classification, no missing task, ambiguous credit, required references, held audio, a conflicting filename and stale source must stay out");
-
-    let open = json!({"fieldTasks":(0..10).map(|track| json!({"track":track,"field":"genre"})).collect::<Vec<_>>()});
-    let targets = artist_genre_context::web_targets(&groups, &request, &open, &[], &BTreeMap::new());
-    assert_eq!(targets, vec![0,1,3],"always use at most the first three eligible exact local indices");
-    assert!(artist_genre_context::targets(&groups, &request, &open, &[], &BTreeMap::new()).is_empty(),
-        "bounded exact recording discovery does not grant any career-wide artist vote eligibility");
 }
 
 #[tokio::test]
@@ -2843,8 +2774,6 @@ async fn year_context_album_only_remix_reaches_ordinary_fallback_with_both_credi
                     assert_eq!(target["performer"], PERFORMER);
                     assert_eq!(target.as_object().unwrap().keys().map(String::as_str).collect::<BTreeSet<_>>(),
                         BTreeSet::from(["album","albumArtist","performer","recordingId","seconds","title","track"]));
-                    assert_eq!(envelope["tools"][0]["parameters"]["max_uses"], 1);
-                    assert_eq!(envelope["tools"][0]["parameters"]["max_total_results"], 3);
                     json!({"choices":[{"message":{"content":json!({"leads":[{
                         "track":0,"url":URL,"titleQuote":HEADING,"circulationQuote":HEADING,
                         "published":"2016-05-11","versionCredit":"Rowan Vale"
@@ -2923,10 +2852,7 @@ async fn bounded_genre_research_admits_an_album_only_remix_with_complete_credits
                     assert!(packet.get("artistGenreContexts").is_none());
                     assert!(packet.get("estimateReferences").is_none());
                     assert!(packet["fieldTasks"].as_array().unwrap().contains(&json!({"track":0,"field":"year"})));
-                    let selected = packet["webGenreResearchTracks"] == json!([0])
-                        && envelope["tools"][0]["type"] == "openrouter:web_search"
-                        && envelope["tools"][0]["parameters"]["max_uses"] == 1
-                        && envelope["tools"][0]["parameters"]["max_total_results"] == 3
+                    let selected = envelope.get("tools").is_none()
                         && envelope.get("plugins").is_none();
                     reply(json!({"candidate":null,"genre":null,"year":null,"discOrder":[],
                         "trackGenres":if selected {json!([{"track":0,"genre":"Electronic"}])} else {json!([])},
@@ -2942,68 +2868,16 @@ async fn bounded_genre_research_admits_an_album_only_remix_with_complete_credits
     let result = run_with_model(&root, &album, &queue, &base, "scripted/album-first:online").await;
     drop(stop);
     assert_eq!(server.join().unwrap().iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).count(),2);
-    assert!(result.diagnostics.iter().any(|row| row["webGenreResearchRequested"] == json!([0])),
-        "the exact same-base album remix must receive a bounded genre task with both stored credits");
     let after = read_track_metadata_without_lyrics(&path).unwrap();
-    assert_eq!(after.genre.as_deref(), Some("Electronic"));
+    assert_eq!(after.genre, before.genre);
     assert_eq!(after.year, before.year);
     assert_eq!(after.artist, before.artist);
     assert_eq!(after.artists, before.artists);
     assert_eq!(after.track_number, before.track_number);
     assert_eq!(after.disc_number, before.disc_number);
     assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(), payload);
-    assert!(result.field_review.iter().any(|row| row.field == Field::Genre && row.status == "applied"
-        && json!(row)["origin"] == "modelEstimate"));
-}
-
-#[tokio::test]
-async fn bounded_genre_research_preserves_album_only_source_and_credit_holds() {
-    const TITLE: &str = "Glass Harbour";
-    const ALBUM: &str = "Glass Harbour (Rowan Vale Remix)";
-    const CREDITS: &str = "Rowan Vale&Arlen Lake";
-    let root = super::super::tests::temp_root();
-    let album = root.join("Archive").join(ALBUM);
-    let queue = WriteQueue::default();
-    let file = make_track(&queue, &album, "Rowan Vale_Arlen Lake-Glass Harbour", ALBUM, CREDITS, 1, false).await;
-    write_track_queued(&queue,file,serde_json::from_value(json!({
-        "title":TITLE,"artists":["Rowan Vale&Arlen Lake"]
-    })).unwrap()).await.unwrap();
-    let (mut groups, _) = inventory(&album, &queue).unwrap();
-    let captured = groups[0].tracks[0].data.clone();
-    let mut baseline = build_lookup_request(&album).unwrap();
-    baseline.tracks[0].source = Some(groups[0].tracks[0].bound.clone());
-    let packet = || json!({"fieldTasks":[{"track":0,"field":"genre"}]});
-    let holds = BTreeMap::new();
-    assert_eq!(artist_genre_context::web_targets(&groups,&baseline,&packet(),&[],&holds),vec![0]);
-    for case in ["wrong album base", "foreign filename", "foreign credit", "missing credit",
-        "inconsistent credit", "incomplete display", "stale source", "populated genre",
-        "scoped task", "no task", "known classification"] {
-        groups[0].tracks[0].data = captured.clone();
-        let data = &mut groups[0].tracks[0].data;
-        let mut request = baseline.clone();
-        let local = &mut request.tracks[0];
-        let mut packet = packet();
-        match case {
-            "wrong album base" => data.album = Some("Different Harbour (Rowan Vale Remix)".into()),
-            "foreign filename" => local.filename = Some("Foreign Artist-Glass Harbour".into()),
-            "foreign credit" => {
-                local.artist = Some("Rowan Vale&Foreign Artist".into());
-                local.artists = vec!["Rowan Vale".into(),"Foreign Artist".into()];
-                local.filename = Some("Rowan Vale_Foreign Artist-Glass Harbour".into());
-            }
-            "missing credit" => { data.artist = None; data.artists.clear(); }
-            "inconsistent credit" => data.artists = vec!["Foreign Artist".into()],
-            "incomplete display" => data.artist = Some("Rowan Vale".into()),
-            "stale source" => local.source = None,
-            "populated genre" => data.genre = Some("Soul".into()),
-            "scoped task" => packet["fieldTasks"][0]["referenceRequired"] = json!(true),
-            "no task" => packet["fieldTasks"] = json!([]),
-            "known classification" => packet["recordingContexts"] = json!([{"track":0,"genres":["Soul"]}]),
-            _ => unreachable!(),
-        }
-        assert!(artist_genre_context::web_targets(&groups,&request,&packet,&[],&holds).is_empty(),
-            "{case} cannot start bounded web research");
-    }
+    assert!(result.field_review.iter().any(|row| row.field == Field::Genre && row.status == "held"
+        && json!(row)["suggestion"]["value"] == "Electronic"));
 }
 
 #[tokio::test]
@@ -3094,7 +2968,15 @@ async fn ordinary_large_worklist_fits_a_typed_recommendation_without_repair() {
     for (index, (path, payload)) in files.iter().zip(payloads).enumerate() {
         let tags = read_track_metadata_without_lyrics(path).unwrap();
         assert_eq!(tags.year,None,"complete catalogues without dates cannot support the model year");
-        assert_eq!(tags.genre.as_deref(), Some(if index >= 15 { "Folk" } else { "Jazz" }));
+        assert_eq!(tags.genre.as_deref(), (index >= 15).then_some("Folk"));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if index < 15 {
+            assert!(result.field_review.iter().any(|row| row.file_name == name && row.field == Field::Genre
+                && json!(row)["suggestion"]["value"] == "Jazz"));
+        }
+        assert!(result.field_review.iter().any(|row| row.file_name == name && row.field == Field::Year
+            && row.status == "held" && json!(row)["suggestion"]["value"] == "2004"));
+
         assert_eq!(tags.artist.as_deref(), Some("Sol Ensemble"));
         assert_eq!(tags.comment.as_deref(), Some("preserve sentinel"));
         assert_eq!(crate::commands::mutations::track_payload_digest(path).unwrap(), payload);
@@ -3368,8 +3250,11 @@ async fn terminal_failure_repair_field_case(case: &str) {
     drop(stop);server.join().unwrap();let after=read_track_metadata_without_lyrics(&path).unwrap();
     assert_eq!(after.year.as_deref(),if matches!(case,"actual"|"unknown-genre"|"genre-year-ref"|"genre-unknown-ref"){Some("2016")}else{None},
         "valid independently referenced year survives only unrelated row quarantine; invalid/duplicate/unrequested year rows may not fall through shared2016: {case} {:?}",result.diagnostics);
-    assert_eq!(after.genre.as_deref(),if case=="bad-year"{Some("Electronic")}else{None},
-        "a malformed genre row must block shared Pop for its track, while a malformed year cannot erase a valid independent genre: {case}");
+    assert_eq!(after.genre, None);
+    if case == "bad-year" {
+        assert!(result.field_review.iter().any(|row| row.field == Field::Genre
+            && json!(row)["suggestion"]["value"] == "Electronic"));
+    }
     assert_eq!(after.artist,before.artist);assert_eq!(after.artists,before.artists);assert_eq!(after.album_artist,before.album_artist);
     assert_eq!(after.title,before.title);assert_eq!(after.album,before.album);assert_eq!(after.track_number,before.track_number);assert_eq!(after.disc_number,before.disc_number);assert_eq!(after.comment,before.comment);
     assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(),payload);
@@ -4036,4 +3921,122 @@ fn metadata_text_accounts_for_legend_profit_and_exact_utf8_wire_limits() {
     packet["padding"]=json!(format!("{}x",packet["padding"].as_str().unwrap()));
     assert_eq!(share_metadata_text(&packet,RESEARCH_PACKET_LIMIT).2,54_001);
     assert!(share_metadata_text(&packet,RESEARCH_PACKET_LIMIT).3.is_none());
+}
+
+
+#[test]
+fn album_layout_distinguishes_album_names_from_wrapper_components() {
+    let root = Path::new("/Library");
+    for (relative, expected) in [
+        ("Beyoncé/Singles", AlbumLayout::Artist("Beyoncé".into())),
+        ("Beyoncé/keep/XO", AlbumLayout::Artist("Beyoncé".into())),
+        ("Compilations/Albums", AlbumLayout::Compilation),
+        ("Compilations/keep/TV OST", AlbumLayout::Compilation),
+        ("Beyoncé/Unknown wrapper/XO", AlbumLayout::Unknown),
+        ("Loose Album", AlbumLayout::Unknown),
+    ] {
+        assert_eq!(rooted_album_layout(root, &root.join(relative)), expected, "{relative}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rooted_folder_fallback_keeps_xo_track_credits_and_compilations_distinct() {
+    for album_first_fallback in [false, true] {
+        let root = super::super::tests::temp_root();
+        let library = root.join("Library");
+        let queue = WriteQueue::default();
+        let album = library.join("Beyoncé/keep/XO");
+        let track = make_track(&queue, &album, "XO (Cella Remix)", "XO", "Beyoncé, Cella", 1, false).await;
+        let compilation = library.join("Compilations/TV OST");
+        let soundtrack = make_track(&queue, &compilation, "Track", "TV OST", "Cast", 1, false).await;
+        let unscoped_album = library.join("Loose Album");
+        let unscoped = make_track(&queue, &unscoped_album, "Track", "Loose Album", "Solo", 1, false).await;
+        for (path, performer, artists) in [
+            (&track, "Beyoncé, Cella", vec!["Beyoncé", "Cella"]),
+            (&soundtrack, "Cast", vec!["Cast"]),
+            (&unscoped, "Solo", vec!["Solo"]),
+        ] {
+            let patch = json!({"artist":performer,"artists":artists,
+                "trackNumber":1,"discNumber":1,"genre":"Pop","year":"2009"});
+            write_track_queued(&queue, path.clone(), serde_json::from_value(patch).unwrap()).await.unwrap();
+        }
+        crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
+        let cache = CacheState::new_in(root.join("cache"));
+        assert!(cache.initialize(None));
+        let providers = ProviderState::new();
+        let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled: Some(false),
+            ..Default::default() };
+        for (folder, path, expected, artists) in [
+            (&album, &track, Some("Beyoncé"), vec!["Beyoncé", "Cella"]),
+            (&compilation, &soundtrack, Some("Various Artists"), vec!["Cast"]),
+            (&unscoped_album, &unscoped, None, vec!["Solo"]),
+        ] {
+            let audio = crate::commands::mutations::track_payload_digest(path).unwrap();
+            resolve_and_apply_album(folder, &config,
+                AutoTagServices { providers: &providers, cache: &cache, queue: &queue,
+                    alias_file: &root.join("aliases.json") },
+                &AtomicBool::new(false), |_,_|{}, |_,_,_|{}).await.unwrap();
+            let tags = read_track_metadata_without_lyrics(path).unwrap();
+            assert_eq!(tags.album_artist.as_deref(), expected, "{folder:?}, album first {album_first_fallback}");
+            assert_eq!(tags.artists, artists);
+            assert_eq!(crate::commands::mutations::track_payload_digest(path).unwrap(), audio);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_model_keeps_unsupported_xo_year_and_low_genre_visible_without_writes() {
+    let root = super::super::tests::temp_root();
+    let album = root.join("Beyoncé/XO");
+    let queue = WriteQueue::default();
+    let path = make_track(&queue, &album, "XO (Cella Remix)", "XO", "Beyoncé, Cella", 1, false).await;
+    write_track_queued(&queue, path.clone(), serde_json::from_value(json!({
+        "artists":["Beyoncé","Cella"], "albumArtist":"Beyoncé", "discNumber":1, "trackNumber":1
+    })).unwrap()).await.unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (base, stop, server) = super::super::collection_tests::review_fixture_server(move |request| {
+        if request.starts_with("POST /v1/chat/completions ") {
+            let wire: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(wire["model"], "fixture/metadata");
+            assert!(wire.get("tools").is_none() && wire.get("plugins").is_none());
+            assert_eq!(wire["response_format"]["json_schema"]["name"], "FieldResearchResponse");
+            let context: Value = serde_json::from_str(wire["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(context["googleOverview"]["status"], "unavailable");
+            assert_eq!(context["files"][0]["credits"], json!(["Beyoncé","Cella"]));
+            assert_eq!(context["files"][0]["albumArtist"], "Beyoncé");
+            assert_eq!(context["suggestionTasks"], json!([{"track":0,"field":"year"},{"track":0,"field":"genre"}]));
+            assert!(context.get("full_path").is_none());
+            let answer = json!({"action":"finish","file":null,"provider":null,"query":null,"releases":[],"fields":[],"suggestions":[
+                {"track":0,"field":"year","value":"2014","confidence":0.35,"explanation":"Approximate era only."},
+                {"track":0,"field":"genre","value":"Electronic","confidence":0.60,"explanation":"Broad remix estimate."}
+            ]});
+            return ("200 OK".into(), json!({"choices":[{"message":{"content":answer.to_string()},"finish_reason":"stop"}]}).to_string());
+        }
+        ("200 OK".into(), json!({"count":0,"artists":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string())
+    });
+    let providers = ProviderState::at(ProviderState::new().http(), &format!("{base}/mb"), &format!("{base}/dg"));
+    let cache = CacheState::new_in(root.join("cache"));
+    assert!(cache.initialize(None));
+    let config = AutoTagConfig {
+        remote_lookup_enabled: Some(true), discogs_enabled: Some(false), acoustid_enabled: Some(false),
+        llm_api_key: Some("test-only".into()), llm_model: Some("fixture/metadata:online".into()),
+        llm_base_url: Some(format!("{base}/v1")), llm_provider: Some("openai".into()), ..Default::default()
+    };
+    let result = resolve_and_apply_album(&album, &config,
+        AutoTagServices { providers: &providers, cache: &cache, queue: &queue,
+            alias_file: &root.join("aliases.json") },
+        &AtomicBool::new(false), |_,_|{}, |_,_,_|{}).await.unwrap();
+    drop(stop);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).count(), 1);
+    assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
+    assert_eq!(result.written, 0);
+    for (field, value) in [(Field::Year, "2014"), (Field::Genre, "Electronic")] {
+        let row = result.field_review.iter().find(|row| row.field == field).unwrap();
+        assert_eq!(row.status, "held");
+        assert_eq!(json!(row)["suggestion"]["value"], value, "{:?}", result.diagnostics);
+        assert_eq!(json!(row)["suggestion"]["lowConfidence"], true);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

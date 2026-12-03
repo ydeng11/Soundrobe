@@ -148,57 +148,6 @@ pub(super) fn targets(
     artists
 }
 
-pub(super) fn web_targets(
-    groups: &[Group],
-    request: &LookupRequest,
-    packet: &Value,
-    artists: &[Target],
-    holds: &BTreeMap<usize, &str>,
-) -> Vec<usize> {
-    const MAX_WEB_TRACKS: usize = 3;
-    let career_tracks: BTreeSet<_> = artists
-        .iter()
-        .flat_map(|target| target.tracks.iter().copied())
-        .collect();
-    groups
-        .iter()
-        .flat_map(|group| &group.tracks)
-        .zip(&request.tracks)
-        .enumerate()
-        .filter_map(|(index, (track, local))| {
-            if holds.contains_key(&index)
-                || Field::Genre.present(&track.data)
-                || !needs_artist_context(packet, index)
-                || local.source.as_ref() != Some(&track.bound)
-            {
-                return None;
-            }
-            if career_tracks.contains(&index) {
-                return Some(index);
-            }
-            let title = safe_text(track.data.title.as_deref())?;
-            let album = safe_text(track.data.album.as_deref());
-            if !track.data.duration.is_finite()
-                || track.data.duration <= 0.0
-                || safe_text(local.title.as_deref()) != Some(title)
-                || (!needs_version_specific_genre(title)
-                    && year_context::local_version(title, album).is_none())
-            {
-                return None;
-            }
-            // The packet carries the stored display credit. Both that display
-            // and the filename-checked lookup must preserve the captured names.
-            let performer = safe_text(track.data.artist.as_deref())?;
-            let captured = validated_recording_credit(Some(performer), &track.data.artists)?;
-            let displayed = validated_recording_credit(Some(performer), &[])?;
-            let filename = field_sources::licensed_context::local_credit(&recording_program::canonical(local))?;
-            (same_credit_names(&captured, &displayed) && same_credit_names(&captured, &filename))
-                .then_some(index)
-        })
-        .take(MAX_WEB_TRACKS)
-        .collect()
-}
-
 fn needs_artist_context(packet: &Value, index: usize) -> bool {
     let has = |value: &Value| !array(value).is_empty();
     let mapped_with_genre = array(&packet["candidates"]).iter().any(|candidate| {

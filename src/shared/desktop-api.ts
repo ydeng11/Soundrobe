@@ -187,6 +187,12 @@ export interface AutoTagFieldReviewDecision {
   reason: string;
   value: string | number | null;
   sources: string[];
+  suggestion?: {
+    value: string | number;
+    confidence: number | null;
+    lowConfidence: boolean;
+    explanation: string;
+  };
   error?: string;
   research?: {
     status: "validated" | "held";

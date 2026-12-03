@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Auto-tag uses the artist folder for missing album credits in recognized library layouts. Compilation folders fall back to Various Artists when stronger album-credit evidence is unavailable.
+- Auto-tag review shows AI suggestions for missing fields and highlights confidence below 70%. Unsupported suggestions remain available for review while the field on disk stays unchanged.
+- Auto-tag performs metadata lookups in Soundrobe and sends the model structured requests with search tools disabled.
+
 - Closest-edition matching keeps fields unresolved when a catalogue recording adds a guest performer or changes the order of captured credits.
 
 - Auto-tag leaves unsupported years blank instead of accepting an unsourced model date, and explains when a year lacks supporting evidence.

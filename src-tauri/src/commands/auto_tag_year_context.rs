@@ -566,15 +566,15 @@ async fn discover<'a>(
         "Omit the words Remix and Cover from `versionCredit` when they label the version. ",
         "Preserve each word in the performer's actual name. ",
         r#"If no lead is suitable, return exactly {"leads":[]}. "#,
-        "If the album caption names a remix or cover of the exact track title, search that named version ",
-        "and include every stored performer in your comparison. Use the bounded web search to find early ",
+        "If the album caption names a remix or cover of the exact track title, use that named version ",
+        "and include every stored performer in your comparison. Suggest known early ",
         "contemporary articles from Pitchfork news, The Fader or AllHipHop headlines that let readers listen ",
         "to it or report its current availability. Distinguish the named remixer or cover performer from ",
         "the stored performer and the original vocal, different remixes, features and live performances. ",
         "Use verbatim publisher text from one visible heading or body block for each quote. ",
         "A headline beginning with Listen or Stream may serve both excerpts. ",
         "Never invent an article or evidence, rephrase a quote or guess a date or URL. ",
-        "For a named Dub, additionally search dated programme posts on downloadsofthejulio.blogspot.com. ",
+        "For a named Dub, you may suggest known dated programme posts on downloadsofthejulio.blogspot.com. ",
         "For that source only, `titleQuote` is a short verbatim visible artist/song programme heading and ",
         "`circulationQuote` is the exact named Dub track row including duration. `published` is the post publication date, ",
         "not a date inferred from its URL or a programme date range. `versionCredit` contains the ordered named remixer names, ",
@@ -588,7 +588,6 @@ async fn discover<'a>(
     let mut completion = crate::infra::openrouter::CompletionDiagnostics::default();
     let result = client
         .clone()
-        .with_online_web_search(true)
         .with_single_request()
         .with_generation(0.0, 950)
         .with_timeout(Duration::from_secs(18))
@@ -759,8 +758,8 @@ async fn gather_contexts<'a>(
     let (mut contexts, blocked_programmes, searches) = programme::search(&targets, &http, cache, &mut remaining_posts).await;
     let uncovered: Vec<_> = targets.into_iter()
         .filter(|target| !contexts.iter().any(|context| context.track == target.track)).collect();
-    let hosted = !uncovered.is_empty() && client.online_model_base().is_some();
-    let mut diagnostic = if hosted {
+    let request_leads = !uncovered.is_empty() && client.online_model_base().is_some();
+    let mut diagnostic = if request_leads {
         let supplemental = discover(client, uncovered, cache, cancelled, &http, &blocked_programmes, remaining_posts).await;
         contexts.extend(supplemental.contexts);
         supplemental.diagnostic.unwrap_or_default()
@@ -768,13 +767,14 @@ async fn gather_contexts<'a>(
         json!({"status":if contexts.is_empty(){"no_validated_sources"}else{"context_found"},
             "targets":requested,"documentCache":DOCUMENT_CACHE})
     };
-    if !contexts.is_empty() && hosted {
-        let hosted_status = diagnostic["status"].clone();
-        diagnostic["hostedStatus"] = hosted_status;
+    if !contexts.is_empty() && request_leads {
+        let lead_status = diagnostic["status"].clone();
+        diagnostic["leadStatus"] = lead_status;
         diagnostic["status"] = json!("context_found");
     }
     diagnostic["nativeProgrammeSearch"] = searches;
-    diagnostic["hostedDiscoveryRequested"] = json!(hosted);
+    diagnostic["hostedDiscoveryRequested"] = json!(false);
+    diagnostic["urlLeadRequest"] = json!(request_leads);
     Evidence { contexts, diagnostic: Some(diagnostic) }
 }
 

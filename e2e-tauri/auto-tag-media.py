@@ -54,7 +54,7 @@ def prepare(root):
             before = read(path)
             expected = dict(before['tags'])
             expected.update(discnumber=['1'], tracknumber=[existing.get('track',str(index+1))])
-            if group_index == 0 and index > 0: expected.update(date=['2007'],genre=['Rock'])
+            if group_index == 0 and index > 0: expected.update(date=['2007'])
             rows.append({'path':str(path),'before':before,'expected':expected})
         if group_index == 1:
             (directory/'Sessions (Night Remix)简介.txt').write_bytes('2021年04月07日Solo发行专辑《Sessions (Night Remix)》。 private operator note'.encode('gb18030'))

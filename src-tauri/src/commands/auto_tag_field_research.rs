@@ -96,6 +96,8 @@ struct Step {
     query: Option<String>,
     releases: Vec<ReleaseRef>,
     fields: Vec<Recommendation>,
+    #[serde(default)]
+    suggestions: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +134,7 @@ struct File<'a> {
     album: Option<String>,
     album_artist: Option<String>,
     title: &'a str,
+    metadata: Option<crate::commands::tracks::TrackData>,
 }
 
 struct Receipt {
@@ -145,6 +148,7 @@ pub(in crate::commands::auto_tag) struct Research {
     pub(in crate::commands::auto_tag) observations: Vec<Observation>,
     pub(in crate::commands::auto_tag) decisions: BTreeMap<(String, Field), Value>,
     pub(in crate::commands::auto_tag) diagnostic: Value,
+    pub(in crate::commands::auto_tag) suggestions: Vec<super::super::fields::FieldReviewResult>,
 }
 
 fn text(value: Option<&str>) -> Option<String> {
@@ -286,9 +290,16 @@ fn duration_ms(millis: f64) -> Option<u64> {
 }
 
 fn project_file(index: usize, file: &File<'_>) -> Value {
+    let tags = file.metadata.as_ref();
     json!({
             "file":index,"title":text(Some(file.title)),"album":text(file.album.as_deref()),
             "artist":text(file.album_artist.as_deref()),
+            "albumArtist":text(tags.and_then(|tags| tags.album_artist.as_deref())),
+            "albumArtists":tags.into_iter().flat_map(|tags| tags.album_artists.iter()).take(24)
+                .filter_map(|credit|text(Some(credit))).collect::<Vec<_>>(),
+            "trackArtist":text(file.track.artist.as_deref()),
+            "genre":text(tags.and_then(|tags| tags.genre.as_deref())),
+            "year":text(tags.and_then(|tags| tags.year.as_deref())),
             "credits":file.track.artists.iter().take(24).filter_map(|credit|text(Some(credit))).collect::<Vec<_>>(),
             "recording":file.track.musicbrainz_track_id.as_deref().filter(|id| Provider::Musicbrainz.valid_id(id)),
             "durationMs":file.track.length.and_then(|seconds| duration_ms(seconds * 1000.0)),
@@ -356,6 +367,7 @@ fn response_schema() -> Value {
         "required":["receipt","row"]});
     json!({"type":"object","additionalProperties":false,"properties":{
         "action":{"type":"string","enum":["search","release","finish"]},
+        "suggestions":super::super::fields::suggestion_schema(),
         "file":{"type":["integer","null"]},
         "provider":{"type":["string","null"],"enum":["musicbrainz","discogs",null]},
         "query":{"type":["string","null"]},
@@ -1014,6 +1026,7 @@ pub(in crate::commands::auto_tag) async fn resolve_year_anchors(
             album: Some(anchor.edition.clone()),
             album_artist: Some(anchor.artist.clone()),
             title: &anchor.title,
+            metadata: None,
         };
         let lookup = tokio::time::timeout_at(deadline, broker.anchored_year(&file, anchor))
             .await
@@ -1063,8 +1076,8 @@ pub(in crate::commands::auto_tag) async fn gather(
                 })
                 .collect::<Vec<_>>();
             let media = super::read_track_metadata_without_lyrics(&source.path).ok()?;
-            let album = media.album.filter(|s| !s.trim().is_empty())?;
-            let artist = media.album_artist.or_else(|| track.artist.clone())?;
+            let album = media.album.clone().filter(|s| !s.trim().is_empty())?;
+            let artist = media.album_artist.clone().or_else(|| track.artist.clone())?;
             let title = track.title.as_deref().filter(|s| !s.trim().is_empty())?;
             let year = year_anchors.iter().find(|anchor| {
                 anchor.file_name == file_name
@@ -1079,6 +1092,7 @@ pub(in crate::commands::auto_tag) async fn gather(
                 album: Some(album),
                 album_artist: Some(artist),
                 title,
+                metadata: Some(media),
             })
         })
         .collect();
@@ -1172,9 +1186,19 @@ pub(in crate::commands::auto_tag) async fn gather(
         receipts: Vec::new(),
         cancelled,
     };
+    let suggestion_tasks: BTreeSet<_> = files.iter().enumerate()
+        .flat_map(|(index, file)| file.gaps.iter().map(move |gap| (index, gap.field)))
+        .collect();
+    let instructions = if anchor.is_some() { FOCUSED_INSTRUCTIONS }
+        else if focused { UNBOUND_INSTRUCTIONS } else { INSTRUCTIONS };
+    let instructions = format!("{instructions} On finish, you may also provide review-only suggestions. {}",
+        super::super::fields::SUGGESTION_PROMPT);
     let mut prompt = json!({
         "files":files.iter().enumerate().map(|(index,file)| project_file(index, file)).collect::<Vec<_>>(),
         "candidates":candidates,"rejections":rejections,
+        "googleOverview":{"status":"unavailable"},
+        "suggestionTasks":suggestion_tasks.iter().map(|(track,field)|
+            json!({"track":track,"field":field})).collect::<Vec<_>>(),
         "lookupStatus":catalog.attempts.iter().map(|attempt| json!({
             "provider":attempt.provider,"status":attempt.status,"retryCount":attempt.retry_count,
         })).collect::<Vec<_>>(),
@@ -1182,6 +1206,7 @@ pub(in crate::commands::auto_tag) async fn gather(
             "discogsEnabled":broker.discogs.is_some(),"maxSteps":MAX_STEPS},
     });
     let mut usage = Vec::new();
+    let mut suggestion_error = None;
     let mut outcome = "step_limit";
     let deadline = tokio::time::Instant::now() + Duration::from_secs(125);
     if focused {
@@ -1236,13 +1261,7 @@ pub(in crate::commands::auto_tag) async fn gather(
             deadline,
             client.complete_json(
                 vec![
-                    ChatMessage::system(if anchor.is_some() {
-                        FOCUSED_INSTRUCTIONS
-                    } else if focused {
-                        UNBOUND_INSTRUCTIONS
-                    } else {
-                        INSTRUCTIONS
-                    }),
+                    ChatMessage::system(instructions.clone()),
                     ChatMessage::user(payload),
                 ],
                 "FieldResearchResponse",
@@ -1313,8 +1332,16 @@ pub(in crate::commands::auto_tag) async fn gather(
             Step {
                 action: Action::Finish,
                 fields,
+                suggestions,
                 ..
             } if fields.len() <= MAX_FILES * Field::ALL.len() => {
+                if let Some(suggestions) = suggestions {
+                    match super::super::fields::validate_suggestions(&suggestions, &suggestion_tasks) {
+                        Ok(values) => result.suggestions.extend(values.into_iter().map(|((index, field), suggestion)|
+                            super::super::fields::FieldReviewResult::suggestion_only(files[index].file_name, field, suggestion))),
+                        Err(reason) => suggestion_error = Some(reason),
+                    }
+                }
                 // Duplicate recommendations for a field are ambiguous.
                 let mut seen = BTreeMap::<_, Option<_>>::new();
                 for recommendation in fields {
@@ -1371,6 +1398,7 @@ pub(in crate::commands::auto_tag) async fn gather(
     }
     result.diagnostic = json!({"stage":"field_research","outcome":outcome,
         "eligibleFiles":eligible_files,"researchedFiles":files.len(),
+        "suggestionValidationError":suggestion_error,
         "validatedFields":result.observations.len()/2,"lookups":broker.lookups,
         "receiptIds":broker.receipts.iter().map(|r|json!({"provider":r.release.provider.id(),"id":r.release.id,
             "complete":r.projected["complete"]})).collect::<Vec<_>>(),"usage":usage});
@@ -1431,6 +1459,7 @@ mod tests {
             album: Some("Album (Deluxe Edition)".into()),
             album_artist: Some("Lead".into()),
             title: "Song",
+            metadata: None,
         };
         for (complete, rival, reason, requests) in [
             (true, None, None, 2),
@@ -1549,6 +1578,7 @@ mod tests {
             album: Some("Album".into()),
             album_artist: Some("Artist".into()),
             title: "Song",
+            metadata: None,
         };
         assert_eq!(project_file(0, &file)["durationMs"], 412343);
 

@@ -24,7 +24,11 @@ const recordings: Recording[] = [
 recordings.push({method:"GET",path:"/mb/artist/33333333-3333-4333-8333-000000000001",ignoreQuery:true,body:{id:"33333333-3333-4333-8333-000000000001",name:"Solo",genres:[]}});
 const credit = (names: string[]) => names.map((name,index) => ({name,joinphrase:index+1<names.length?" & ":"",artist:{id:`33333333-3333-4333-8333-${String(index+1).padStart(12,"0")}`,name}}));
 for (const [index, album] of manifest.albums.entries()) {
-  const choice = index===0 ? {...base,candidate:0,genre:"Rock",selectionReason:"Retained synthetic catalogue fixture: complete matching roster"} : {...base,
+  const choice = index===0 ? {...base,candidate:0,genre:null,
+    selectionReason:"Retained synthetic catalogue fixture: complete matching roster",
+    suggestions:[1,2].map(track => ({track, field:"genre", value:"Rock", confidence:0.55,
+      explanation:"The fixture gives no corroborating track-level genre."})),
+  } : {...base,
     candidate:index===4?0:null, selectionReason:index===4?"Deliberately invalid missing-guest candidate; native credit guard must reject it":null,
     trackYears:album.tracks.map((_:unknown, track:number) => ({track, year:"2004", interpretation:"recording-first-release",ref:null,
       basis:"Discogs release 256205 (2004) includes Naughty Girl (Instrumental) with matching title and duration; earliest documented compatible recording."}))};

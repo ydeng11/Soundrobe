@@ -556,9 +556,58 @@ impl AlbumCandidate {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AlbumLayout {
+    Artist(String),
+    Compilation,
+    Unknown,
+}
+
+impl AlbumLayout {
+    fn folder_credit(&self) -> Option<&str> {
+        match self {
+            Self::Artist(artist) => Some(artist),
+            Self::Compilation => Some("Various Artists"),
+            Self::Unknown => None,
+        }
+    }
+}
+
+fn rooted_album_layout(library: &Path, album: &Path) -> AlbumLayout {
+    let Some(relative) = album.strip_prefix(library).ok() else {
+        return AlbumLayout::Unknown;
+    };
+    let mut parts = relative.iter();
+    let Some(category) = parts.next().and_then(|part| part.to_str()) else {
+        return AlbumLayout::Unknown;
+    };
+    let Some(album_or_wrapper) = parts.next().and_then(|part| part.to_str()) else {
+        return AlbumLayout::Unknown;
+    };
+    if is_album_container(category)
+        || (parts.next().is_some() && (!is_album_container(album_or_wrapper) || parts.next().is_some()))
+    {
+        return AlbumLayout::Unknown;
+    }
+    if is_compilation_folder(category) {
+        return AlbumLayout::Compilation;
+    }
+    usable_identity_hint(Some(clean_folder_name(category)))
+        .map(AlbumLayout::Artist)
+        .unwrap_or(AlbumLayout::Unknown)
+}
+
+fn is_album_container(name: &str) -> bool {
+    ["single", "singles", "albums", "keep"]
+        .iter()
+        .any(|container| name.eq_ignore_ascii_case(container))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LookupRequest {
+    #[serde(skip)]
+    pub(crate) layout: Option<AlbumLayout>,
     #[serde(skip)]
     pub(crate) audio_groups: Option<crate::infra::audio_evidence::ProvenAudioGroups>,
     #[serde(skip)]
@@ -634,10 +683,7 @@ pub fn build_lookup_request(album_path: &Path) -> Result<LookupRequest, ApiError
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            ["single", "singles", "albums", "keep"]
-                .iter()
-                .any(|container| name.eq_ignore_ascii_case(container))
-                || annotated_box_set.is_match(name)
+            is_album_container(name) || annotated_box_set.is_match(name)
         })
     {
         skipped_container = true;
@@ -689,7 +735,16 @@ pub fn build_lookup_request(album_path: &Path) -> Result<LookupRequest, ApiError
         .tracks
         .iter()
         .find_map(|track| track.discogs_artist_id.clone());
-    let folder_artist_hint = usable_identity_hint(Some(folder_artist));
+    let layout = crate::state::library_authority::root_for_directory(identity_album_path)
+        .ok()
+        .and_then(|root| identity_album_path.canonicalize().ok()
+            .map(|album| rooted_album_layout(&root, &album)));
+    let folder_artist_hint = match &layout {
+        Some(AlbumLayout::Compilation) => Some("Compilations".into()),
+        Some(AlbumLayout::Artist(name)) => Some(name.clone()),
+        Some(AlbumLayout::Unknown) => None,
+        None => usable_identity_hint(Some(folder_artist)),
+    };
     let single_filename_artist = (skipped_container && detail.tracks.len() == 1)
         .then(|| Path::new(&detail.tracks[0].path).file_stem()?.to_str())
         .flatten()
@@ -760,6 +815,7 @@ pub fn build_lookup_request(album_path: &Path) -> Result<LookupRequest, ApiError
         .collect();
 
     Ok(LookupRequest {
+        layout,
         audio_groups: None,
         captured_edition_title,
         path: album_path.to_string_lossy().into_owned(),
@@ -1018,6 +1074,10 @@ pub fn parse_folder_album_evidence(
         year,
         country,
     }
+}
+
+fn is_compilation_category(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "compilation" | "compilations")
 }
 
 fn is_compilation_folder(name: &str) -> bool {
@@ -4086,6 +4146,7 @@ fn ai_circuit_open() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 const AI_TAG_CONFIDENCE_THRESHOLD: f64 = 0.85;
 const AUTO_TAG_LLM_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -4145,6 +4206,7 @@ fn ai_validation_failure_from_error(error: &OpenRouterError) -> AiValidationFail
     }
 }
 
+#[cfg(test)]
 fn required_ai_string(
     value: &serde_json::Value,
     field: &str,
@@ -4158,6 +4220,7 @@ fn required_ai_string(
         .ok_or_else(|| ai_failure("ai_validation_failed", format!("{field} is required")))
 }
 
+#[cfg(test)]
 fn required_ai_strings(
     value: &serde_json::Value,
     field: &str,
@@ -4182,6 +4245,7 @@ fn required_ai_strings(
     }
 }
 
+#[cfg(test)]
 fn required_ai_u32(value: &serde_json::Value, field: &str) -> Result<u32, AiValidationFailure> {
     value
         .get(field)
@@ -4196,6 +4260,7 @@ fn required_ai_u32(value: &serde_json::Value, field: &str) -> Result<u32, AiVali
         })
 }
 
+#[cfg(test)]
 pub fn validated_ai_candidate(
     request: &LookupRequest,
     value: &serde_json::Value,
@@ -4413,6 +4478,7 @@ fn llm_confidence(value: Option<&serde_json::Value>) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+        .filter(|score| (0.0..=1.0).contains(score))
 }
 
 pub fn genre_from_value(value: &serde_json::Value) -> Option<String> {
@@ -4750,6 +4816,7 @@ fn llm_string(value: Option<&serde_json::Value>) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn tag_correction_request(request: &LookupRequest) -> (Vec<ChatMessage>, serde_json::Value) {
     let album_path = Path::new(&request.path);
     let payload = serde_json::json!({
@@ -4832,32 +4899,9 @@ fn tag_correction_client(
     );
     Ok(OpenRouterClient::at(api_key, model, &llm_endpoint.base_url)
         .with_provider(llm_endpoint.provider)
+        .without_provider_search()
         .with_generation(0.0, auto_tag_llm_max_tokens(track_count))
         .with_timeout(AUTO_TAG_LLM_TIMEOUT))
-}
-
-async fn resolve_tags_via_llm(
-    request: &LookupRequest,
-    config: &AutoTagConfig,
-    cancelled: &AtomicBool,
-) -> Result<AlbumCandidate, AiValidationFailure> {
-    if ai_circuit_open() {
-        return Err(ai_failure(
-            "ai_circuit_open",
-            "AI billing circuit is open for this run; check credits before retrying",
-        ));
-    }
-    let client = tag_correction_client(config, request.tracks.len())?;
-    let (messages, schema) = tag_correction_request(request);
-    let result = client
-        .complete_json(messages, "TagCorrectionResponse", schema, cancelled)
-        .await;
-    let response = result.map_err(|error| {
-        tracing::warn!(error_code = error.diagnostic_code(), "auto-tag LLM failed");
-        ai_validation_failure_from_error(&error)
-    })?;
-    tracing::debug!("auto-tag LLM succeeded");
-    validated_ai_candidate(request, &response.data)
 }
 
 #[cfg(test)]
@@ -5018,6 +5062,7 @@ async fn fill_genre_if_missing(
         }
         OpenRouterClient::at(api_key.unwrap_or_default(), model, &endpoint.base_url)
             .with_provider(endpoint.provider)
+            .without_provider_search()
             .with_generation(0.2, 1024)
             .complete_json(messages, "GenreFillResponse", schema, cancelled)
             .await
@@ -5028,6 +5073,7 @@ async fn fill_genre_if_missing(
             })
     }
     .await;
+    let confidence = result.as_ref().ok().and_then(|data| llm_confidence(data.get("confidence")));
     let raw_outcome = genre_fill_outcome(result);
     let outcome = match raw_outcome {
         GenreFillOutcome::Applied(genre)
@@ -5035,7 +5081,7 @@ async fn fill_genre_if_missing(
         {
             GenreFillOutcome::UnsupportedProposal {
                 genre,
-                confidence: None,
+                confidence,
             }
         }
         outcome => outcome,
@@ -5099,6 +5145,31 @@ pub(crate) async fn capture_runtime_assisted_genre_candidate_for_test(
         return Err("synthetic source did not produce a validated runtime proposal".into());
     }
     Ok(candidate)
+}
+
+fn held_genre_review(
+    request: &LookupRequest,
+    outcome: &Option<GenreFillOutcome>,
+) -> Vec<fields::FieldReviewResult> {
+    #[cfg(test)]
+    if crate::infra::bounded_eval::paired_active() {
+        return Vec::new();
+    }
+    let (genre, confidence, explanation) = match outcome {
+        Some(GenreFillOutcome::Rejected { genre: Some(genre), confidence }) =>
+            (genre, *confidence, "The model did not supply a confident genre."),
+        Some(GenreFillOutcome::UnsupportedProposal { genre, confidence }) =>
+            (genre, *confidence, "The release notes do not corroborate this genre."),
+        _ => return Vec::new(),
+    };
+    let Some(suggestion) = fields::Suggestion::model_estimate(fields::Field::Genre, serde_json::json!(genre), confidence, explanation)
+        else { return Vec::new(); };
+    request.tracks.iter().filter(|track| track.genre.is_none()).filter_map(|track| {
+        let file_name = track.source.as_ref()?.path.file_name()?.to_str()?;
+        Some(fields::FieldReviewResult::suggestion_only(
+            file_name, fields::Field::Genre, suggestion.clone(),
+        ))
+    }).collect()
 }
 
 fn report_genre_fill(
@@ -5339,7 +5410,8 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
         return album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await;
     }
     finalize_album_coverage(&request, &mut result, cancelled.load(Ordering::Acquire));
-    if config.remote_lookup_enabled != Some(false)
+    let folder_credit = request.layout.as_ref().and_then(AlbumLayout::folder_credit);
+    if (config.remote_lookup_enabled != Some(false) || folder_credit.is_some())
         && result.outcome == AutoTagOutcome::NeedsReview
         && !cancelled.load(Ordering::Acquire)
     {
@@ -5351,6 +5423,8 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
         };
         let (mut observations, hold_reason, mut year_anchors) = if let Some(reason) = hard_hold {
             (Vec::new(), reason, Vec::new())
+        } else if config.remote_lookup_enabled == Some(false) {
+            (Vec::new(), "remote_lookup_disabled", Vec::new())
         } else {
             progress(9, "Gathering field evidence from provider tracklists...");
             let collected = field_sources::gather(album_path, &evidence, &services, cancelled, field_retry).await;
@@ -5390,6 +5464,7 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
                 services, research_retry, cancelled,
             ).await;
             observations.extend(research.observations);
+            result.field_review.extend(research.suggestions);
             for (field, decision) in research.decisions {
                 research_decisions.entry(field).or_insert(decision);
             }
@@ -5398,14 +5473,30 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
             }
         }
         if !cancelled.load(Ordering::Acquire) {
-            let review = fields::review_album(
+            let policy = if let Some(credit) = folder_credit.filter(|_| hard_hold.is_none()
+                && !clear.iter().any(|id| fields::Field::AlbumArtist.is_id(id)))
+            {
+                fields::folder_credit_policy(album_path, credit)?
+            } else {
+                fields::PolicyValues::new()
+            };
+            let review = fields::review_album_with_policy(
                 album_path,
                 fields::FieldReviewRequest { apply: true, observations },
+                &policy,
                 services.queue,
                 cancelled,
             ).await?;
             result.written += review.written;
+            let suggestions = std::mem::take(&mut result.field_review);
             result.field_review = review.field_review;
+            for suggestion in suggestions {
+                if let Some(row) = result.field_review.iter_mut().find(|row|
+                    row.file_name == suggestion.file_name && row.field == suggestion.field)
+                {
+                    row.merge_suggestion(suggestion);
+                }
+            }
             for row in &mut result.field_review {
                 row.explain_missing_evidence(hold_reason, &clear);
                 if let Some(research) = research_decisions.remove(&(row.file_name.clone(), row.field)) {
@@ -6269,12 +6360,14 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 fill_genre_if_missing(&basic, &request, config, cancelled).await;
             basic = filled;
             basic = convert_candidate_chinese(&basic, config.chinese_script.as_deref());
+            let genre_review = held_genre_review(&request, &genre_outcome);
             report_genre_fill(genre_outcome, &mut provider_diagnostics, &mut report);
             check_cancelled(cancelled)?;
             if clear_tags.is_empty() && field_sources::leaves_all_gaps(&request, &basic)? {
                 provider_diagnostics.push(diagnostic);
                 return Ok(AutoTagRunResult {
                     reason_code: Some("provider_left_gaps".into()),
+                    field_review: genre_review,
                     diagnostics: provider_diagnostics,
                     provider_attempts,
                     ..Default::default()
@@ -6378,6 +6471,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             return Ok(AutoTagRunResult {
                 outcome,
                 completion_basis: Some("album_content"),
+                field_review: genre_review,
                 written,
                 authority: Some(basic.source),
                 candidate: Some(basic),
@@ -6425,43 +6519,14 @@ async fn resolve_and_apply_album_with_acoustid_override(
     }
     let providers_confirmed_no_match =
         providers_confirmed_no_match(&provider_decision, acoustid_attempt.as_ref());
-    let mut ai_failure = None;
-    if candidate.is_none() && providers_confirmed_no_match && !ordinary_field_research {
-        match resolve_tags_via_llm(&request, config, cancelled).await {
-            Ok(proposal) => {
-                check_cancelled(cancelled)?;
-                let mut proposal =
-                    convert_candidate_chinese(&proposal, config.chinese_script.as_deref());
-                checkpoint_candidate_review(&mut proposal, &mut review_intent)?;
-                let reason_code = proposal.review_reason();
-                let reason = "Model proposal needs corroborating release evidence";
-                progress(9, reason);
-                report(
-                    "needs_review",
-                    reason.into(),
-                    Some(serde_json::json!({"reasonCode": reason_code})),
-                );
-                provider_diagnostics.push(
-                    serde_json::json!({"stage": "ai_fallback", "reason": reason}),
-                );
-                provider_diagnostics.push(album_coverage(&request, None, 0));
-                return Ok(AutoTagRunResult {
-                    ai_confidence: proposal.confidence,
-                    candidate: Some(proposal),
-                    reason_code: Some(reason_code.into()),
-                    ai_status: Some("review_pending".into()),
-                    ai_threshold: Some(AI_TAG_CONFIDENCE_THRESHOLD),
-                    diagnostics: provider_diagnostics,
-                    provider_attempts,
-                    cleared_tags: configured_clear_tag_labels(config),
-                    kept_tags: configured_kept_tag_labels(config),
-                    ..AutoTagRunResult::default()
-                });
+    let ai_failure = (candidate.is_none() && providers_confirmed_no_match && !ordinary_field_research)
+        .then(|| {
+            if ai_circuit_open() {
+                ai_failure("ai_circuit_open", "AI billing circuit is open for this run")
+            } else {
+                ai_failure("ai_not_configured", "no AI API key is configured")
             }
-            Err(error) => ai_failure = Some(error),
-        }
-        check_cancelled(cancelled)?;
-    }
+        });
 
     let Some(mut candidate) = candidate else {
         let (reason_code, reason, ai_status, ai_confidence) =
@@ -6542,7 +6607,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             provider_attempts,
             ai_status,
             ai_confidence,
-            ai_threshold: Some(AI_TAG_CONFIDENCE_THRESHOLD),
+            ai_threshold: None,
             cleared_tags: configured_clear_tag_labels(config),
             kept_tags: configured_kept_tag_labels(config),
         });
@@ -6709,6 +6774,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
     );
     let (candidate, genre_outcome) =
         fill_genre_if_missing(&candidate, &request, config, cancelled).await;
+    let genre_review = held_genre_review(&request, &genre_outcome);
     report_genre_fill(genre_outcome, &mut provider_diagnostics, &mut report);
     check_cancelled(cancelled)?;
 
@@ -6755,6 +6821,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             authority: Some(candidate.source),
             candidate: Some(candidate),
             reason_code: Some("provider_left_gaps".into()),
+            field_review: genre_review,
             diagnostics: provider_diagnostics,
             provider_attempts,
             ..AutoTagRunResult::default()
@@ -6863,7 +6930,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
         completion_basis: None,
         proof_version: None,
         core_receipts: Vec::new(),
-        field_review: Vec::new(),
+        field_review: genre_review,
         outcome,
         authority: Some(candidate.source),
         candidate: Some(candidate),
@@ -8174,7 +8241,7 @@ mod tests {
             let config = AutoTagConfig { llm_api_key: Some("must-not-send".into()), llm_base_url: Some("http://127.0.0.1:1".into()), ..AutoTagConfig::default() };
             let request = LookupRequest::default();
             let cancelled = AtomicBool::new(false);
-            assert_eq!(resolve_tags_via_llm(&request, &config, &cancelled).await.unwrap_err().code, "ai_circuit_open");
+            assert!(!field_sources::research::enabled(&config));
             let (_, genre) = fill_genre_if_missing(&AlbumCandidate::default(), &request, &config, &cancelled).await;
             assert!(matches!(genre, Some(GenreFillOutcome::Failed(reason)) if reason.contains("billing")));
         }).await;

@@ -197,6 +197,7 @@ pub struct OpenRouterClient {
     retry_delays: Vec<Duration>,
     provider: ProviderKind,
     online_web_search: bool,
+    provider_search_disabled: bool,
     schema_repair: bool,
     disable_reasoning: bool,
     #[cfg(test)]
@@ -345,6 +346,7 @@ impl OpenRouterClient {
             retry_delays: vec![Duration::from_millis(250), Duration::from_millis(500)],
             provider,
             online_web_search: false,
+            provider_search_disabled: false,
             schema_repair: true,
             disable_reasoning: false,
             #[cfg(test)]
@@ -412,6 +414,12 @@ impl OpenRouterClient {
         self
     }
 
+    pub(crate) fn without_provider_search(mut self) -> Self {
+        self.provider_search_disabled = true;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_online_web_search(mut self, enabled: bool) -> Self {
         self.online_web_search = enabled;
         self
@@ -845,8 +853,13 @@ impl OpenRouterClient {
         schema: &Value,
         max_tokens: u32,
     ) -> Value {
+        let model = if self.provider_search_disabled {
+            self.online_model_base().unwrap_or(&self.model)
+        } else {
+            &self.model
+        };
         let mut body = json!({
-            "model": self.model,
+            "model": model,
             "messages": messages,
             "temperature": self.temperature,
             "max_tokens": max_tokens,
@@ -855,7 +868,9 @@ impl OpenRouterClient {
                 "json_schema": { "name": schema_name, "schema": schema }
             }
         });
-        if let Some(model) = self.online_model_base().filter(|_| self.online_web_search) {
+        if let Some(model) = self.online_model_base()
+            .filter(|_| self.online_web_search && !self.provider_search_disabled)
+        {
             // An :online suffix also enables the legacy plugin. Use only the
             // explicitly bounded server tool on this opted-in request.
             body["model"] = json!(model);
@@ -1906,13 +1921,22 @@ mod tests {
     fn base_and_unscoped_online_models_keep_the_same_structured_body() {
         let schema = json!({"type":"object"});
         let messages = [ChatMessage::user("test")];
-        for (model, enabled) in [("test/model", false), ("test/model", true), ("test/model:online", false)] {
-            let client = OpenRouterClient::new("test", model).with_online_web_search(enabled);
+        for model in ["test/model", "test/model:online"] {
+            let client = OpenRouterClient::new("test", model)
+                .with_online_web_search(true)
+                .without_provider_search();
             assert_eq!(client.openai_json_body(&messages, "Example", &schema, 1024), json!({
-                "model":model, "messages":messages, "temperature":0.7, "max_tokens":1024,
+                "model":"test/model", "messages":messages, "temperature":0.7, "max_tokens":1024,
                 "response_format":{"type":"json_schema","json_schema":{"name":"Example","schema":schema}}
             }));
         }
+    }
+
+    #[test]
+    fn ordinary_clients_preserve_their_requested_model() {
+        let body = OpenRouterClient::new("test", "test/model:online")
+            .openai_json_body(&[], "AssistantResponse", &json!({"type":"object"}), 1024);
+        assert_eq!(body["model"], "test/model:online");
     }
 
     #[tokio::test]

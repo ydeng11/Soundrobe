@@ -415,6 +415,24 @@ export function AutoTagReview({
                   <td className="p-1 align-top break-all">
                     {label(entry.status)} · {label(entry.reason)}
                     {entry.value !== null && <span className="block">{valueText(entry.value)}</span>}
+                    {entry.suggestion && (
+                      <div className={entry.suggestion.lowConfidence ? "mt-1 border-l-2 border-amber-500 pl-2" : "mt-1"}>
+                        <span className="block font-semibold">
+                          AI suggestion · {valueText(entry.suggestion.value)}
+                        </span>
+                        <span className="block">
+                          {entry.suggestion.lowConfidence ? "Low confidence · " : ""}
+                          {entry.suggestion.confidence === null
+                            ? "Confidence unavailable"
+                            : `${Math.round(entry.suggestion.confidence * 100)}%`}
+                          {entry.status === "applied"
+                            ? entry.value === entry.suggestion.value
+                              ? " · Matches written value" : " · Another value applied"
+                            : " · Field unchanged"}
+                        </span>
+                        <span className="block">{entry.suggestion.explanation}</span>
+                      </div>
+                    )}
                     {entry.sources.map((source) => <span key={source} className="block">{source}</span>)}
                     {entry.research?.evidenceNeeded && (
                       <span className="block">{entry.research.evidenceNeeded}</span>

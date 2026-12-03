@@ -65,6 +65,34 @@ describe("AutoTagSummaryDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("flags a low-confidence proposal in review without claiming a file write", async () => {
+    window.api = {
+      getAutoTagReview: vi.fn().mockResolvedValue({
+        id: "run", albumPath: "/music/album", outcome: "needs_review", decision: "pending",
+        result: { written: 0, fieldReview: [{
+          fileName: "XO.mp3", field: "year", status: "held", reason: "unsupported_year_source",
+          value: null, sources: [], suggestion: {
+            value: "2014", confidence: 0.35, lowConfidence: true, explanation: "Similar era only",
+          },
+        }] },
+        before: { tracks: [], artworks: [], errors: [] },
+        after: { tracks: [], artworks: [], errors: [] },
+        canRevert: false, errors: [],
+      }),
+    } as any;
+    render(<AutoTagSummaryDialog onClose={vi.fn()} summary={{ items: [{
+      albumPath: "/music/album", reviewId: "run", status: "needs_review", attempts: 1,
+      message: "Review proposed metadata", reasonCode: null, providerAttempts: [], readbackRequired: false,
+    }] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review album" }));
+    const review = await screen.findByRole("region", { name: "Field decisions" });
+    expect(review.textContent).toContain("Low confidence");
+    expect(review.textContent).toContain("2014");
+    expect(review.textContent).toContain("35%");
+    expect(review.textContent).toContain("Similar era only");
+    expect(review.textContent).toContain("Field unchanged");
+  });
+
   it("removes a resolved interrupted-write row without changing session undo", async () => {
     const onChanged = vi.fn();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);

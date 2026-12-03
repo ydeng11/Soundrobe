@@ -40,8 +40,15 @@ describe("bounded ordinary auto-tag replay: 10 tracks / 5 albums", () => {
           else expect(current).toEqual(first[track.path]);
           receipt.push({album: album.name, pass, path: track.path, ...current});
         }
-        if (album.name !== "Catalogue") {
-          const decisions = await browser.execute(() => Array.from(document.querySelectorAll('[aria-label="Field decisions"] tbody tr')).map(row=>row.textContent?.toLowerCase() ?? ""));
+        const decisions = await browser.execute(() => Array.from(document.querySelectorAll('[aria-label="Field decisions"] tbody tr')).map(row=>row.textContent?.toLowerCase() ?? ""));
+        if (album.name === "Catalogue") {
+          for (const track of album.tracks.slice(1)) {
+            const title = track.before.tags.title[0].toLowerCase();
+            const genre = decisions.find(row => row.includes(title) && row.includes("genre"));
+            expect(genre).toContain("ai suggestion · rock");
+            expect(genre).toContain("low confidence · 55% · field unchanged");
+          }
+        } else {
           for (const track of album.tracks) {
             const title = track.before.tags.title[0].toLowerCase();
             const year = decisions.find(row=>row.includes(title) && row.includes("year"));
