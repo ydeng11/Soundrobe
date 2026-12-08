@@ -93,12 +93,17 @@ fn cue_is_importable(cue: &Path, audio_names: &HashSet<(PathBuf, String)>) -> bo
 /// rerun after a crash finishes the move. A rerun that finds nothing left to
 /// import and `dest` present is a no-op success.
 pub fn import_release(release: &Release, dest: &Path) -> Result<ImportReport> {
+    import_dir(&release.dir, dest)
+}
+
+/// [`import_release`] for a release folder whose [`Release`] was not kept, such
+/// as one parked for review.
+pub fn import_dir(source: &Path, dest: &Path) -> Result<ImportReport> {
     let folder = dest
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("release");
     let staging = dest.with_file_name(format!(".{folder}.importing"));
-    let source = &release.dir;
 
     let present = files_under(source)?;
     // Names already moved by an interrupted run still count for the cue check.

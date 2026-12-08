@@ -201,3 +201,41 @@ pub(crate) fn tree(root: &Path) -> Vec<String> {
     walk(root, root, &mut out);
     out
 }
+
+/// A download like an uploader ships: `<entry>/1987 - Faith/` holding one
+/// FLAC image of three tracks and its CUE, with ad files beside the album.
+pub(crate) fn single_image_entry(entry: &Path) {
+    let faith = entry.join("1987 - Faith");
+    write_flac_image(
+        &faith.join("Faith.flac"),
+        44_100,
+        16,
+        &[tone(440.0, 2.0), tone(880.0, 2.0), tone(1760.0, 2.0)],
+    );
+    let mut cue = String::from(
+        "REM DATE 1987\nPERFORMER \"George Michael\"\nTITLE \"Faith\"\nFILE \"Faith.flac\" WAVE\n",
+    );
+    for (n, start) in ["00:00:00", "00:02:00", "00:04:00"].iter().enumerate() {
+        cue += &format!(
+            "  TRACK {0:02} AUDIO\n    TITLE \"Song {0}\"\n    INDEX 01 {start}\n",
+            n + 1
+        );
+    }
+    touch(&faith.join("Faith.cue"), &cue);
+    touch(&faith.join("Scans/front.png"), "png");
+    touch(&entry.join("a_必读内容(重要).jpg"), "an uploader ad");
+    touch(&entry.join("a_xxx.url"), "[InternetShortcut]");
+    touch(&entry.join("readme.docx"), "docx");
+}
+
+/// `count` finished one-second FLAC tracks at `bits`, as an already-split rip.
+pub(crate) fn track_folder(dir: &Path, count: u32, bits: u16) {
+    for n in 1..=count {
+        write_flac_image(
+            &dir.join(format!("{n:02}.flac")),
+            44_100,
+            bits,
+            &[tone(220.0 * f64::from(n), 1.0)],
+        );
+    }
+}

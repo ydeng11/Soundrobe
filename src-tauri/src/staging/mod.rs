@@ -18,7 +18,7 @@ pub mod sacd;
 pub mod sheet;
 pub mod split;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StagingError {
