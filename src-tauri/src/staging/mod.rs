@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub mod extract;
+pub mod plan;
 pub mod sacd;
 pub mod sheet;
 pub mod split;
