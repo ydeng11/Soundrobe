@@ -6,11 +6,19 @@
 //! 20 second poll.
 
 use super::*;
-use crate::staging::test_support::{single_image_entry, touch, track_folder, tree, TempDir};
+use crate::staging::test_support::{single_image_entry, touch, track_folder, TempDir};
 use axum::body::Body;
 use axum::http::{header, Request};
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+/// The library without its authority marker, which is not release content.
+fn tree(root: &Path) -> Vec<String> {
+    crate::staging::test_support::tree(root)
+        .into_iter()
+        .filter(|path| path != crate::state::library_authority::MARKER_NAME)
+        .collect()
+}
 
 struct Fixture {
     _dir: TempDir,
@@ -21,7 +29,13 @@ struct Fixture {
     app: Router,
 }
 
+/// A server as production runs it: library authority on and the music root
+/// nominated, so every import is admitted by the same checks it meets live.
 fn fixture() -> Fixture {
+    fixture_with(true)
+}
+
+fn fixture_with(nominated: bool) -> Fixture {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     let music = library.join("music");
@@ -38,7 +52,13 @@ fn fixture() -> Fixture {
         &library,
     )
     .unwrap();
-    let queue = WriteQueue::for_profile(&data, None).unwrap();
+    let queue = WriteQueue::for_profile(&data, None)
+        .unwrap()
+        .with_library_authority()
+        .unwrap();
+    if nominated {
+        nominate_server_library(&config, &music.canonicalize().unwrap()).unwrap();
+    }
     let state = build_server_state(
         &config,
         ServerLifecycle::default(),
@@ -201,6 +221,25 @@ async fn a_dropped_release_is_imported_after_two_polls_with_its_ads_left_behind_
         f.state.worker.is_active(&dest),
         "the imported release is queued for background tagging"
     );
+}
+
+#[tokio::test]
+async fn a_library_that_was_never_nominated_says_how_to_nominate_it() {
+    // The first real run hit exactly this and the Staging view only said
+    // "library is not writable".
+    let f = fixture_with(false);
+    george_michael(&f);
+    f.two_polls().await;
+    let item = f.items().await.remove(0);
+    assert_eq!(item["status"], "failed", "{item}");
+    let detail = item["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("soundrobe-server --nominate-library")
+            && detail.contains(f.music.to_str().unwrap()),
+        "the operator needs the command and the root to run it on: {detail}"
+    );
+    assert!(tree(&f.music).is_empty());
+    assert_eq!(item["canRetry"], true);
 }
 
 #[tokio::test]

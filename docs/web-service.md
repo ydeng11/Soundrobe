@@ -175,6 +175,11 @@ settle. Per entry the service:
   cannot read. **Approve** imports a release unless its destination folder
   already exists; the service never merges into existing folders.
 
+Importing writes to the library, so the target root must be nominated like any
+other library the web service edits (`soundrobe-server --nominate-library
+<root>`, see above). Until it is, the entry fails with that exact command in its
+detail; nominate the root and press **Retry**.
+
 A failed entry keeps its files in `.work/<id>` and shows the reason; **Retry**
 runs it again. The ledger of statuses is `staging.json` in `/config`; the files
 are the rest of the state, so a restart resumes where it stopped.

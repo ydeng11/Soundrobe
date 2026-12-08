@@ -23,6 +23,7 @@ use crate::staging::plan::{plan, Decision, ItemStatus, Quality, ReviewReason};
 use crate::staging::{move_path, sanitize_component, Passwords, StagingError, Tools};
 use crate::state::events::EventBus;
 use crate::state::library::discover_library_roots;
+use crate::state::library_authority::AuthorityError;
 use crate::state::write_queue::{spawn_write_blocking, WriteQueue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -936,10 +937,23 @@ impl StagingService {
         source: &Path,
         dest: &Path,
     ) -> Result<(), ImportFailure> {
+        // A folder that is already there is a name clash, not a write target:
+        // library authority refuses an existing directory outright, which
+        // would turn every clash into a failure no retry can fix.
+        if std::fs::symlink_metadata(dest).is_ok() {
+            return Err(ImportFailure::Exists);
+        }
         let _lease = host
             .write_queue
             .admit_write_target(dest, true)
-            .map_err(|error| ImportFailure::Other(format!("library is not writable: {error}")))?;
+            .map_err(|error| match error {
+                AuthorityError::NotEnrolled => ImportFailure::Other(format!(
+                    "the library is not nominated for writing; run \
+                     `soundrobe-server --nominate-library {}` on the server, then retry",
+                    self.config.target.display()
+                )),
+                error => ImportFailure::Other(format!("library is not writable: {error}")),
+            })?;
         let (source, target) = (source.to_path_buf(), dest.to_path_buf());
         let result = host
             .write_queue
