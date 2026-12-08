@@ -8150,6 +8150,13 @@ mod tests {
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+    /// Local library conventions (file order, disc folders, tags agreed across the
+    /// folder) may fill blanks without a catalogue match; nothing else may write.
+    pub(super) fn only_local_conventions_written(result: &AutoTagRunResult) -> bool {
+        result.field_review.iter().filter(|row| row.status == "applied").all(|row| matches!(
+            row.origin, Some(fields::PolicyOrigin::LocalOrdering | fields::PolicyOrigin::LibraryInference)))
+    }
+
     pub(super) fn temp_root() -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "soundrobe-auto-tag-{}-{}",
@@ -9156,7 +9163,7 @@ mod tests {
             assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
             assert_eq!(result.reason_code.as_deref(), Some(reason));
             assert!(result.ai_status.is_none());
-            assert_eq!(result.written, 0);
+            assert!(only_local_conventions_written(&result), "no identity or catalogue may authorize a write: {:?}", result.field_review);
         }
         assert!(read_album(&album_path).unwrap().tracks[0].title.is_none());
         fs::remove_dir_all(root).unwrap();
@@ -12299,7 +12306,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
-        assert_eq!(result.written, 0);
+        assert!(only_local_conventions_written(&result), "a disabled provider cache cannot authorize a write: {:?}", result.field_review);
         assert!(reports.iter().any(|(kind, _, data)| {
             kind == "source"
                 && data.as_ref().and_then(|data| data.get("source"))
@@ -12422,7 +12429,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
-        assert_eq!(result.written, 0);
+        assert!(only_local_conventions_written(&result), "a disabled provider cache cannot authorize a write: {:?}", result.field_review);
         for path in collect_audio_files(&album) {
             let written = crate::commands::tracks::read_track_metadata(Path::new(&path)).unwrap();
             assert_eq!(written.artist.as_deref(), Some("郑少秋"), "{path}");

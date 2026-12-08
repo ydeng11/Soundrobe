@@ -356,18 +356,19 @@ async fn model_compilation_credit_and_track_years_preserve_companions_and_perfor
         if i<2{patch["albumArtist"]=json!("Lead");patch["year"]=json!("2020");}
         write_track_queued(&queue,path.clone(),serde_json::from_value(patch).unwrap()).await.unwrap();paths.push(path);
     }
-    let untouched:Vec<_>=paths[..2].iter().map(|p|std::fs::read(p).unwrap()).collect();
+    let untouched:Vec<_>=paths[..2].iter().map(|p|crate::commands::mutations::track_payload_digest(p).unwrap()).collect();
     let result=credit_fixture_run(&root,&album,&queue,"compilation",false).await;
     for(i,path)in paths.iter().enumerate(){
         let tags=read_track_metadata_without_lyrics(path).unwrap();
         assert_eq!(tags.album_artist.as_deref(),Some(if i<2{"Lead"}else{"Various Artists"}),
             "AI may classify the mixed local album, but cannot borrow its containing artist for unrelated blank credits");
-        assert_eq!(tags.year.as_deref(),if i<2{Some("2020")}else{None},
-            "preserve captured dates, but a model date rationale without a bound source stays held independently of album credit");
+        assert_eq!(tags.year.as_deref(),Some("2020"),
+            "preserve captured dates; blanks take only the year two distinct local songs agree on, never the model's");
     }
-    assert_eq!(std::fs::read(&paths[0]).unwrap(),untouched[0]);assert_eq!(std::fs::read(&paths[1]).unwrap(),untouched[1]);
+    // Companions keep their credit and date; the joined-credit split may rewrite their performer list only.
+    for(path,payload)in paths[..2].iter().zip(&untouched){assert_eq!(&crate::commands::mutations::track_payload_digest(path).unwrap(),payload);}
     assert_eq!(read_track_metadata_without_lyrics(&paths[2]).unwrap().artist.as_deref(),Some("Other"));
-    assert!(result.field_review.iter().filter(|r|r.status=="applied").all(|r|json!(r)["origin"]=="modelEstimate"));
+    assert!(result.field_review.iter().filter(|r|r.status=="applied").all(|r|matches!(json!(r)["origin"].as_str(),Some("modelEstimate"|"libraryInference"))));
 }
 
 #[tokio::test]
@@ -398,10 +399,10 @@ async fn model_credit_choice_rejects_arbitrary_indices_and_a_single_unrelated_ou
             if i<2{patch["albumArtist"]=json!("Lead");}
             write_track_queued(&queue,path.clone(),serde_json::from_value(patch).unwrap()).await.unwrap();paths.push(path);
         }
-        let before=std::fs::read(&paths[2]).unwrap();
         credit_fixture_run(&root,&album,&queue,"compilation",invalid).await;
-        assert_eq!(std::fs::read(&paths[2]).unwrap(),before,
-            "one foreign performer does not establish a compilation and an unknown option can never become an album credit");
+        assert_eq!(read_track_metadata_without_lyrics(&paths[2]).unwrap().album_artist.as_deref(),Some("Lead"),
+            "one foreign performer does not establish a compilation and an unknown option can never become an album credit; \
+             the blank takes only the credit the other local songs agree on");
     }
 }
 
@@ -1151,6 +1152,7 @@ async fn real_resolver_uses_ai_selected_edition_despite_other_catalog_order() {
     assert_eq!(packet["groups"][0]["tracks"].as_array().unwrap().len(), 3);
     assert!(!model.contains(root.to_str().unwrap()));
     let decisions = serde_json::to_value(&result.field_review).unwrap();
+    // The unmatched demo shares the album's agreed genre; the model's Rock stays visible as a suggestion.
     assert!(
         decisions
             .as_array()
@@ -1158,8 +1160,9 @@ async fn real_resolver_uses_ai_selected_edition_despite_other_catalog_order() {
             .iter()
             .any(|row| row["field"] == "genre"
                 && row["fileName"] == "Unmatched demo.wav"
-                && row["suggestion"]["value"] == "Rock"
-                && row["status"] == "held"),
+                && row["value"] == "Electronic"
+                && row["origin"] == "libraryInference"
+                && row["suggestion"]["value"] == "Rock"),
         "{decisions}"
     );
     for path in [&a, &b] {
@@ -1979,15 +1982,17 @@ async fn ordinary_auto_tag_can_estimate_a_video_program_year_without_mapping_a_c
     let calls = server.join().unwrap();
     for (index, path) in copies.iter().enumerate() {
         let after = read_track_metadata_without_lyrics(path).unwrap();
+        // Track 1 takes its own programme year and no year is shared (the songs'
+        // dates disagree); every blank takes the genre the other local songs agree on.
         assert_eq!(after.year.as_deref(), [Some("2012"), Some(YEAR), None, Some("2012")][index],
             "a timed live video occurrence supports only its own programme-year estimate: {:?}", result.diagnostics);
-        assert_eq!(after.genre.as_deref(), if index == 0 || index == 3 { Some("Soul") } else { None });
+        assert_eq!(after.genre.as_deref(), Some("Soul"));
         assert_eq!(after.artist.as_deref(), Some(ARTIST));
         assert_eq!(after.comment.as_deref(), Some("preserve sentinel"));
         assert_eq!(after.track_number, Some(index as u32 + 17));
         assert_eq!(after.disc_number, Some(2));
         assert_eq!(crate::commands::mutations::track_payload_digest(path).unwrap(), audio[index]);
-        if index != 1 { assert_eq!(std::fs::read(path).unwrap(), before[index]); }
+        if index == 0 || index == 3 { assert_eq!(std::fs::read(path).unwrap(), before[index]); }
     }
     let paths = calls.iter().filter_map(|call| {
         let path = call.strip_prefix("GET ")?.split_whitespace().next()?;
@@ -2162,7 +2167,9 @@ async fn ordinary_live_distributor_program(missing_album_artist: bool) {
     let calls = server.join().unwrap();
     for (i, path) in copies.iter().enumerate() {
         let tags = read_track_metadata_without_lyrics(path).unwrap();
-        assert_eq!(tags.year.as_deref(), [Some(YEAR),Some(YEAR),None,Some(YEAR)][i],
+        // Track 1 takes its own programme year and style. The remaining blank takes
+        // the year the other local songs agree on; their genres disagree, so none is shared.
+        assert_eq!(tags.year.as_deref(), Some(YEAR),
             "the isolated distributor row and independent programme evidence must support the exact local live track: {:?}", result.diagnostics);
         assert_eq!(tags.genre.as_deref(), [Some("Existing genre"),Some(STYLE),None,Some("Existing genre")][i]);
         assert_eq!(tags.artist.as_deref(), Some(ARTIST));
@@ -2171,7 +2178,7 @@ async fn ordinary_live_distributor_program(missing_album_artist: bool) {
         assert_eq!(tags.track_number, Some(i as u32 + 9));
         assert_eq!(tags.disc_number, Some(2));
         assert_eq!(crate::commands::mutations::track_payload_digest(path).unwrap(), audio[i]);
-        if i != 1 { assert_eq!(std::fs::read(path).unwrap(), before[i]); }
+        if i == 0 || i == 3 { assert_eq!(std::fs::read(path).unwrap(), before[i]); }
     }
     assert_eq!(calls.iter().filter(|r| r.starts_with("GET /kuwo/r.s?")).count(), 3);
     let diagnostic = result.diagnostics.iter().find(|r| r["stage"] == "album_first_model").unwrap();
@@ -2950,7 +2957,7 @@ async fn ordinary_large_worklist_fits_a_typed_recommendation_without_repair() {
                     "trackGenres":tasks.iter().filter(|task|task["field"]=="genre")
                         .map(|task|json!({"track":task["track"],"genre":"Jazz","confidence":0.8})).collect::<Vec<_>>(),
                     "trackYears":tasks.iter().filter(|task|task["field"]=="year")
-                        .map(|task|json!({"track":task["track"],"year":"2004","interpretation":"recording-first-release","confidence":0.8,"ref":null,
+                        .map(|task|json!({"track":task["track"],"year":"2004","interpretation":"recording-first-release","confidence":0.8,
                             "basis":"Documented compatible performance from a dated broadcast; original source uncertain."})).collect::<Vec<_>>(),
                     "albumCredit":null,"genreConfidence":null,"yearConfidence":null,"suggestions":[]}))
             }
@@ -2968,15 +2975,12 @@ async fn ordinary_large_worklist_fits_a_typed_recommendation_without_repair() {
     assert_eq!(model_calls, 1, "a full worklist should fit in the first request");
     assert!(!model["acceptedCandidate"].is_null());
     assert_eq!(model["yearEstimates"].as_array().unwrap().len(), 23);
-    for (index, (path, payload)) in files.iter().zip(payloads).enumerate() {
+    for (path, payload) in files.iter().zip(payloads) {
         let tags = read_track_metadata_without_lyrics(path).unwrap();
         assert_eq!(tags.year,None,"complete catalogues without dates cannot support the model year");
-        assert_eq!(tags.genre.as_deref(), (index >= 15).then_some("Folk"));
+        // The blank genres take the Folk the tagged local songs agree on, ahead of the model's Jazz.
+        assert_eq!(tags.genre.as_deref(), Some("Folk"));
         let name = path.file_name().unwrap().to_str().unwrap();
-        if index < 15 {
-            assert!(result.field_review.iter().any(|row| row.file_name == name && row.field == Field::Genre
-                && json!(row)["suggestion"]["value"] == "Jazz"));
-        }
         assert!(result.field_review.iter().any(|row| row.file_name == name && row.field == Field::Year
             && row.status == "held" && json!(row)["suggestion"]["value"] == "2004"));
 

@@ -193,7 +193,8 @@ async fn ordinary_fixture(accept: bool, compact_credit: bool) {
     let after = read_track_metadata_without_lyrics(target).unwrap();
     assert_eq!(
         after.year.as_deref(),
-        if accept { Some("2014") } else { None },
+        // Without its own reference the remix takes the year the other local songs agree on.
+        Some(if accept { "2014" } else { "2001" }),
         "uncovered final track needs its own acquired reference: {:?}",
         result.diagnostics
     );
@@ -215,7 +216,7 @@ async fn ordinary_fixture(accept: bool, compact_credit: bool) {
             .iter()
             .filter(|r| r.field == Field::Year && r.status == "applied")
             .count(),
-        usize::from(accept)
+        1
     );
     let packets = packets.lock().unwrap();
     let packet = packets.last().unwrap();

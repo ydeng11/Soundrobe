@@ -718,7 +718,7 @@ async fn run_album_content_controls(modes: &[&'static str]) {
         server.join().unwrap();
         let result = result.unwrap();
         if mode.starts_with("wrong_") || mode.ends_with("conflict") || mode == "clear_title" {
-            assert_eq!(result.written, 0, "{mode}: {result:?}");
+            assert!(super::tests::only_local_conventions_written(&result), "{mode}: {result:?}");
             if mode.ends_with("conflict") {
                 assert_eq!(
                     model_calls.load(Ordering::SeqCst),
@@ -738,8 +738,9 @@ async fn run_album_content_controls(modes: &[&'static str]) {
                 );
                 assert!(result.completion_basis.is_none());
             }
-            for (path, (bytes, _)) in files.iter().zip(&before) {
-                assert_eq!(fs::read(path).unwrap(), *bytes);
+            // Local conventions may fill blank positions; the audio stays intact.
+            for (path, (_, payload)) in files.iter().zip(&before) {
+                assert_eq!(track_payload_digest(Path::new(path)).unwrap(), *payload);
             }
         } else {
             assert_eq!(
@@ -1365,11 +1366,11 @@ async fn album_content_accepts_country_and_recording_id_differences_but_not_inco
                 },
                 "{case}/{phase}"
             );
-            assert_eq!(
-                result.written,
-                usize::from(!unavailable),
-                "{case}/{phase}: {result:?}"
-            );
+            if unavailable {
+                assert!(super::tests::only_local_conventions_written(&result), "{case}/{phase}: {result:?}");
+            } else {
+                assert_eq!(result.written, 1, "{case}/{phase}: {result:?}");
+            }
             assert_eq!(
                 result.completion_basis,
                 (!unavailable).then_some("album_content")
@@ -1382,7 +1383,8 @@ async fn album_content_accepts_country_and_recording_id_differences_but_not_inco
                 "{case}/{phase}: only complete discovery can fill the missing album artist"
             );
             assert_eq!(after.year, before.year);
-            assert!(after.disc_number.is_none());
+            assert_eq!(after.disc_number, unavailable.then_some(1),
+                "{case}/{phase}: only the local disc-folder convention may fill a blank disc");
             assert_eq!(after.musicbrainz_artist_id, before.musicbrainz_artist_id);
             assert_eq!(
                 after.track_number,

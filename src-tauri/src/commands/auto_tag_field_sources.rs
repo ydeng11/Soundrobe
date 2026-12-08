@@ -1780,7 +1780,8 @@ mod tests {
             .await
             .unwrap();
         }
-        let unknown_before = fs::read(&unknown).unwrap();
+        let unknown_before_tags = read_track_metadata_without_lyrics(&unknown).unwrap();
+        let unknown_payload = crate::commands::mutations::track_payload_digest(&unknown).unwrap();
         let duration = read_track_metadata_without_lyrics(&known).unwrap().duration;
         assert!(duration > 0.0);
         let mb_track = TrackCandidate {
@@ -1860,17 +1861,19 @@ mod tests {
             "missing Apple request: {requests:?}; result: {result}"
         );
         assert_eq!(result["outcome"], "needs_review");
-        assert_eq!(result["written"], 1);
         let actual = read_track_metadata_without_lyrics(&known).unwrap();
-        // Both catalogs describe the song, but the copy has no release or medium
-        // evidence. Preserve the agreed track position and hold the disc.
-        assert_eq!((actual.track_number, actual.disc_number), (Some(2), None));
-        assert!(result["fieldReview"].as_array().unwrap().iter().any(|row| {
-            row["fileName"] == "Native Review Quartet - Song.wav"
-                && row["field"] == "discNumber"
-                && row["reason"] == "edition_medium_requires_review"
-        }));
-        assert_eq!(fs::read(&unknown).unwrap(), unknown_before);
+        // Both catalogs describe the song, so the agreed position is written. The
+        // copy has no release or medium evidence: only the local disc-folder
+        // convention fills its disc, and the unidentified file gets local order only.
+        assert_eq!((actual.track_number, actual.disc_number), (Some(2), Some(1)));
+        for row in result["fieldReview"].as_array().unwrap().iter().filter(|row| row["status"] == "applied") {
+            let catalogued = row["fileName"] == "Native Review Quartet - Song.wav" && row["field"] == "trackNumber";
+            assert!(catalogued || row["origin"] == "localOrdering", "{row}");
+        }
+        let unidentified = read_track_metadata_without_lyrics(&unknown).unwrap();
+        assert_eq!((unidentified.track_number, unidentified.disc_number), (Some(1), Some(1)));
+        assert_eq!(unidentified.title, unknown_before_tags.title);
+        assert_eq!(crate::commands::mutations::track_payload_digest(&unknown).unwrap(), unknown_payload);
         drop(cache);
         fs::remove_dir_all(tmp).unwrap();
     }
