@@ -32,7 +32,14 @@ fn files_under(root: &Path) -> Result<Vec<PathBuf>> {
             {
                 continue;
             }
-            if path.is_dir() {
+            let meta = fs::symlink_metadata(&path).map_err(io_err("stat", &path))?;
+            if meta.file_type().is_symlink() {
+                return Err(StagingError::Unsupported(format!(
+                    "symbolic link {} in the release; it was not imported",
+                    path.display()
+                )));
+            }
+            if meta.is_dir() {
                 walk(&path, out)?;
             } else {
                 out.push(path);
@@ -368,6 +375,21 @@ mod tests {
             "{files:?}"
         );
         assert!(!staging.exists());
+    }
+
+    #[test]
+    fn a_link_in_the_release_refuses_the_import_and_moves_nothing() {
+        let dir = TempDir::new();
+        let src = fixture(&dir);
+        let outside = dir.join("elsewhere");
+        touch(&outside.join("secret.flac"), "not part of this release");
+        std::os::unix::fs::symlink(&outside, src.join("Scans/out")).unwrap();
+        let dest = dir.join("lib/George Michael/1987 - Faith");
+        let err = import_release(&release(&src), &dest).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        assert!(!dest.exists());
+        assert!(src.join("01.flac").exists(), "nothing moved on refusal");
+        assert!(outside.join("secret.flac").exists());
     }
 
     #[test]

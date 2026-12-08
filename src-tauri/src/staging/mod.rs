@@ -194,7 +194,13 @@ pub(crate) fn run_tool(name: &str, program: &Path, args: &[&std::ffi::OsStr]) ->
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    let meta = std::fs::metadata(from).map_err(io_err("stat", from))?;
+    let meta = std::fs::symlink_metadata(from).map_err(io_err("stat", from))?;
+    if meta.file_type().is_symlink() {
+        return Err(StagingError::Unsupported(format!(
+            "symbolic link {} cannot be copied across filesystems",
+            from.display()
+        )));
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(to).map_err(io_err("create", to))?;
         for entry in std::fs::read_dir(from).map_err(io_err("read", from))? {

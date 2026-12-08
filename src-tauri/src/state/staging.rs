@@ -1252,6 +1252,31 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_link_nested_in_a_dropped_folder_fails_the_item_and_names_the_link() {
+        let rig = rig();
+        let outside = rig.dir.join("elsewhere/Artist/Album");
+        touch(&outside.join("01.flac"), "outside the staging folder");
+        let entry = rig.staging.join("George Michael");
+        single_image_entry(&entry);
+        std::os::unix::fs::symlink(&outside, entry.join("pointer")).unwrap();
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["status"], "failed", "{item}");
+        assert!(
+            item["detail"].as_str().unwrap().contains("pointer"),
+            "{item}"
+        );
+        assert_eq!(item["canRetry"], true);
+        assert_eq!(tree(&outside), ["01.flac"], "the link target is untouched");
+        assert!(tree(&rig.music).is_empty());
+        assert!(imported.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_symbolic_link_in_the_inbox_is_ignored_so_nothing_outside_it_is_moved() {
         let rig = rig();
         let outside = rig.dir.join("elsewhere/George Michael");

@@ -35,7 +35,14 @@ fn is_hidden(path: &Path) -> bool {
         .is_some_and(|n| n.starts_with('.'))
 }
 
-/// All non-hidden files under `root`, sorted.
+/// A real directory, as opposed to a link to one. Walks never follow links, so
+/// a link cannot lead them outside the work dir or round in a circle.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// All non-hidden files under `root`, sorted. A link counts as a file and is
+/// never entered.
 pub fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         for entry in fs::read_dir(dir).map_err(io_err("read", dir))? {
@@ -43,7 +50,7 @@ pub fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
             if is_hidden(&path) {
                 continue;
             }
-            if path.is_dir() {
+            if is_real_dir(&path) {
                 walk(&path, out)?;
             } else {
                 out.push(path);
@@ -55,6 +62,26 @@ pub fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
     walk(root, &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// Refuses a tree that holds any symbolic link, hidden or not. The pipeline
+/// moves what it finds, so a link leading out of the staging folder would move
+/// files that are not the download's, around the write queue.
+fn refuse_links(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root).map_err(io_err("read", root))? {
+        let path = entry.map_err(io_err("read", root))?.path();
+        let meta = fs::symlink_metadata(&path).map_err(io_err("stat", &path))?;
+        if meta.file_type().is_symlink() {
+            return Err(StagingError::Unsupported(format!(
+                "symbolic link {} in the download; remove it and retry",
+                path.display()
+            )));
+        }
+        if meta.is_dir() {
+            refuse_links(&path)?;
+        }
+    }
+    Ok(())
 }
 
 fn tag_text(tag: &Tag, key: ItemKey) -> Option<String> {
@@ -214,6 +241,7 @@ pub fn prepare_entry(
 ) -> Result<Prepared> {
     adopt(entry, work_dir)?;
     for _ in 0..MAX_ROUNDS {
+        refuse_links(work_dir)?;
         let files = list_files(work_dir)?;
         let steps = classify(&files, &read_sidecars(&files)?);
         if steps.is_empty() {
@@ -618,6 +646,53 @@ mod tests {
         assert!(
             dir.join("work/r/x.rar").exists(),
             "a failed step keeps its input for retry"
+        );
+    }
+
+    #[test]
+    fn a_link_inside_a_download_is_refused_before_anything_outside_it_is_moved() {
+        // `link -> <library dir>` made the pipeline move real library files
+        // around the write queue.
+        let dir = TempDir::new();
+        let outside = dir.join("library/Artist/Album");
+        touch(&outside.join("01.flac"), "precious");
+        touch(&outside.join("Album.cue"), "cue");
+        let entry = george_michael(&dir.join("inbox"));
+        std::os::unix::fs::symlink(&outside, entry.join("1987 - Faith/Scans/link")).unwrap();
+        let before = tree(&dir.join("library"));
+
+        let err = run_all(&entry, dir.path(), &tools()).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("symbolic link") && message.contains("Scans/link"),
+            "the link is named so the operator can remove it: {message}"
+        );
+        assert_eq!(tree(&dir.join("library")), before, "outside files untouched");
+        assert!(
+            !dir.join("originals/item").exists(),
+            "no step ran before the refusal"
+        );
+        assert!(
+            dir.join("work/item/George Michael/1987 - Faith/Faith.flac")
+                .exists(),
+            "the download stays where it is for the operator to fix"
+        );
+    }
+
+    #[test]
+    fn a_link_loop_is_an_error_not_a_stack_overflow() {
+        // Following `loop -> ..` recursed until the server crashed, and it
+        // crashed again on every restart because the entry was still there.
+        let dir = TempDir::new();
+        let entry = dir.join("inbox/Album");
+        touch(&entry.join("01.flac"), "a");
+        std::os::unix::fs::symlink("..", entry.join("loop")).unwrap();
+        std::os::unix::fs::symlink(".", entry.join("self")).unwrap();
+        let err = run_all(&entry, dir.path(), &tools()).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        assert!(
+            list_files(&dir.join("work/item")).unwrap().len() >= 1,
+            "listing a tree with links terminates"
         );
     }
 
