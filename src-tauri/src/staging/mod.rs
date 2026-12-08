@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub mod extract;
+pub mod import;
 pub mod plan;
 pub mod sacd;
 pub mod sheet;
@@ -34,6 +35,8 @@ pub enum StagingError {
         status: String,
         stderr: String,
     },
+    #[error("destination already exists: {}", .0.display())]
+    DestinationExists(PathBuf),
     #[error("unsafe path in archive: {0}")]
     UnsafeArchivePath(String),
     #[error("archive error: {0}")]
@@ -126,6 +129,45 @@ pub(crate) fn run_tool(name: &str, program: &Path, args: &[&std::ffi::OsStr]) ->
     Ok(output)
 }
 
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let meta = std::fs::metadata(from).map_err(io_err("stat", from))?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to).map_err(io_err("create", to))?;
+        for entry in std::fs::read_dir(from).map_err(io_err("read", from))? {
+            let entry = entry.map_err(io_err("read", from))?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(from, to).map_err(io_err("copy", from))?;
+    }
+    Ok(())
+}
+
+/// Copy to a hidden sibling, rename into place, then remove the source: the
+/// cross-device fallback of [`move_path`]. A crash leaves the source intact.
+pub(crate) fn move_by_copy(from: &Path, to: &Path) -> Result<()> {
+    let name = to.file_name().and_then(|n| n.to_str()).unwrap_or("item");
+    let temp = to.with_file_name(format!(".{name}.moving"));
+    let _ = if temp.is_dir() { std::fs::remove_dir_all(&temp) } else { std::fs::remove_file(&temp) };
+    copy_tree(from, &temp)?;
+    std::fs::rename(&temp, to).map_err(io_err("rename", &temp))?;
+    let removed = if from.is_dir() { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) };
+    removed.map_err(io_err("remove", from))
+}
+
+/// Moves a file or directory, creating the destination's parent. Falls back to
+/// copy-then-remove when the two paths sit on different filesystems.
+pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(io_err("create", parent))?;
+    }
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => move_by_copy(from, to),
+        Err(error) => Err(StagingError::Io { op: "move", path: from.to_path_buf(), source: error }),
+    }
+}
+
 /// Makes `name` safe as one path component on every platform the library may
 /// live on.
 pub fn sanitize_component(name: &str) -> String {
@@ -199,6 +241,17 @@ mod tests {
         );
         assert_eq!(tools.seven_zip, Some(PathBuf::from("/x/fake7z")));
         assert_eq!(tools.unar, None);
+    }
+
+    #[test]
+    fn copy_fallback_moves_files_and_trees_and_removes_the_source() {
+        let dir = test_support::TempDir::new();
+        test_support::touch(&dir.join("src/a/x.flac"), "x");
+        test_support::touch(&dir.join("src/b.log"), "b");
+        move_by_copy(&dir.join("src"), &dir.join("dst")).unwrap();
+        assert_eq!(test_support::tree(dir.path()), ["dst/a/x.flac", "dst/b.log"]);
+        move_by_copy(&dir.join("dst/b.log"), &dir.join("moved.log")).unwrap();
+        assert_eq!(test_support::tree(dir.path()), ["dst/a/x.flac", "moved.log"]);
     }
 
     #[test]
