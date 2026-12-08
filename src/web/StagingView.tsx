@@ -61,12 +61,20 @@ function detailText(row: StagingRow): string {
   return row.detail ?? "";
 }
 
+// Module-level so their identity is stable: the load and subscribe effects depend on them.
+const defaultLoad = () => listStaging();
+const defaultPrepareNow = () => prepareStagingNow();
+const defaultApprove = (id: string, folder?: string) => approveStaging(id, folder);
+const defaultRetry = (id: string) => retryStaging(id);
+const defaultSubscribe = (callback: (event: StagingEvent) => void) =>
+  subscribeStagingEvents(callback);
+
 export function StagingView({
-  load = () => listStaging(),
-  prepareNow = () => prepareStagingNow(),
-  approve = (id, folder) => approveStaging(id, folder),
-  retry = (id) => retryStaging(id),
-  subscribe = (callback) => subscribeStagingEvents(callback),
+  load = defaultLoad,
+  prepareNow = defaultPrepareNow,
+  approve = defaultApprove,
+  retry = defaultRetry,
+  subscribe = defaultSubscribe,
   refreshMs = 15_000,
 }: StagingViewProps) {
   const [items, setItems] = React.useState<StagingItem[] | null>(null);

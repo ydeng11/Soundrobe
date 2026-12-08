@@ -226,6 +226,30 @@ describe("Staging view", () => {
   });
 });
 
+describe("Staging view wiring", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads the list once when it uses its own transport, not on every render", async () => {
+    // A default prop built inline changes identity each render, which re-ran the
+    // load, rendered again, and hammered the server until the browser blocked it.
+    const fetch = vi.fn(
+      async () => new Response(JSON.stringify({ items: [item()], scanning: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        addEventListener() {}
+        close() {}
+      },
+    );
+    render(<StagingView refreshMs={0} />);
+    await screen.findAllByText(/George Michael/);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Staging rows", () => {
   it("makes one row per release and one for an item that has none yet", () => {
     const rows = stagingRows([item(), failed]);
