@@ -147,9 +147,19 @@ fn apply(
     tools: &Tools,
 ) -> Result<()> {
     match step {
-        Step::Extract { archive, kind } => {
+        Step::Extract {
+            archive,
+            kind,
+            volumes,
+        } => {
             extract_archive(archive, *kind, tools)?;
-            consume(archive, work_dir, originals_dir)
+            // Last volume first: a crash then leaves the first volume in place,
+            // and the next run reuses the finished extraction and finishes
+            // consuming instead of mistaking `part2` for an archive.
+            for volume in volumes.iter().rev() {
+                consume(volume, work_dir, originals_dir)?;
+            }
+            Ok(())
         }
         Step::ConvertSacd { iso } => {
             convert_sacd(iso, tools)?;
@@ -609,6 +619,95 @@ mod tests {
             dir.join("work/r/x.rar").exists(),
             "a failed step keeps its input for retry"
         );
+    }
+
+    /// A 7z stand-in that, like the real one, can extract a split archive only
+    /// while every volume sits beside the first.
+    fn volume_7z(path: &Path, volumes: &[&str]) {
+        let checks: String = volumes
+            .iter()
+            .map(|name| format!("[ -f \"$dir/{name}\" ] || {{ echo \"ERROR: Missing volume {name}\" >&2; exit 2; }}\n"))
+            .collect();
+        write_script(
+            path,
+            &format!(
+                "[ \"$1\" = l ] && exit 0\nfor a; do case \"$a\" in -o*) out=\"${{a#-o}}\";; -*|x) ;; *) first=\"$a\";; esac; done\ndir=$(dirname \"$first\")\n{checks}mkdir -p \"$out/George Michael/1987 - Faith\"\necho a > \"$out/George Michael/1987 - Faith/01.flac\"\n"
+            ),
+        );
+    }
+
+    #[test]
+    fn every_volume_of_a_split_archive_stays_until_the_set_is_extracted_then_all_are_consumed() {
+        let dir = TempDir::new();
+        let volumes = ["Faith.part1.rar", "Faith.part2.rar", "Faith.part3.rar"];
+        let seven = dir.join("fake7z");
+        volume_7z(&seven, &volumes);
+        let entry = dir.join("inbox/Faith");
+        for name in volumes {
+            touch(&entry.join(name), "Rar!");
+        }
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+
+        let prepared = run_all(&entry, dir.path(), &tools).unwrap();
+        let [release] = prepared.releases.as_slice() else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(release.folder, "1987 - Faith");
+        assert_eq!(
+            tree(&dir.join("originals/item")),
+            volumes.map(|name| format!("Faith/{name}")),
+            "the whole set moves to originals together"
+        );
+        assert!(
+            tree(&dir.join("work/item"))
+                .iter()
+                .all(|path| !path.ends_with(".rar")),
+            "no volume is left to be mistaken for an archive"
+        );
+    }
+
+    #[test]
+    fn a_crash_after_part_of_a_split_set_was_consumed_finishes_the_set_on_rerun() {
+        let dir = TempDir::new();
+        let seven = dir.join("fake7z");
+        let calls = dir.join("extractions.log");
+        volume_7z(&seven, &["Faith.part1.rar", "Faith.part2.rar"]);
+        // Count real extractions so a second one is caught.
+        let counted = dir.join("fake7z-counted");
+        write_script(
+            &counted,
+            &format!(
+                "[ \"$1\" = x ] && echo x >> '{}'\nexec '{}' \"$@\"\n",
+                calls.display(),
+                seven.display()
+            ),
+        );
+        let entry = dir.join("inbox/Faith");
+        for name in ["Faith.part1.rar", "Faith.part2.rar"] {
+            touch(&entry.join(name), "Rar!");
+        }
+        let mut tools = tools();
+        tools.seven_zip = Some(counted);
+        run_all(&entry, dir.path(), &tools).unwrap();
+
+        // The state a crash leaves: extracted, volumes consumed last first, so
+        // only part1 is still in the work dir.
+        let work = dir.join("work/item/Faith");
+        fs::rename(
+            dir.join("originals/item/Faith/Faith.part1.rar"),
+            work.join("Faith.part1.rar"),
+        )
+        .unwrap();
+        let prepared = run_all(&entry, dir.path(), &tools).unwrap();
+        assert_eq!(prepared.releases.len(), 1);
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap().lines().count(),
+            1,
+            "the finished extraction is reused, not repeated"
+        );
+        assert!(!work.join("Faith.part1.rar").exists());
+        assert!(dir.join("originals/item/Faith/Faith.part1.rar").exists());
     }
 
     /// Opt-in check against a real download. Point SOUNDROBE_STAGING_SAMPLE at

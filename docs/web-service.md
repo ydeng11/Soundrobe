@@ -156,7 +156,10 @@ across two 20 second polls, so a download still being written is left alone.
 **Prepare now** on the Staging page scans straight away, after a two second
 settle. Per entry the service:
 
-- extracts archives, trying the empty password and then each configured one. An
+- extracts archives, trying the empty password and then each configured one.
+  Split archives (`.part1.rar`, `.rar` with `.r00`, `.7z.001`, `.zip.001`) are
+  one archive: the first volume is extracted and every volume moves to
+  `_originals` together afterwards. An
   archive no password opens waits for review as *password required*; add the
   password to `SOUNDROBE_ARCHIVE_PASSWORDS`, restart, and press **Retry**;
 - converts SACD ISOs to 24-bit FLAC and splits single-file album images by CUE

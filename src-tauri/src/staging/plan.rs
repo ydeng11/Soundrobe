@@ -16,9 +16,12 @@ use unicode_normalization::UnicodeNormalization;
 /// pipeline applies steps until none applies, so nested archives converge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
+    /// `archive` is the first volume; `volumes` is the whole set, `archive`
+    /// first, and is consumed together once extraction succeeds.
     Extract {
         archive: PathBuf,
         kind: ArchiveKind,
+        volumes: Vec<PathBuf>,
     },
     ConvertSacd {
         iso: PathBuf,
@@ -99,6 +102,81 @@ fn disc_of(path: &Path) -> Option<u32> {
         .and_then(disc_number)
 }
 
+/// Where a file sits in a split archive: which set it belongs to and its
+/// position, the first volume lowest.
+struct Volume {
+    set: (PathBuf, String),
+    order: u32,
+    kind: ArchiveKind,
+}
+
+fn volume_patterns() -> &'static [(Regex, ArchiveKind, u32); 3] {
+    static RE: OnceLock<[(Regex, ArchiveKind, u32); 3]> = OnceLock::new();
+    RE.get_or_init(|| {
+        let re = |pattern: &str| Regex::new(pattern).expect("static regex");
+        [
+            // `Album.part1.rar`, `Album.part01.rar`
+            (re(r"^(.+)\.part(\d+)\.rar$"), ArchiveKind::Rar, 0),
+            // `Album.7z.001`, `Album.zip.001`: 7z reads both, a zip crate cannot.
+            (re(r"^(.+\.(?:7z|zip))\.(\d{3,})$"), ArchiveKind::SevenZip, 0),
+            // `Album.r00`, `Album.r01` follow `Album.rar`.
+            (re(r"^(.+)\.r(\d{2,})$"), ArchiveKind::Rar, 1),
+        ]
+    })
+}
+
+/// Reads the volume position out of a file name, or treats an archive as the
+/// only volume of its own set.
+fn volume_of(file: &Path) -> Option<Volume> {
+    let name = file_name_lower(file);
+    let dir = dir_of(file).to_path_buf();
+    for (index, (pattern, kind, offset)) in volume_patterns().iter().enumerate() {
+        if let Some(caps) = pattern.captures(&name) {
+            let number: u32 = caps[2].parse().ok()?;
+            let stem = &caps[1];
+            let set = match index {
+                0 => format!("{stem}.part.rar"),
+                1 => stem.to_string(),
+                _ => format!("{stem}.rar"),
+            };
+            return Some(Volume {
+                set: (dir, set),
+                order: number + offset,
+                kind: *kind,
+            });
+        }
+    }
+    ArchiveKind::detect(file).map(|kind| Volume {
+        set: (dir, name),
+        order: 0,
+        kind,
+    })
+}
+
+/// One extract step per archive, however many volumes it spans. Volumes after
+/// the first are not archives of their own, so they never get a step.
+fn extract_steps(files: &[PathBuf]) -> Vec<Step> {
+    let mut sets: BTreeMap<(PathBuf, String), Vec<(u32, &PathBuf, ArchiveKind)>> = BTreeMap::new();
+    for file in files {
+        if let Some(volume) = volume_of(file) {
+            sets.entry(volume.set)
+                .or_default()
+                .push((volume.order, file, volume.kind));
+        }
+    }
+    sets.into_values()
+        .map(|mut volumes| {
+            volumes.sort_by_key(|(order, path, _)| (*order, (*path).clone()));
+            let (_, archive, kind) = volumes[0];
+            Step::Extract {
+                archive: archive.clone(),
+                kind,
+                volumes: volumes.iter().map(|(_, path, _)| (*path).clone()).collect(),
+            }
+        })
+        .collect()
+}
+
 /// Derives the preparation steps for the files of a work dir.
 ///
 /// `sidecars` maps each `.cue` and `.txt` path to its bytes. A CUE's FILE
@@ -109,15 +187,9 @@ pub fn classify(files: &[PathBuf], sidecars: &BTreeMap<PathBuf, Vec<u8>>) -> Vec
     let mut steps = Vec::new();
     let mut claimed: BTreeSet<&PathBuf> = BTreeSet::new();
 
-    for file in files {
-        if let Some(kind) = ArchiveKind::detect(file) {
-            steps.push(Step::Extract {
-                archive: file.clone(),
-                kind,
-            });
-        } else if extension_lower(file) == "iso" {
-            steps.push(Step::ConvertSacd { iso: file.clone() });
-        }
+    steps.extend(extract_steps(files));
+    for file in files.iter().filter(|f| extension_lower(f) == "iso") {
+        steps.push(Step::ConvertSacd { iso: file.clone() });
     }
 
     for (path, bytes) in sidecars.iter().filter(|(p, _)| extension_lower(p) == "cue") {
@@ -554,13 +626,80 @@ mod tests {
                 },
                 Step::Extract {
                     archive: p("w/a.zip"),
-                    kind: ArchiveKind::Zip
+                    kind: ArchiveKind::Zip,
+                    volumes: vec![p("w/a.zip")],
                 },
                 Step::Extract {
                     archive: p("w/b.rar"),
-                    kind: ArchiveKind::Rar
+                    kind: ArchiveKind::Rar,
+                    volumes: vec![p("w/b.rar")],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn the_volumes_of_a_split_archive_are_one_extract_of_the_first_volume() {
+        // Each volume used to be its own step, so extracting part1 consumed it
+        // before part2 ran and the set could never finish.
+        let files = [
+            p("w/A.part2.rar"),
+            p("w/A.part10.rar"),
+            p("w/A.part1.rar"),
+            p("w/B.r01"),
+            p("w/B.rar"),
+            p("w/B.r00"),
+            p("w/C.7z.002"),
+            p("w/C.7z.001"),
+            p("w/D.zip.001"),
+            p("w/D.zip.002"),
+            p("w/E.rar"),
+            p("w/x/A.part1.rar"),
+            p("w/cover.jpg"),
+        ];
+        let steps = classify(&files, &BTreeMap::new());
+        let extracts: Vec<(&PathBuf, ArchiveKind, &Vec<PathBuf>)> = steps
+            .iter()
+            .map(|step| match step {
+                Step::Extract {
+                    archive,
+                    kind,
+                    volumes,
+                } => (archive, *kind, volumes),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            extracts,
+            [
+                (
+                    &p("w/A.part1.rar"),
+                    ArchiveKind::Rar,
+                    &vec![p("w/A.part1.rar"), p("w/A.part2.rar"), p("w/A.part10.rar")]
+                ),
+                (
+                    &p("w/B.rar"),
+                    ArchiveKind::Rar,
+                    &vec![p("w/B.rar"), p("w/B.r00"), p("w/B.r01")]
+                ),
+                (
+                    &p("w/C.7z.001"),
+                    ArchiveKind::SevenZip,
+                    &vec![p("w/C.7z.001"), p("w/C.7z.002")]
+                ),
+                (
+                    &p("w/D.zip.001"),
+                    ArchiveKind::SevenZip,
+                    &vec![p("w/D.zip.001"), p("w/D.zip.002")]
+                ),
+                (&p("w/E.rar"), ArchiveKind::Rar, &vec![p("w/E.rar")]),
+                (
+                    &p("w/x/A.part1.rar"),
+                    ArchiveKind::Rar,
+                    &vec![p("w/x/A.part1.rar")]
+                ),
+            ],
+            "sets in different folders stay separate, and a lone volume is its own set"
         );
     }
 

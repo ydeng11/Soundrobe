@@ -35,21 +35,35 @@ impl ArchiveKind {
 
 const MARKER: &str = ".staging-extracted";
 
+/// The name an archive extracts to: the file name without its archive
+/// extension, and for a split set without the volume marker either.
 fn archive_stem(path: &Path) -> String {
+    static VOLUME_MARKER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("archive");
     let lower = name.to_ascii_lowercase();
-    for suffix in [".tar.gz", ".tgz"] {
-        if lower.ends_with(suffix) {
-            return name[..name.len() - suffix.len()].to_string();
+    let stem = 'stem: {
+        for suffix in [".tar.gz", ".tgz"] {
+            if lower.ends_with(suffix) {
+                break 'stem name[..name.len() - suffix.len()].to_string();
+            }
         }
+        path.file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive")
+            .to_string()
+    };
+    let marker = VOLUME_MARKER.get_or_init(|| {
+        regex::Regex::new(r"(?i)\.(?:part\d+|7z|zip)$").expect("static regex")
+    });
+    let trimmed = marker.replace(&stem, "");
+    if trimmed.is_empty() {
+        stem
+    } else {
+        trimmed.into_owned()
     }
-    path.file_stem()
-        .and_then(|n| n.to_str())
-        .unwrap_or("archive")
-        .to_string()
 }
 
 /// Turns an archive member name into a relative path, rejecting anything that
@@ -974,6 +988,20 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         assert_eq!(links(tar), ["a"]);
         assert_eq!(parse_7z_listing(sevenz).len(), 3);
         assert_eq!(parse_7z_listing(tar).len(), 2);
+    }
+
+    #[test]
+    fn split_archives_extract_into_a_folder_named_without_the_volume_marker() {
+        for (name, stem) in [
+            ("Album.part1.rar", "Album"),
+            ("Album.PART01.rar", "Album"),
+            ("Album.7z.001", "Album"),
+            ("Album.zip.001", "Album"),
+            ("Album.rar", "Album"),
+            ("Album.2020.rar", "Album.2020"),
+        ] {
+            assert_eq!(archive_stem(Path::new(name)), stem, "{name}");
+        }
     }
 
     #[test]
