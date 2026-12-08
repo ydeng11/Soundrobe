@@ -76,6 +76,7 @@ class WebEventBus {
   constructor(
     private readonly url: string,
     private readonly createSource: (url: string) => WebEventSource,
+    private readonly channels: readonly string[] = WEB_EVENT_CHANNELS,
   ) {}
 
   subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
@@ -101,14 +102,14 @@ class WebEventBus {
 
   private ensureSource(): void {
     if (this.source) return;
-    const channels = encodeURIComponent(WEB_EVENT_CHANNELS.join(","));
+    const channels = encodeURIComponent(this.channels.join(","));
     const cursor = this.lastEventId
       ? `&after=${encodeURIComponent(this.lastEventId)}`
       : "";
     this.source = this.createSource(
       `${this.url}/api/v1/events?channels=${channels}${cursor}`,
     );
-    for (const channel of WEB_EVENT_CHANNELS) {
+    for (const channel of this.channels) {
       this.source.addEventListener(channel, (event) => {
         this.lastEventId = event.lastEventId ?? this.lastEventId;
         let payload: unknown;
@@ -599,4 +600,132 @@ export function readMonitoringLog(
     source,
     lines,
   });
+}
+
+/* ---------------------------------------------------------------------------
+ * Staging area
+ *
+ * Raw downloads dropped in the server's staging folder are prepared and
+ * imported in the background; anything ambiguous waits for approval. Like the
+ * background-tagging helpers above, this is a web-only surface with no
+ * `DesktopAPI` counterpart.
+ * ------------------------------------------------------------------------- */
+
+export type StagingStatus =
+  | "queued"
+  | "preparing"
+  | "review"
+  | "failed"
+  | "imported"
+  | "duplicate";
+
+/** Why a release waits for a person. */
+export type StagingReason =
+  | "duplicate-tracklists-differ"
+  | "destination-exists"
+  | "no-artist"
+  | "unparseable-track-list"
+  | "password-required"
+  | "unsupported-input";
+
+export interface StagingRelease {
+  /** Names the release to `staging:approve`. */
+  name: string;
+  artist: string | null;
+  folder: string;
+  tracks: number;
+  bits: number | null;
+  sampleRate: number | null;
+  status: StagingStatus;
+  reason: StagingReason | null;
+  detail: string | null;
+  /** Library folder an imported release landed in. */
+  destination: string | null;
+  /** Where the edition that won over a duplicate went. */
+  kept: string | null;
+  canApprove: boolean;
+}
+
+export interface StagingItem {
+  id: string;
+  entry: string;
+  status: StagingStatus;
+  reason: StagingReason | null;
+  detail: string | null;
+  destination: string | null;
+  kept: string | null;
+  updatedAt: string;
+  canRetry: boolean;
+  releases: StagingRelease[];
+}
+
+export interface StagingList {
+  items: StagingItem[];
+  scanning: boolean;
+}
+
+export function listStaging(options: WebRequestOptions = {}): Promise<StagingList> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<StagingList>(fetchImpl, baseUrl, "staging:list");
+}
+
+/** Scan the staging folder now instead of at the next poll. */
+export function prepareStagingNow(
+  options: WebRequestOptions = {},
+): Promise<{ started: boolean }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<{ started: boolean }>(fetchImpl, baseUrl, "staging:prepare-now");
+}
+
+/**
+ * Import a release that waits for approval. `folder` names it when the item
+ * holds several. Rejects when the destination already exists.
+ */
+export function approveStaging(
+  id: string,
+  folder?: string,
+  options: WebRequestOptions = {},
+): Promise<{ destination: string }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<{ destination: string }>(
+    fetchImpl,
+    baseUrl,
+    "staging:approve",
+    folder ? { id, folder } : { id },
+  );
+}
+
+export function retryStaging(
+  id: string,
+  options: WebRequestOptions = {},
+): Promise<{ queued: boolean }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<{ queued: boolean }>(fetchImpl, baseUrl, "staging:retry", { id });
+}
+
+export interface StagingEvent {
+  item: StagingItem;
+}
+
+/**
+ * Follow `staging:event`, pushed on every status change. Opens its own event
+ * stream for this one channel and closes it when the returned function runs.
+ */
+export function subscribeStagingEvents(
+  callback: (event: StagingEvent) => void,
+  options: WebDesktopApiOptions = {},
+): () => void {
+  const baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
+  const createSource =
+    options.eventSource ??
+    ((url: string) => {
+      if (typeof globalThis.EventSource !== "function") {
+        throw new Error("EventSource is unavailable in the web runtime");
+      }
+      return new globalThis.EventSource(url) as unknown as WebEventSource;
+    });
+  return new WebEventBus(baseUrl, createSource, ["staging:event"]).subscribe(
+    "staging:event",
+    callback,
+  );
 }

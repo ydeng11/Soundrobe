@@ -10,6 +10,7 @@
 import React from "react";
 import { MonitoringView } from "./MonitoringView";
 import { SettingsView } from "./SettingsView";
+import { StagingView } from "./StagingView";
 import { TagSourcesView } from "./TagSourcesView";
 import { WebShell, type WebView } from "./WebShell";
 import { WorkspaceView } from "./WorkspaceView";
@@ -58,6 +59,7 @@ export function WebApp({ api = window.api }: WebAppProps) {
           onOpenSettings={() => setView("settings")}
         />
       )}
+      {view === "staging" && <StagingView />}
       {view === "settings" && <SettingsView />}
     </WebShell>
   );

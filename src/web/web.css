@@ -1743,28 +1743,29 @@
   gap: var(--sr-header-inset);
 }
 /* Document pages scroll under the fixed header; Workspace keeps its table pane. */
-.sr-main--sources, .sr-main--monitoring, .sr-main--settings {
+.sr-main--sources, .sr-main--monitoring, .sr-main--staging, .sr-main--settings {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.sr-main--sources > .sr-pane, .sr-main--monitoring > .sr-pane {
+.sr-main--sources > .sr-pane, .sr-main--monitoring > .sr-pane, .sr-main--staging > .sr-pane {
   height: auto;
   min-height: 100%;
   overflow: visible;
 }
 .sr-main--sources > .sr-pane,
-.sr-main--monitoring > .sr-pane {
+.sr-main--monitoring > .sr-pane,
+.sr-main--staging > .sr-pane {
   width: 100%;
   max-width: var(--sr-readable-content-max);
   margin-inline: auto;
 }
-.sr-main--monitoring .sr-toolbar { flex-wrap: wrap; }
+.sr-main--monitoring .sr-toolbar, .sr-main--staging .sr-toolbar { flex-wrap: wrap; }
 .sr-main--monitoring #monitoring-log-source {
   width: var(--sr-log-source-w);
   max-width: 100%;
 }
-.sr-main--monitoring .sr-table-wrap { flex: initial; min-height: 0; }
+.sr-main--monitoring .sr-table-wrap, .sr-main--staging .sr-table-wrap { flex: initial; min-height: 0; }
 .sr-main--settings > .sr-pane--settings {
   width: 100%;
   max-width: var(--sr-readable-content-max);
@@ -2169,7 +2170,7 @@
     width: 100%;
     flex: 1 1 100%;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: var(--sr-space-2);
     overflow: visible;
   }
