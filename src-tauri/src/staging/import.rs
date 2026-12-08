@@ -47,6 +47,19 @@ fn files_under(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Uploader notices ride along as images and text ("must read", disclaimers,
+/// group invitations, resource lists). Images are allowlisted, so notices that
+/// are images need this deny table; `.url` and `.docx` never pass the allowlist.
+const NOTICE_MARKERS: &[&str] = &["必读", "免责声明", "分享群", "资源列表", "更多下载"];
+
+fn is_uploader_notice(path: &Path) -> bool {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    NOTICE_MARKERS.iter().any(|marker| stem.contains(marker))
+}
+
 fn file_name_lower(path: &Path) -> String {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -73,8 +86,9 @@ fn cue_is_importable(cue: &Path, audio_names: &HashSet<(PathBuf, String)>) -> bo
 
 /// Imports `release` into `dest` (`<library>/<Artist>/<folder>`).
 ///
-/// Only audio, images, `.log` and a matching `.cue` are imported; everything
-/// else stays in the source folder. Files move into a hidden sibling folder
+/// Only audio, images, `.log` and a matching `.cue` are imported (uploader
+/// notices named in `NOTICE_MARKERS` are not); everything else stays in the
+/// source folder. Files move into a hidden sibling folder
 /// that is renamed to `dest` last, so `dest` appears whole or not at all and a
 /// rerun after a crash finishes the move. A rerun that finds nothing left to
 /// import and `dest` present is a no-op success.
@@ -104,9 +118,10 @@ pub fn import_release(release: &Release, dest: &Path) -> Result<ImportReport> {
     for path in present {
         let ext = extension_lower(&path);
         let wanted = is_audio(&path)
-            || is_image(&path)
-            || ext == "log"
-            || (ext == "cue" && cue_is_importable(&path, &audio_names));
+            || (!is_uploader_notice(&path)
+                && (is_image(&path)
+                    || ext == "log"
+                    || (ext == "cue" && cue_is_importable(&path, &audio_names))));
         let rel = path
             .strip_prefix(source)
             .expect("under source")
@@ -268,6 +283,48 @@ mod tests {
         assert!(!dir
             .join("lib/George Michael/.1987 - Faith.importing")
             .exists());
+    }
+
+    #[test]
+    fn uploader_notice_images_and_logs_stay_behind_but_real_artwork_imports() {
+        let dir = TempDir::new();
+        let src = dir.join("work/1987 - Faith");
+        for f in [
+            "01.flac",
+            "folder.jpg",
+            "Scans/back.png",
+            "a_必读内容(重要).jpg",
+            "免责声明.png",
+            "加入分享群.jpg",
+            "Scans/资源列表.log",
+            "更多下载.jpg",
+        ] {
+            touch(&src.join(f), f);
+        }
+        let dest = dir.join("lib/George Michael/1987 - Faith");
+        let report = import_release(&release(&src), &dest).unwrap();
+
+        assert_eq!(
+            tree(&dest),
+            ["01.flac", "Scans/back.png", "folder.jpg"],
+            "only the release's own files are imported"
+        );
+        let mut left: Vec<_> = report
+            .left_behind
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "Scans/资源列表.log",
+                "a_必读内容(重要).jpg",
+                "免责声明.png",
+                "加入分享群.jpg",
+                "更多下载.jpg"
+            ]
+        );
     }
 
     #[test]
