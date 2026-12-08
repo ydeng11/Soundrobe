@@ -90,7 +90,32 @@ export function stagingRows(items: StagingItem[]): StagingRow[] {
         },
       ];
     }
-    return item.releases.map((release) => ({
+    // The item's own failure (a retry that could not even start, say) is not
+    // any release's, so it keeps its own row with the reason and a Retry. It is
+    // left out only when a failed release row already says the same thing.
+    const itemFailure: StagingRow[] =
+      item.status === "failed" &&
+      !item.releases.some((release) => release.status === "failed" && release.detail === item.detail)
+        ? [
+            {
+              key: item.id,
+              itemId: item.id,
+              entry: item.entry,
+              releaseName: null,
+              title: item.entry,
+              status: item.status,
+              reason: item.reason,
+              detail: item.detail,
+              destination: null,
+              kept: null,
+              tracks: 0,
+              quality: null,
+              canApprove: false,
+              canRetry: item.canRetry,
+            },
+          ]
+        : [];
+    const releaseRows = item.releases.map((release) => ({
       key: `${item.id}/${release.name}`,
       itemId: item.id,
       entry: item.entry,
@@ -107,6 +132,7 @@ export function stagingRows(items: StagingItem[]): StagingRow[] {
       // Only the part that failed is run again; what was imported stays imported.
       canRetry: item.canRetry && (release.status === "failed" || release.status === "review"),
     }));
+    return [...itemFailure, ...releaseRows];
   });
 }
 

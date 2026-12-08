@@ -267,6 +267,43 @@ describe("Staging rows", () => {
     expect([done.canRetry, broken.canRetry]).toEqual([false, true]);
   });
 
+  it("never hides why an item failed or its Retry behind the releases it already imported", async () => {
+    // A retry that fails after some releases were imported leaves the item
+    // failed with only Imported release rows; the error and Retry vanished.
+    const partly = item({
+      id: "d4",
+      entry: "Two Albums",
+      status: "failed",
+      detail: "symbolic link /x/pointer in the download; remove it and retry",
+      canRetry: true,
+      releases: [release()],
+    });
+    const rows = stagingRows([partly]);
+    expect(rows.map((row) => row.key)).toEqual(["d4", "d4/1987 - Faith"]);
+    expect(rows[0]).toMatchObject({
+      status: "failed",
+      detail: partly.detail,
+      canRetry: true,
+      releaseName: null,
+    });
+    expect(rows[1].canRetry).toBe(false);
+
+    view({ load: async () => ({ items: [partly], scanning: false }) });
+    await screen.findAllByTestId("staging-row");
+    expect(screen.getByText(/symbolic link \/x\/pointer/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry Two Albums" })).toBeTruthy();
+  });
+
+  it("does not repeat a failure the failed release row already shows", () => {
+    const same = item({
+      status: "failed",
+      detail: "disk full",
+      canRetry: true,
+      releases: [release({ status: "failed", detail: "disk full", destination: null })],
+    });
+    expect(stagingRows([same]).map((row) => row.key)).toEqual(["a1/1987 - Faith"]);
+  });
+
   it("keeps the newest item first when an event replaces one", () => {
     const merged = upsertItem([item(), waiting], { ...item(), updatedAt: "2026-12-08T13:00:00Z" });
     expect(merged.map((entry) => entry.id)).toEqual(["a1", "b2"]);
