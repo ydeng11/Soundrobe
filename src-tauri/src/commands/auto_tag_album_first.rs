@@ -1699,10 +1699,16 @@ async fn research_album(
             let mut fatal = false;
             let mut invalid_rows = BTreeSet::new();
             let mut issues = Vec::new();
+            // Unrequested dates are discarded below, so their shape cannot veto other tasks.
+            let years_requested = packet["fieldTasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["field"] == "year"));
             for error in validator.iter_errors(&response_data) {
                 let path = error.instance_path.to_string();
                 let mut parts = path.split('/').skip(1);
                 let field = parts.next().unwrap_or("");
+                if !years_requested && matches!(field, "year" | "trackYears" | "yearConfidence") {
+                    issues.push(json!({"path":path,"constraint":error.schema_path.to_string(),"missing":null}));
+                    continue;
+                }
                 let keyword = error.schema_path.to_string();
                 let missing = match &error.kind {
                     jsonschema::error::ValidationErrorKind::Required { property } => property.as_str(),
@@ -1761,7 +1767,7 @@ async fn research_album(
                     fields::validate_suggestions(&rows, &requested)
                 }).transpose();
 
-            if !packet["fieldTasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["field"] == "year")) {
+            if !years_requested {
                 if let Some(object) = response_data.as_object_mut() {
                     // Existing dates are context, never tasks or authority to change them.
                     diagnostic["discardedUnrequestedDates"] = json!(object.get("year").is_some_and(|v| !v.is_null())

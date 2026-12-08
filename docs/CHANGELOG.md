@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Auto-tag can share an agreed album artist across tracks. Sharing a genre or stored year requires agreement across distinct songs. A year discovered for a particular recording stays on the matched track. For missing positions it uses filename order and disc folders after catalogue matching.
 
 - Album auto-tag requests confidence alongside genre and year estimates, reports invalid structured responses, and discards truncated completions.
+- A malformed year that album auto-tag did not ask the model for no longer discards the model's other answers, such as a requested genre.
 - Auto-tag can separate joined performers using featured credits or locally supported artist identities and keep the ordered names in the performer list.
 - Auto-tag research can use a cited AI Overview from a matching Google result already displayed in an explicitly connected local browser session.
 

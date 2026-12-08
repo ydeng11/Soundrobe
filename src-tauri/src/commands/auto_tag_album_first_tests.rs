@@ -641,7 +641,8 @@ async fn ordinary_genre_fallback_allows_context_for_mapped_unclassified_recordin
         && row.status == "held"));
 
     let prompt = envelope["messages"][0]["content"].as_str().unwrap();
-    assert!(prompt.contains("review, including plausible values without a qualifying source"));
+    assert!(prompt.contains("Give one short explanation grounded in supplied context or identify the value as a guess"),
+        "unsourced review suggestions must be allowed but labelled");
     assert!(!prompt.contains("Use the web search tool"));
     assert!(prompt.contains("Missing catalog genre does not by itself require null"),
         "the request must explicitly permit an estimate for an identified recording without a catalog genre");
@@ -1655,7 +1656,8 @@ async fn recording_linked_program_reaches_estimates_without_becoming_an_edition(
         let prompt=body["messages"][0]["content"].as_str().unwrap();
         let genre_rule=prompt.contains("An empty observedValues list means unclassified");
         ("200 OK".into(),reply(json!({"candidate":null,"genre":if genre_rule{json!("Instrumental")}else{Value::Null},"year":null,"discOrder":[],"trackGenres":[],
-            "trackYears":[{"track":0,"year":if seen{json!("2018")}else{Value::Null},"interpretation":"recording-first-release","basis":"Different instrumental program; source edition unproven"}]})))
+            "trackYears":[{"track":0,"year":if seen{json!("2018")}else{Value::Null},"interpretation":"recording-first-release","confidence":0.7,"ref":null,"basis":"Different instrumental program; source edition unproven"}],
+            "albumCredit":null,"genreConfidence":if genre_rule{json!(0.7)}else{Value::Null},"yearConfidence":null,"suggestions":[]})))
     });
     let providers=ProviderState::at(ProviderState::new().http(),&format!("{base}/mb"),&format!("{base}/dg"));
     let cache=CacheState::new_in(root.join("cache"));assert!(cache.initialize(None));
@@ -1758,24 +1760,24 @@ async fn ordinary_mixed_program_estimates_require_evidence_for_each_field_and_re
             assert!(packet["candidates"].as_array().unwrap().iter().all(|row| row["closestEligible"] == false),
                 "estimate-only live projections must not make an edition eligible");
             reply(json!({"candidate":null,"genre":"Pop","year":"2010","discOrder":[],
-                "trackGenres":[{"track":0,"genre":"Instrumental","ref":genre_ref},
-                    {"track":1,"genre":"Pop","ref":live_ref},{"track":4,"genre":"Pop","ref":null},
-                    {"track":5,"genre":null,"ref":null},{"track":7,"genre":"Pop","ref":genre_ref},
-                    {"track":12,"genre":"Jazz","ref":reference(12,"genre")}],
+                "trackGenres":[{"confidence":0.6,"track":0,"genre":"Instrumental","ref":genre_ref},
+                    {"confidence":0.6,"track":1,"genre":"Pop","ref":live_ref},{"confidence":0.6,"track":4,"genre":"Pop","ref":null},
+                    {"confidence":0.6,"track":5,"genre":null,"ref":null},{"confidence":0.6,"track":7,"genre":"Pop","ref":genre_ref},
+                    {"confidence":0.6,"track":12,"genre":"Jazz","ref":reference(12,"genre")}],
                 "trackYears":[
-                    {"track":0,"year":"2010","interpretation":"program","basis":"Dated instrumental program","ref":year_ref},
-                    {"track":1,"year":"2009","interpretation":"recording-first-release","basis":"Earlier compatible live CD","ref":live_ref},
-                    {"track":2,"year":"2010","interpretation":"commercial-release","basis":"Dated program seen for another track"},
-                    {"track":3,"year":"2010","interpretation":"commercial-release","basis":"Dated program seen for another track","ref":year_ref},
-                    {"track":4,"year":"2010","interpretation":"commercial-release","basis":"Dated program seen for another cut"},
-                    {"track":5,"year":null,"interpretation":"commercial-release","basis":"No date for this cut"},
-                    {"track":6,"year":"2010","interpretation":"program","basis":"Duplicate response one"},
-                    {"track":6,"year":"2009","interpretation":"recording-first-release","basis":"Duplicate response two"},
-                    {"track":7,"year":"2010","interpretation":"program","basis":"Already populated"},
-                    {"track":9,"year":"2009","interpretation":"recording-first-release","basis":"Wrong artist on CD","ref":9999},
-                    {"track":10,"year":"2010","interpretation":"recording-first-release","basis":"Later reissue","ref":earlier_ref},
-                    {"track":11,"year":"2009","interpretation":"commercial-release","basis":"Misstated convention","ref":reference(11,"year")}
-                ]}))
+                    {"confidence":0.6,"track":0,"year":"2010","interpretation":"program","basis":"Dated instrumental program","ref":year_ref},
+                    {"confidence":0.6,"track":1,"year":"2009","interpretation":"recording-first-release","basis":"Earlier compatible live CD","ref":live_ref},
+                    {"confidence":0.6,"track":2,"year":"2010","interpretation":"commercial-release","ref":null,"basis":"Dated program seen for another track"},
+                    {"confidence":0.6,"track":3,"year":"2010","interpretation":"commercial-release","basis":"Dated program seen for another track","ref":year_ref},
+                    {"confidence":0.6,"track":4,"year":"2010","interpretation":"commercial-release","ref":null,"basis":"Dated program seen for another cut"},
+                    {"confidence":0.6,"track":5,"year":null,"interpretation":"commercial-release","ref":null,"basis":"No date for this cut"},
+                    {"confidence":0.6,"track":6,"year":"2010","interpretation":"program","ref":null,"basis":"Duplicate response one"},
+                    {"confidence":0.6,"track":6,"year":"2009","interpretation":"recording-first-release","ref":null,"basis":"Duplicate response two"},
+                    {"confidence":0.6,"track":7,"year":"2010","interpretation":"program","ref":null,"basis":"Already populated"},
+                    {"confidence":0.6,"track":9,"year":"2009","interpretation":"recording-first-release","basis":"Wrong artist on CD","ref":9999},
+                    {"confidence":0.6,"track":10,"year":"2010","interpretation":"recording-first-release","basis":"Later reissue","ref":earlier_ref},
+                    {"confidence":0.6,"track":11,"year":"2009","interpretation":"commercial-release","basis":"Misstated convention","ref":reference(11,"year")}
+                ],"albumCredit":null,"genreConfidence":0.6,"yearConfidence":0.6,"suggestions":[]}))
         } else if request.starts_with(&format!("GET /mb/release/{EARLIER}")) {
             live.to_string()
         } else if request.starts_with(&format!("GET /mb/release/{LATER}")) {
@@ -1875,8 +1877,9 @@ async fn unrequested_malformed_year_cannot_veto_a_requested_genre() {
         let (base, stop, server) = super::super::collection_tests::review_fixture_server(|request| {
             let body = if request.starts_with("POST /v1/chat/completions ") {
                 reply(json!({"candidate":null,"genre":null,"year":2008,"discOrder":[],
-                    "trackGenres":[{"track":0,"genre":"Soul"}],"trackYears":[
-                        {"track":0,"year":2008,"interpretation":"recording-program-year","basis":"catalog date"}]}))
+                    "trackGenres":[{"track":0,"genre":"Soul","confidence":0.6}],"trackYears":[
+                        {"track":0,"year":2008,"interpretation":"recording-program-year","basis":"catalog date"}],
+                    "albumCredit":null,"genreConfidence":null,"yearConfidence":null,"suggestions":[]}))
             } else {
                 json!({"count":0,"artists":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string()
             };
@@ -2933,9 +2936,9 @@ async fn ordinary_large_worklist_fits_a_typed_recommendation_without_repair() {
                     && row["catalogRows"]["complete"] == true && row["closestEligible"] == true));
             }
             let candidate = candidates.iter().find(|row| row["provider"] == "musicbrainz").unwrap()["index"].clone();
-            let typed_contract = ["four ASCII digits", "JSON strings", "flat array of zero-based group indices",
+            let typed_contract = ["four ASCII digits", "JSON strings", "Return [] for discOrder",
                 "only tracks listed for that field in fieldTasks", "Do not echo", "400 characters", "280 characters",
-                "all eight keys", "ref is required by the schema"].iter().all(|text| prompt.contains(text));
+                "using the supplied schema", "ref is required by the schema"].iter().all(|text| prompt.contains(text));
             if envelope["max_tokens"].as_u64().unwrap() < 1800 {
                 json!({"id":"gen-truncated","model":"scripted/album-first",
                     "choices":[{"message":{"content":"{\"candidates\":["},"finish_reason":"length"}]}).to_string()
@@ -2945,11 +2948,11 @@ async fn ordinary_large_worklist_fits_a_typed_recommendation_without_repair() {
             } else {
                 reply(json!({"candidate":candidate,"genre":null,"year":null,"discOrder":[],
                     "trackGenres":tasks.iter().filter(|task|task["field"]=="genre")
-                        .map(|task|json!({"track":task["track"],"genre":"Jazz"})).collect::<Vec<_>>(),
+                        .map(|task|json!({"track":task["track"],"genre":"Jazz","confidence":0.8})).collect::<Vec<_>>(),
                     "trackYears":tasks.iter().filter(|task|task["field"]=="year")
-                        .map(|task|json!({"track":task["track"],"year":"2004","interpretation":"recording-first-release",
+                        .map(|task|json!({"track":task["track"],"year":"2004","interpretation":"recording-first-release","confidence":0.8,"ref":null,
                             "basis":"Documented compatible performance from a dated broadcast; original source uncertain."})).collect::<Vec<_>>(),
-                    "albumCredit":null}))
+                    "albumCredit":null,"genreConfidence":null,"yearConfidence":null,"suggestions":[]}))
             }
         } else {
             json!({"count":0,"artists":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string()
