@@ -186,10 +186,17 @@ fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
 fn list_entries(dir: &Path) -> std::io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let Ok(name) = entry?.file_name().into_string() else {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
             tracing::warn!(dir = %dir.display(), "staging entry with a non-UTF-8 name is ignored");
             continue;
         };
+        // A link could lead the pipeline, which moves what it prepares, out of
+        // the staging folder.
+        if entry.file_type()?.is_symlink() {
+            tracing::warn!(%name, "staging entry that is a symbolic link is ignored");
+            continue;
+        }
         if !name.starts_with('.') && !RESERVED.contains(&name.as_str()) {
             names.push(name);
         }
@@ -239,11 +246,11 @@ fn merge_move(from: &Path, to: &Path) -> crate::staging::Result<()> {
     })
 }
 
-/// A name not yet used by `taken` and not yet present in `dir`.
-fn unique_name(wanted: &str, taken: &HashSet<String>, dir: &Path) -> String {
+/// A name not yet used by `taken` and, when `dir` is given, not yet in it.
+fn unique_name(wanted: &str, taken: &HashSet<String>, dir: Option<&Path>) -> String {
     let mut candidate = wanted.to_string();
     let mut attempt = 1;
-    while taken.contains(&candidate) || dir.join(&candidate).exists() {
+    while taken.contains(&candidate) || dir.is_some_and(|dir| dir.join(&candidate).exists()) {
         attempt += 1;
         candidate = format!("{wanted} ({attempt})");
     }
@@ -797,7 +804,7 @@ impl StagingService {
         release: &crate::staging::plan::Release,
         status: ItemStatus,
     ) {
-        let name = unique_name(&release.folder, &self.taken_names(id), Path::new(""));
+        let name = unique_name(&release.folder, &self.taken_names(id), None);
         self.update(id, host, |item| {
             Self::record_release(
                 item,
@@ -854,7 +861,11 @@ impl StagingService {
             REVIEW
         };
         let group = self.dir(kind, id);
-        let name = unique_name(&sanitize_component(&wanted), &self.taken_names(id), &group);
+        let name = unique_name(
+            &sanitize_component(&wanted),
+            &self.taken_names(id),
+            Some(&group),
+        );
         let target = group.join(&name);
         self.update(id, host, |item| {
             Self::record_release(
@@ -1235,6 +1246,25 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         assert!(
             statuses.contains(&serde_json::json!("review")),
             "the library already holds it, so the second drop waits: {statuses:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symbolic_link_in_the_inbox_is_ignored_so_nothing_outside_it_is_moved() {
+        let rig = rig();
+        let outside = rig.dir.join("elsewhere/George Michael");
+        single_image_entry(&outside);
+        std::fs::create_dir_all(&rig.staging).unwrap();
+        std::os::unix::fs::symlink(&outside, rig.staging.join("George Michael")).unwrap();
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        assert!(service.list().is_empty(), "{:?}", service.list().len());
+        assert!(
+            outside.join("1987 - Faith").exists(),
+            "the target is untouched"
         );
     }
 }
