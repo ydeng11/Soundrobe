@@ -1,0 +1,178 @@
+//! Synthetic media for the staging tests. The repository holds no music: WAV
+//! and DSF bytes are written here, and FLAC images are encoded by ffmpeg at
+//! test time. ffmpeg is required, matching the other native-media tests, so a
+//! missing binary fails loudly instead of skipping.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub(crate) struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("staging-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn join(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn tools() -> super::Tools {
+    super::Tools::from_lookup(|_| None, Vec::new())
+}
+
+/// A stretch of sine wave; each segment gets a distinct frequency so a track
+/// boundary that is off by even a few samples shows up in the decoded audio.
+pub(crate) struct Tone {
+    pub hz: f64,
+    pub seconds: f64,
+}
+
+pub(crate) fn tone(hz: f64, seconds: f64) -> Tone {
+    Tone { hz, seconds }
+}
+
+/// Mono PCM WAV at 16 or 24 bits.
+pub(crate) fn write_wav(path: &Path, sample_rate: u32, bits: u16, tones: &[Tone]) {
+    let bytes_per_sample = usize::from(bits / 8);
+    let mut data = Vec::new();
+    for tone in tones {
+        let frames = (tone.seconds * f64::from(sample_rate)).round() as u64;
+        for n in 0..frames {
+            let value = (2.0 * std::f64::consts::PI * tone.hz * n as f64 / f64::from(sample_rate)).sin() * 0.5;
+            let scaled = (value * f64::from((1u32 << (bits - 1)) - 1)) as i32;
+            data.extend_from_slice(&scaled.to_le_bytes()[..bytes_per_sample]);
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * u32::from(bits / 8)).to_le_bytes());
+    out.extend_from_slice(&(bits / 8).to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    fs::write(path, out).unwrap();
+}
+
+fn ffmpeg(args: &[&std::ffi::OsStr]) {
+    let output = Command::new(crate::infra::acoustid::ffmpeg_executable())
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(args)
+        .output()
+        .expect("installed ffmpeg is required");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// Writes a mono FLAC made of `tones`, encoded by ffmpeg from a PCM WAV.
+pub(crate) fn write_flac_image(path: &Path, sample_rate: u32, bits: u16, tones: &[Tone]) {
+    let wav = path.with_extension("src.wav");
+    write_wav(&wav, sample_rate, bits, tones);
+    ffmpeg(&["-i".as_ref(), wav.as_os_str(), "-c:a".as_ref(), "flac".as_ref(), path.as_os_str()]);
+    fs::remove_file(wav).unwrap();
+}
+
+/// A short single-tone FLAC, enough to be a recognizable track file.
+pub(crate) fn write_flac_track(path: &Path, hz: f64) {
+    write_flac_image(path, 44_100, 16, &[tone(hz, 0.2)]);
+}
+
+pub(crate) fn decode_s16(path: &Path) -> Vec<i16> {
+    let output = Command::new(crate::infra::acoustid::ffmpeg_executable())
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(path)
+        .args(["-f", "s16le", "-ac", "1", "-"])
+        .output()
+        .expect("installed ffmpeg is required");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    output.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+}
+
+/// Frequency estimated from rising zero crossings.
+pub(crate) fn dominant_hz(samples: &[i16], sample_rate: u32) -> f64 {
+    let crossings = samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+    crossings as f64 * f64::from(sample_rate) / samples.len() as f64
+}
+
+/// Total samples from the FLAC STREAMINFO block.
+pub(crate) fn flac_total_samples(path: &Path) -> u64 {
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[..4], b"fLaC");
+    let packed = u64::from_be_bytes(bytes[18..26].try_into().unwrap());
+    packed & 0xF_FFFF_FFFF
+}
+
+/// Minimal valid stereo DSF (DSD64) of silence, `blocks` blocks per channel.
+pub(crate) fn write_dsf(path: &Path, blocks: u32) {
+    const BLOCK: u32 = 4096;
+    let data_len = u64::from(blocks) * u64::from(BLOCK) * 2;
+    let total = 28 + 52 + 12 + data_len;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DSD ");
+    out.extend_from_slice(&28u64.to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&52u64.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&2_822_400u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(u64::from(blocks) * u64::from(BLOCK) * 8).to_le_bytes());
+    out.extend_from_slice(&BLOCK.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(12 + data_len).to_le_bytes());
+    out.extend(std::iter::repeat_n(0x69u8, data_len as usize));
+    fs::write(path, out).unwrap();
+}
+
+pub(crate) fn write_script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+pub(crate) fn touch(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+pub(crate) fn tree(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for entry in entries {
+            if entry.is_dir() {
+                walk(&entry, root, out);
+            } else {
+                out.push(entry.strip_prefix(root).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}

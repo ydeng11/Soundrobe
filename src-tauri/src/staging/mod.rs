@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub mod sheet;
+pub mod split;
+#[cfg(test)]
+mod test_support;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StagingError {
