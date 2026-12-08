@@ -77,6 +77,10 @@ tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 html-escape = "0.2"
 dom_query = { version = "0.27", default-features = false }
 jsonschema = { version = "0.33", default-features = false }
+# Staging-area archive extraction (zip / tar / tar.gz); rar and 7z shell out.
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 
 # Infrastructure crates — pinned to the versions locked by `Cargo.lock` and
 # introduced per migration slice. Listed here so the toolchain is recorded;

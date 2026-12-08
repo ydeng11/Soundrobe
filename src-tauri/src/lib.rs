@@ -10,6 +10,8 @@ pub mod commands;
 mod error;
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod infra;
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod staging;
 
 #[cfg(feature = "desktop")]
 mod desktop;
