@@ -74,6 +74,7 @@ pub struct AttemptDiagnostics {
     pub completion_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
     pub cache_status: Option<String>,
+    pub cost_usd: Option<serde_json::Number>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -100,6 +101,8 @@ impl AttemptDiagnostics {
         self.generation_id = diagnostic_label(payload.get("id").and_then(Value::as_str))
             .or(self.generation_id.take());
         self.resolved_model = diagnostic_label(payload.get("model").and_then(Value::as_str));
+        self.cost_usd = payload.pointer("/usage/cost").and_then(Value::as_number)
+            .filter(|cost| cost.as_f64().is_some_and(|value| value >= 0.0)).cloned();
         self.finish_reason = diagnostic_label(finish_reason(Some(payload)).as_deref());
         self.prompt_tokens = payload
             .pointer("/usage/prompt_tokens")
@@ -157,6 +160,7 @@ impl OpenRouterError {
             Self::MissingChoices(_) => "missing_choices",
             Self::EmptyContent(_) => "empty_content",
             Self::NonJson(_) => "non_json",
+            Self::OutputLimit => "output_limit",
             Self::MalformedJson { .. } => "malformed_json",
         }
     }
@@ -178,6 +182,8 @@ pub enum OpenRouterError {
     EmptyContent(String),
     #[error("LLM returned non-JSON content: {0}")]
     NonJson(String),
+    #[error("LLM reached its output limit before finishing the structured response")]
+    OutputLimit,
     #[error("LLM returned malformed JSON{finish_reason}: {message}")]
     MalformedJson {
         finish_reason: String,
@@ -376,7 +382,7 @@ impl OpenRouterClient {
         TagCorrectionPolicy {
             disable_reasoning: targeted
                 || (canonical && self.provider == ProviderKind::OpenAi
-                    && schema_name == "FieldResearchResponse"),
+                    && matches!(schema_name, "FieldResearchResponse" | "AlbumFirstGenreDiscovery")),
             performance_routing: targeted,
             router_metadata: targeted,
         }
@@ -537,7 +543,7 @@ impl OpenRouterClient {
                 ));
             }
             let max_tokens = if repair_attempt > 0
-                && finish_reason(payload.as_ref()).as_deref() == Some("length")
+                && matches!(finish_reason(payload.as_ref()).as_deref(), Some("length" | "max_tokens"))
             {
                 self.max_tokens.saturating_mul(2)
             } else {
@@ -579,8 +585,12 @@ impl OpenRouterClient {
                 }
             };
             if !valid {
-                let preview = current.to_string().chars().take(200).collect();
-                return Err(OpenRouterError::MissingChoices(preview));
+                return Err(OpenRouterError::MissingChoices("invalid provider envelope".into()));
+            }
+            if matches!(finish_reason(Some(current)).as_deref(), Some("length" | "max_tokens")) {
+                if !self.schema_repair || repair_attempt > 0 { return Err(OpenRouterError::OutputLimit); }
+                payload = Some(response);
+                continue;
             }
             if content.is_empty() {
                 if self.schema_repair && repair_attempt == 0 {
@@ -868,6 +878,9 @@ impl OpenRouterClient {
                 "json_schema": { "name": schema_name, "schema": schema }
             }
         });
+        if schema_name == "AlbumFirstFallback" {
+            body["response_format"]["json_schema"]["strict"] = json!(true);
+        }
         if let Some(model) = self.online_model_base()
             .filter(|_| self.online_web_search && !self.provider_search_disabled)
         {
@@ -1625,6 +1638,29 @@ mod tests {
         assert_eq!(diagnostics.attempts[0].max_tokens, 1100);
         assert_eq!(server.request_count(), 1,
             "a late response must not buy a fresh completion or repair deadline");
+    }
+
+    #[test]
+    fn postverify_unknown_cost_stays_distinct_from_reported_zero() {
+        let mut attempt = AttemptDiagnostics::default();
+        for (usage, cost) in [(json!({}),None), (json!({"cost":0}),Some(json!(0))),
+            (json!({"cost":0.012}),Some(json!(0.012))), (json!({"cost":-1}),None)] {
+            attempt.capture(&json!({"usage":usage}));
+            assert_eq!(attempt.cost_usd.clone().map(Value::Number), cost);
+        }
+    }
+
+    #[tokio::test]
+    async fn postverify_parseable_truncation_must_repair_even_when_json_looks_complete() {
+        let server = TestServer::start(vec![
+            TestResponse::json(json!({"choices":[{"finish_reason":"length","message":{"content":"{}"}}]})),
+            TestResponse::json(json!({"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":true}"}}]})),
+        ]);
+        let response = OpenRouterClient::at("fake", "fixture", server.base_url())
+            .complete_json(vec![], "AlbumFirstFallback", json!({}), &AtomicBool::new(false))
+            .await.unwrap();
+        assert_eq!(response.data, json!({"ok":true}));
+        assert_eq!(server.request_count(), 2);
     }
 
     #[tokio::test]

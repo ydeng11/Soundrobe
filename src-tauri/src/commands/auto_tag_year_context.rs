@@ -1295,6 +1295,7 @@ mod scope_tests {
         scope.add_public_year_contexts(&[context(0, "2014"), context(1, "2014")]);
         let judgment = |reference, year, interpretation| Recommendation {
             track_years: vec![TrackYear {
+                confidence: None,
                 track: 0,
                 year: Some(year),
                 interpretation: Some(interpretation),
@@ -1335,6 +1336,7 @@ mod scope_tests {
         assert!(scope.public().is_empty());
         let no_ref = Recommendation {
             track_years: vec![TrackYear {
+                confidence: None,
                 reference: None,
                 ..answer.track_years.into_iter().next().unwrap()
             }],

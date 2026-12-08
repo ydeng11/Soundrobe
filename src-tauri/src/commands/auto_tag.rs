@@ -4197,6 +4197,7 @@ fn ai_validation_failure_from_error(error: &OpenRouterError) -> AiValidationFail
         OpenRouterError::MissingChoices(_) => {
             ai_failure("ai_failed", "AI provider returned no choices")
         }
+        OpenRouterError::OutputLimit => ai_failure("ai_truncated", "AI provider reached its output limit"),
         OpenRouterError::EmptyContent(_) => {
             ai_failure("ai_malformed", "AI provider returned empty content")
         }
@@ -5382,6 +5383,22 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
     cancelled: &AtomicBool,
     retry_contexts: Option<AutoTagRetryContexts>,
     review_intent: impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
+    progress: impl FnMut(u64, &str),
+    report: impl FnMut(&'static str, String, Option<serde_json::Value>),
+) -> Result<AutoTagRunResult, ApiError> {
+    resolve_album_with_sources(album_path, config, services, cancelled, retry_contexts, review_intent,
+        None, progress, report).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_album_with_sources(
+    album_path: &Path,
+    config: &AutoTagConfig,
+    services: AutoTagServices<'_>,
+    cancelled: &AtomicBool,
+    retry_contexts: Option<AutoTagRetryContexts>,
+    review_intent: impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
+    acoustid_override: Option<(&crate::infra::acoustid::AcoustidClient, &Path)>,
     mut progress: impl FnMut(u64, &str),
     mut report: impl FnMut(&'static str, String, Option<serde_json::Value>),
 ) -> Result<AutoTagRunResult, ApiError> {
@@ -5400,7 +5417,7 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
         cancelled,
         retry_contexts,
         review_intent,
-        None,
+        acoustid_override,
         Some(&mut evidence),
         &mut progress,
         &mut report,
@@ -5409,16 +5426,33 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
     if config.album_first_fallback {
         return album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await;
     }
+    // Accepted sibling core writes have new source hashes. Only a verified
+    // writer receipt can bind later field research to that changed file.
+    if !evidence.recording_conflicts.is_empty() {
+        if let Some(catalog) = evidence.request.as_mut() {
+            for track in &mut catalog.tracks {
+                if let Some(receipt) = result.core_receipts.iter()
+                    .find(|receipt| track.source.as_ref() == Some(&receipt.pre_write))
+                {
+                    track.source = Some(receipt.post_write.clone());
+                    track.title.clone_from(&receipt.readback.title);
+                    track.artist.clone_from(&receipt.readback.artist);
+                    track.artists.clone_from(&receipt.readback.artists);
+                    track.musicbrainz_track_id.clone_from(&receipt.readback.musicbrainz_track_id);
+                }
+            }
+        }
+    }
     finalize_album_coverage(&request, &mut result, cancelled.load(Ordering::Acquire));
     let folder_credit = request.layout.as_ref().and_then(AlbumLayout::folder_credit);
-    if (config.remote_lookup_enabled != Some(false) || folder_credit.is_some())
-        && result.outcome == AutoTagOutcome::NeedsReview
+    if result.outcome == AutoTagOutcome::NeedsReview
         && !cancelled.load(Ordering::Acquire)
     {
         let hard_hold = match result.reason_code.as_deref() {
-            Some("duplicate_metadata_conflict" | "provider_credit_conflict" | "recording_conflict"
+            Some("recording_conflict") if evidence.recording_conflicts.is_empty() => Some("album_evidence_conflict"),
+            Some("duplicate_metadata_conflict" | "provider_credit_conflict"
                 | "recording_readback_conflict" | "basic_tag_clear_conflict") => Some("album_evidence_conflict"),
-            _ if result.written > 0 => Some("requires_review_after_album_write"),
+            _ if result.written > 0 && evidence.recording_conflicts.is_empty() => Some("requires_review_after_album_write"),
             _ => None,
         };
         let (mut observations, hold_reason, mut year_anchors) = if let Some(reason) = hard_hold {
@@ -5433,6 +5467,10 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
         };
         let clear = configured_clear_tag_ids(config);
         observations.retain(|observation| !clear.iter().any(|field| observation.field.is_id(field)));
+        let canonical_album = album_path.canonicalize()?;
+        let held_recording = |file: &str| evidence.recording_conflicts.contains(&canonical_album.join(file));
+        observations.retain(|row| row.field == fields::Field::AlbumArtist || !held_recording(&row.file_name));
+        year_anchors.retain(|row| !held_recording(&row.file_name));
         let mut research_decisions = std::collections::BTreeMap::new();
         if !year_anchors.is_empty() && !clear.iter().any(|id| fields::Field::Year.is_id(id)) {
             let anchored = field_sources::research::resolve_year_anchors(
@@ -5455,7 +5493,7 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
                 row.explain_missing_evidence(hold_reason, &clear);
             }
             preview.field_review.retain(|row| {
-                !clear.iter().any(|id| row.field.is_id(id))
+                !held_recording(&row.file_name) && !clear.iter().any(|id| row.field.is_id(id))
                     && !research_decisions.contains_key(&(row.file_name.clone(), row.field))
             });
             progress(9, "Researching unresolved tag evidence...");
@@ -5463,31 +5501,53 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
                 config, &evidence, &year_anchors, &observations, &preview.field_review,
                 services, research_retry, cancelled,
             ).await;
-            observations.extend(research.observations);
-            result.field_review.extend(research.suggestions);
+            observations.extend(research.observations.into_iter().filter(|row| !held_recording(&row.file_name)));
+            result.field_review.extend(research.suggestions.into_iter().filter(|row| !held_recording(&row.file_name)));
             for (field, decision) in research.decisions {
-                research_decisions.entry(field).or_insert(decision);
+                if !held_recording(&field.0) { research_decisions.entry(field).or_insert(decision); }
             }
             if !research.diagnostic.is_null() {
                 result.diagnostics.push(research.diagnostic);
             }
         }
         if !cancelled.load(Ordering::Acquire) {
-            let policy = if let Some(credit) = folder_credit.filter(|_| hard_hold.is_none()
+            let mut policy = if let Some(credit) = folder_credit.filter(|_| hard_hold.is_none()
                 && !clear.iter().any(|id| fields::Field::AlbumArtist.is_id(id)))
             {
                 fields::folder_credit_policy(album_path, credit)?
             } else {
                 fields::PolicyValues::new()
             };
-            let review = fields::review_album_with_policy(
+            if hard_hold.is_none() || hard_hold == Some("requires_review_after_album_write") {
+                album_first::ordinary_conventions(album_path, &mut policy, &observations, &clear,
+                    services.queue, cancelled).await?;
+            }
+            let review = fields::review_album_with_performers(
                 album_path,
                 fields::FieldReviewRequest { apply: true, observations },
                 &policy,
+                ((config.remote_lookup_enabled != Some(false) || folder_credit.is_some()) && hard_hold.is_none()
+                    && !clear.iter().any(|id| matches!(id.as_str(), "artist" | "artists"))).then_some(&request),
                 services.queue,
                 cancelled,
             ).await?;
+            if !evidence.recording_conflicts.is_empty() && review.written > 0 && !result.core_receipts.is_empty() {
+                // A later successful field write supersedes the physical-file
+                // proof. Retain that observation for audit, outside the set
+                // published as current by the worker's terminal transaction.
+                let changed: HashSet<_> = review.field_review.iter()
+                    .filter(|row| row.status == "applied").map(|row| row.file_name.as_str())
+                    .chain(review.diagnostics.iter().filter(|row| row["stage"] == "structured_track_credits"
+                        && row["status"] == "applied").filter_map(|row| row["fileName"].as_str())).collect();
+                let (superseded, current): (Vec<_>, Vec<_>) = result.core_receipts.into_iter()
+                    .partition(|receipt| receipt.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| changed.contains(n)));
+                result.core_receipts = current;
+                if !superseded.is_empty() {
+                    result.diagnostics.push(serde_json::json!({"stage":"superseded_recording_receipts","receipts":superseded}));
+                }
+            }
             result.written += review.written;
+            result.diagnostics.extend(review.diagnostics);
             let suggestions = std::mem::take(&mut result.field_review);
             result.field_review = review.field_review;
             for suggestion in suggestions {
@@ -5498,7 +5558,12 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
                 }
             }
             for row in &mut result.field_review {
-                row.explain_missing_evidence(hold_reason, &clear);
+                let reason = if held_recording(&row.file_name) && row.field == fields::Field::Genre {
+                    "acoustid_recording_conflict"
+                } else {
+                    hold_reason
+                };
+                row.explain_missing_evidence(reason, &clear);
                 if let Some(research) = research_decisions.remove(&(row.file_name.clone(), row.field)) {
                     row.attach_research(research);
                 }
@@ -5515,6 +5580,12 @@ pub(crate) async fn resolve_and_apply_album_with_review_intent(
     );
     Ok(result)
 }
+
+#[path = "auto_tag_google_overview.rs"]
+mod google_overview;
+
+#[path = "auto_tag_joined_credit.rs"]
+mod joined_credit;
 
 #[path = "auto_tag_album_first.rs"]
 mod album_first;
@@ -5582,7 +5653,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
     retry_contexts: Option<AutoTagRetryContexts>,
     mut review_intent: impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
     acoustid_override: Option<(&crate::infra::acoustid::AcoustidClient, &Path)>,
-    field_evidence: Option<&mut field_sources::CatalogEvidence>,
+    mut field_evidence: Option<&mut field_sources::CatalogEvidence>,
     mut progress: impl FnMut(u64, &str),
     mut report: impl FnMut(&'static str, String, Option<serde_json::Value>),
 ) -> Result<AutoTagRunResult, ApiError> {
@@ -5658,6 +5729,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
     let mut early_acoustid_candidate = None;
     let mut early_acoustid_attempt = None;
     let mut early_acoustid_evidence = None;
+    let mut scoped_recordings = None;
     let mut early_acoustid_diagnostics = Vec::new();
     if (!identity_available || recording_collection_hint(&request))
         && use_acoustid
@@ -5687,6 +5759,11 @@ async fn resolve_and_apply_album_with_acoustid_override(
         check_cancelled(cancelled)?;
         let attempt = acoustid_provider_attempt(&result);
         progress(7, "Checking complete MusicBrainz release coverage...");
+        if let (Some(catalog), super::auto_tag_acoustid::AcoustidResolution::Recordings { evidence, .. }) =
+            (field_evidence.as_deref_mut(), &result)
+        {
+            catalog.capture_recording_conflicts(&mut request, evidence)?;
+        }
         match result {
             super::auto_tag_acoustid::AcoustidResolution::Recordings {
                 evidence,
@@ -5707,6 +5784,13 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 }) =>
             {
                 early_acoustid_diagnostics.push(serde_json::json!({"stage":"acoustid", "status":"incomplete", "trackMatches":evidence.track_matches}));
+                early_acoustid_attempt = Some(attempt);
+            }
+            recordings @ super::auto_tag_acoustid::AcoustidResolution::Recordings { .. }
+                if field_evidence.as_ref().is_some_and(|catalog| !catalog.recording_conflicts.is_empty()) => {
+                // Continue independent catalogue discovery. Never promote this
+                // partial AcoustID response to a release or edition candidate.
+                scoped_recordings = Some(recordings);
                 early_acoustid_attempt = Some(attempt);
             }
             super::auto_tag_acoustid::AcoustidResolution::Recordings { evidence, reason_code, .. }
@@ -5798,7 +5882,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             }
         }
     }
-    if !identity_available && early_acoustid_candidate.is_none() {
+    if !identity_available && early_acoustid_candidate.is_none() && scoped_recordings.is_none() {
         let reason = "no artist or album identity is available; user review is required";
         progress(9, "Needs review — artist or album identity is missing");
         report(
@@ -6098,7 +6182,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
     check_cancelled(cancelled)?;
 
     let ordinary_field_research = field_evidence.is_some() && field_sources::research::enabled(config);
-    if let Some(evidence) = field_evidence {
+    if let Some(evidence) = field_evidence.as_deref_mut() {
         evidence.request = Some(request.clone());
         evidence.candidates.clone_from(&fresh);
         if album_policy_lookup {
@@ -6134,6 +6218,20 @@ async fn resolve_and_apply_album_with_acoustid_override(
             "trackMatches":evidence.track_matches,
             "acceptedMappingIsCurrentRunOnly":true,
         }));
+    }
+    if let Some(recordings) = scoped_recordings {
+        if album_policy_lookup {
+            if let super::auto_tag_acoustid::AcoustidResolution::Recordings { evidence, .. } = recordings {
+                provider_diagnostics.push(serde_json::json!({"stage":"acoustid","status":"conflict","trackMatches":evidence.track_matches}));
+            }
+            provider_attempts.extend(early_acoustid_attempt);
+            return Ok(AutoTagRunResult {reason_code:Some("recording_conflict".into()), provider_attempts,
+                diagnostics:provider_diagnostics, ..AutoTagRunResult::default()});
+        }
+        let mut partial = apply_recording_resolution(album_path, &request, recordings, services.queue, &mut review_intent).await?;
+        partial.provider_attempts.splice(0..0, provider_attempts);
+        partial.diagnostics.splice(0..0, provider_diagnostics);
+        return Ok(partial);
     }
     if album_policy_lookup {
         return Ok(AutoTagRunResult {
@@ -6199,6 +6297,14 @@ async fn resolve_and_apply_album_with_acoustid_override(
             &result,
             super::auto_tag_acoustid::AcoustidResolution::Recordings { .. }
         ) {
+            if let (Some(catalog), super::auto_tag_acoustid::AcoustidResolution::Recordings { evidence, .. }) =
+                (field_evidence.as_deref_mut(), &result)
+            {
+                catalog.capture_recording_conflicts(&mut request, evidence)?;
+                if !catalog.recording_conflicts.is_empty() {
+                    catalog.request = Some(request.clone());
+                }
+            }
             let mut partial = apply_recording_resolution(
                 album_path,
                 &request,

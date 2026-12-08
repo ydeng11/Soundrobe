@@ -113,9 +113,9 @@ fn recording_credits(left: &str, right: &str) -> bool {
     !left.is_empty() && left == split(right)
 }
 
-fn bind_single_program(program: &Program, album: &str, track: &ContextTrack<'_>) -> bool {
+fn single_program_row<'a>(program: &'a Program, album: &str, track: &ContextTrack<'_>, bitrate: &str) -> Option<&'a Song> {
     let Some(year) = program.release_year() else {
-        return false;
+        return None;
     };
     if recording_key(album) != recording_key(&program.name)
         || !recording_credits(track.artist, &program.artist)
@@ -123,7 +123,7 @@ fn bind_single_program(program: &Program, album: &str, track: &ContextTrack<'_>)
         || track.seconds <= 0.0
         || track.year.is_some_and(|v| v != year)
     {
-        return false;
+        return None;
     }
     let mut rows = program.musiclist.iter().filter(|row| {
         (recording_key(track.title) == recording_key(&row.songname)
@@ -134,9 +134,10 @@ fn bind_single_program(program: &Program, album: &str, track: &ContextTrack<'_>)
             && row.release_date == program.issued
             && track
                 .mp3_bytes
-                .is_some_and(|bytes| format_size_matches(&row.format_info, "mp3", bytes))
+                .is_some_and(|bytes| row.format_info.split(';').any(|format| format.split(',').any(|part| part == bitrate) && format_size_matches(format, "mp3", bytes)))
     });
-    rows.next().is_some() && rows.next().is_none()
+    let row = rows.next()?;
+    rows.next().is_none().then_some(row)
 }
 
 fn context(program: &Program, tracks: usize, assets: usize, reason: &str) -> Value {
@@ -176,7 +177,7 @@ async fn single_context(
     services: &AutoTagServices<'_>,
     cancelled: &AtomicBool,
 ) -> Result<Value, String> {
-    if !distributor_file(local) {
+    if !distributor_program_file(local, true) {
         return Ok(Value::Null);
     }
     let source = local
@@ -184,8 +185,8 @@ async fn single_context(
         .source
         .as_ref()
         .ok_or("missing_context_source")?;
-    let Some((bytes, _)) = album_assets::mp3_asset(&source.path)
-        .or_else(|| album_assets::exact_128_mp3_asset(&source.path))
+    let Some((bytes, bitrate)) = album_assets::mp3_asset(&source.path).map(|(n, _)| (n, "bitrate:320"))
+        .or_else(|| album_assets::exact_128_mp3_asset(&source.path).map(|(n, _)| (n, "bitrate:128")))
     else {
         return Ok(Value::Null);
     };
@@ -228,9 +229,7 @@ async fn single_context(
             .ok_or("missing_context_program_id")?;
         let mut detail_url=endpoint.clone();detail_url.query_pairs_mut().extend_pairs(program_detail_query(id));
         let (program,program_receipt)=retain_catalog(get_catalog_program_at(&http,&endpoint,id).await?,services.cache,detail_url.as_str())?;
-        if !bind_single_program(&program, &local.album, &track) {
-            continue;
-        }
+        let Some(row) = single_program_row(&program, &local.album, &track, bitrate) else { continue; };
         let art = cover_url(&program.hts_img).ok_or("untrusted_distributor_artwork")?;
         let artwork=fetch(&http,art.clone(),&[]).await?;
         if linked_single::same_artwork(folder,&artwork).is_none() { continue; }
@@ -241,17 +240,10 @@ async fn single_context(
         })).map_err(|_| "artwork_receipt_unavailable")?;
         let mut evidence = context(&program, 1, 1,
             "compatible_recording_program_context_only_not_original_pressing");
-        let row = program.musiclist.iter().find(|row|
-            program_version_title(&local.album, track.title, &row.songname)
-                && recording_credits(track.artist, &row.artist)
-                && row.duration.parse::<u64>().ok() == Some(track.seconds.floor() as u64)
-                && row.release_date == program.issued
-                && format_size_matches(&row.format_info, "mp3", bytes))
-            .ok_or("missing_bound_context_row")?;
         evidence["localBindings"] = json!([{"track":0,"inputSha256":source.content_sha256(),
             "sourceRowId":row.musicrid,"title":crate::infra::text::comparison_text(&row.songname),
             "date":row.release_date,"proof":"ordered_credits_duration_mpeg_asset_and_artwork",
-            "mpegBytes":bytes,"seconds":track.seconds,"artist":artist}]);
+            "mpegBytes":bytes,"bitrate":bitrate,"seconds":track.seconds,"artist":artist}]);
         evidence["sourceReceipts"]=json!({"search":search_receipt,"program":program_receipt,
             "artwork":{"cacheScope":"album-program-context-v1","cacheKey":art_key,"sha256":art_sha256,"url":art.as_str()}});
         let proof = json!({"sourceReceipts":evidence["sourceReceipts"],
@@ -352,6 +344,10 @@ fn bound_program_context(program: &Program, tracks: &[LocalTrack], input: &[Cont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bind_single_program(program: &Program, album: &str, track: &ContextTrack<'_>) -> bool {
+        ["bitrate:128", "bitrate:320"].iter().any(|rate| single_program_row(program,album,track,rate).is_some())
+    }
 
     #[test]
     fn bound_program_catalog_genres_retain_publisher_labels_without_guessing_track_style() {

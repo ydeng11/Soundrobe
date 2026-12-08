@@ -5065,7 +5065,7 @@ impl RemoteArtworkClient {
     }
 }
 
-async fn wait_for_musicbrainz(url: &str) {
+pub(crate) async fn wait_for_musicbrainz(url: &str) {
     let _ = wait_for_musicbrainz_with_cancellation(url, None).await;
 }
 

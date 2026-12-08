@@ -18,6 +18,28 @@ fn without_billing(value: &str) -> String {
         .replace_all(value, "")
         .into_owned()
 }
+fn single_version_base(title: &str) -> Option<&str> {
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    let label = LABEL.get_or_init(|| Regex::new(r"(?i)\s*(?:\(single version\)|\[single version\])$").unwrap());
+    let base = title[..label.find(title)?.start()].trim();
+    (!base.is_empty() && qualifiers(base).is_empty()).then_some(base)
+}
+
+// A duplicate-number suffix can be ignored for caption comparison only when the
+// unsuffixed sibling independently identifies the same title and complete credit.
+fn copy_caption<'a>(local: &'a TrackCandidate, siblings: &'a [TrackCandidate]) -> std::borrow::Cow<'a, TrackCandidate> {
+    let Some(name) = local.filename.as_deref() else { return std::borrow::Cow::Borrowed(local); };
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if stem == name || name.len() - stem.len() > 2 || local.title.as_deref().is_none_or(|t| t.ends_with(|c: char| c.is_ascii_digit()))
+        || !siblings.iter().any(|other| other.filename.as_deref() == Some(stem) && other.title == local.title
+            && other.artist == local.artist && other.artists == local.artists && local_credit(other).is_some()) {
+        return std::borrow::Cow::Borrowed(local);
+    }
+    let mut copy = local.clone();
+    copy.filename = Some(stem.into());
+    std::borrow::Cow::Owned(copy)
+}
+
 fn edit_base(value: &str) -> Option<String> {
     let edit = Regex::new(r"(?i)\s*[\[(](?:po clean edit|clean edit|radio edit)[\])]\s*$").unwrap();
     edit.is_match(value)
@@ -182,7 +204,14 @@ fn compatible_scope(local: &TrackCandidate, row: &AppleTrack, backing_style: boo
     {
         return None;
     }
+    if single_version_base(&title).is_some_and(|base| key(base) == key(&remote_title))
+        && qualifiers(&remote_title).is_empty() && (seconds - remote_seconds).abs() <= 1.5 {
+        return Some("single_version_underlying_preview_match");
+    }
     if key(&title) == key(&remote_title) && (seconds - remote_seconds).abs() <= 1.5 {
+        if credits.len() > 1 && without_billing(&row.track_name) != row.track_name && qualifiers(&title).is_empty() {
+            return Some("featured_recording_occurrence_preview_match");
+        }
         return Some("named_version_preview_match");
     }
     // This tier dates a shared underlying recording, not the specific clean/promo cut.
@@ -292,10 +321,12 @@ pub(in super::super) async fn gather(
     let mut attempts = Vec::new();
     let mut admitted = 0;
     for &index in order {
-        if admitted == TRACK_LIMIT || cancelled.load(Ordering::Acquire) {
+        if admitted == TRACK_LIMIT + 3 || cancelled.load(Ordering::Acquire) {
             break;
         }
         let Some(local) = request.tracks.get(index) else { continue; };
+        let caption = copy_caption(local, &request.tracks);
+        let local = caption.as_ref();
         let (Some(title), Some(credits)) = (local.title.as_deref(), local_credit(local)) else {
             attempts.push(json!({"track":index,"status":"held","reason":"local_recording_metadata_or_filename_incompatible"}));
             continue;
@@ -308,6 +339,9 @@ pub(in super::super) async fn gather(
             attempts.push(json!({"track":index,"status":"held","reason":"missing_local_recording_source"}));
             continue;
         };
+        let single_base = single_version_base(title);
+        let guest = credits.len() == 2 && qualifiers(title).is_empty();
+        if admitted >= TRACK_LIMIT && single_base.is_none() && !guest { continue; }
         // The identity recapture is itself bounded even when a source changed.
         admitted += 1;
         if super::super::RecordingSource::capture(&source.path)
@@ -318,7 +352,7 @@ pub(in super::super) async fn gather(
             attempts.push(json!({"track":index,"status":"source_changed"}));
             continue;
         }
-        let mut searches = vec![without_billing(title)];
+        let mut searches = vec![without_billing(single_base.unwrap_or(title))];
         if let Some(base) = edit_base(title).or_else(|| backing_base(title)) {
             if base != searches[0] {
                 searches.push(base);
@@ -327,12 +361,16 @@ pub(in super::super) async fn gather(
         let mut rows = Vec::new();
         let mut catalog_receipts = Vec::new();
         let mut lookups = Vec::new();
-        for title in searches {
+        let mut queries = searches.into_iter().map(|title| (title, "us")).collect::<Vec<_>>();
+        if guest { queries.push((without_billing(title), "de")); }
+        for (title, country) in queries {
+            if country != "us" && (lookups.iter().any(|r: &Value| r["status"] == "unavailable")
+                || rows.iter().any(|row| compatible(local,row).is_some())) { continue; }
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
             let term = format!("{} {title}", credits[0]);
-            let query = [("term",term.as_str()),("entity","song"),("country","us"),("limit","100")];
+            let query = [("term",term.as_str()),("entity","song"),("country",country),("limit","100")];
             let found = {
                 match interlude_program::discover_receipted(services,"search",&query).await {
                     Ok(response) => {
@@ -408,7 +446,9 @@ pub(in super::super) async fn gather(
                     let date = row.release_date.get(..10).unwrap();
                     let allowed_year = year(&row.release_date).unwrap();
                     super::super::album_first::bind_year_context(&mut context, source, &allowed_year,
-                        super::super::album_first::OrdinaryYearKind::LicensedRecording,
+                        if matches!(compatible(local,row),Some("single_version_underlying_preview_match" | "featured_recording_occurrence_preview_match")) {
+                            super::super::album_first::OrdinaryYearKind::LicensedOccurrence
+                        } else { super::super::album_first::OrdinaryYearKind::LicensedRecording },
                         json!({"provider":"apple","sourceId":row.track_id.to_string(),
                             "collectionId":row.collection_id.to_string(),"date":date,"proof":compatible(local,row)}),
                         json!({"catalogReceipts":catalog_receipts,"previewReceipt":preview_receipt}), services.cache);
@@ -431,7 +471,7 @@ pub(in super::super) async fn gather(
         attempts.push(json!({"track":index,"status":if checks.iter().any(|v|v["status"]=="preview_match"){"context_found"}else{"held"},
             "compatibleRows":rows.len(),"lookups":lookups,"checks":checks}));
     }
-    json!({"contexts":contexts,"styleContexts":style_contexts,"attempts":attempts,"scope":"bounded_not_exhaustive","trackLimit":TRACK_LIMIT,"previewLimit":PREVIEW_LIMIT})
+    json!({"contexts":contexts,"styleContexts":style_contexts,"attempts":attempts,"scope":"bounded_not_exhaustive","trackLimit":TRACK_LIMIT,"additionalVersionOrGuestLimit":3,"previewLimit":PREVIEW_LIMIT})
 }
 
 #[cfg(test)]
@@ -450,6 +490,31 @@ mod tests {
             "trackName":title,"artistName":artist,"collectionName":"Sessions","trackTimeMillis":seconds*1000.0,
             "releaseDate":"2003-10-28T07:00:00Z","previewUrl":"https://audio-ssl.itunes.apple.com/clip.m4a"})).unwrap()
     }
+    #[test]
+    fn numbered_guest_copy_requires_a_matching_sibling_and_its_own_audio_proof() {
+        let mut first = local("Naughty Girl","Beyoncé&Lil' Kim",227.918);
+        first.filename = Some("Beyoncé_Lil&#39; Kim-Naughty Girl".into());
+        let mut second = first.clone();
+        second.filename.as_mut().unwrap().push('1');
+        let provider = row("Naughty Girl (feat. Lil' Kim)","Beyoncé",227.847);
+        assert!(compatible(&second,&provider).is_none());
+        let caption = copy_caption(&second,std::slice::from_ref(&first));
+        assert_eq!(compatible(&caption,&provider),Some("featured_recording_occurrence_preview_match"));
+        assert!(compatible(&caption,&row("Naughty Girl (feat. Lil' Flip)","Beyoncé",227.847)).is_none());
+        first.artist = Some("Different Artist".into());
+        assert!(compatible(&copy_caption(&second,&[first]),&provider).is_none());
+    }
+
+    #[test]
+    fn single_version_year_requires_the_unqualified_recording_and_close_runtime() {
+        let file = local("Naughty Girl(Single Version)", "Beyoncé", 208.546);
+        let recording = row("Naughty Girl", "Beyoncé", 208.467);
+        assert_eq!(compatible(&file, &recording), Some("single_version_underlying_preview_match"));
+        assert!(compatible(&file, &row("Naughty Girl (Remix)", "Beyoncé", 208.467)).is_none());
+        assert!(compatible(&file, &row("Naughty Girl", "Another Singer", 208.467)).is_none());
+        assert!(compatible(&file, &row("Naughty Girl", "Beyoncé", 214.)).is_none());
+    }
+
     #[test]
     fn quality_four_backing_style_never_lends_vocal_dates_or_accepts_other_versions_or_credits() {
         let target=local("Glass Harbour (Official Instrumental with Background Vocals)","Arlen Lake & Mira Moss",200.2);

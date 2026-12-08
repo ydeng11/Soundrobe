@@ -624,6 +624,7 @@ async fn programme_year_reference_rejects_missing_wrong_field_value_and_stale_fi
     ] {
         let answer = Recommendation {
             track_years: vec![TrackYear {
+                confidence: None,
                 track: 0,
                 year: Some(year.into()),
                 interpretation: Some(interpretation.into()),
@@ -641,6 +642,7 @@ async fn programme_year_reference_rejects_missing_wrong_field_value_and_stale_fi
     }
     let answer = Recommendation {
         track_years: vec![TrackYear {
+                confidence: None,
             track: 0,
             year: Some("2017".into()),
             interpretation: Some(INTERPRETATION.into()),

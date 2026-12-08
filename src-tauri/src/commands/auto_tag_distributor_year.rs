@@ -208,14 +208,21 @@ pub(super) async fn fetch(
     fetch_receipted(client, url, query).await.map(|receipt| receipt.0)
 }
 
-async fn fetch_receipted(
+pub(super) async fn fetch_receipted(
     client: &reqwest::Client,
     url: reqwest::Url,
     query: &[(&str, &str)],
 ) -> Result<(Vec<u8>, u16, String), String> {
     let origin = url.origin();
-    let request = || client.get(url.clone()).query(query).timeout(Duration::from_secs(9));
-    let mut received = request().send().await;
+    let request = || async {
+        if url.host_str() == Some("musicbrainz.org") {
+            crate::state::providers::wait_for_musicbrainz(url.as_str()).await;
+        }
+        let request = client.get(url.clone());
+        let request = if query.is_empty() { request } else { request.query(query) };
+        request.timeout(Duration::from_secs(9)).send().await
+    };
+    let mut received = request().await;
     let retry_delay = match &received {
         Err(error) if error.is_timeout() || error.is_connect() => Some(Duration::from_secs(1)),
         Ok(response) if response.url().origin() == origin
@@ -228,7 +235,7 @@ async fn fetch_receipted(
     };
     if let Some(delay) = retry_delay {
         tokio::time::sleep(delay).await;
-        received = request().send().await;
+        received = request().await;
     }
     let mut response = received.map_err(|_| "request_failed")?;
     if response.url().origin() != origin {

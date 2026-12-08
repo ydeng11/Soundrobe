@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Album auto-tag suggests a year for review, without writing it, when a single-version or guest preview matches the file's audio, or when a distributor asset matches an instrumental. These dates identify the recording or a commercial release, not necessarily the edition you own. A year that other evidence holds as conflicting gets no such suggestion.
+- Album auto-tag can recover a named remix’s circulation year from a verified uploader and a one-track single’s genre from an archived iTunes listing with matching artwork.
+
+- Auto-tag continues album research when AcoustID disputes a recording. It can fill a supported album credit while the disputed recording ID stays held.
+
+- Auto-tag can share an agreed album artist across tracks. Sharing a genre or stored year requires agreement across distinct songs. A year discovered for a particular recording stays on the matched track. For missing positions it uses filename order and disc folders after catalogue matching.
+
+- Album auto-tag requests confidence alongside genre and year estimates, reports invalid structured responses, and discards truncated completions.
+- Auto-tag can separate joined performers using featured credits or locally supported artist identities and keep the ordered names in the performer list.
+- Auto-tag research can use a cited AI Overview from a matching Google result already displayed in an explicitly connected local browser session.
+
 - Auto-tag uses the artist folder for missing album credits in recognized library layouts. Compilation folders fall back to Various Artists when stronger album-credit evidence is unavailable.
 - Auto-tag review shows AI suggestions for missing fields and highlights confidence below 70%. Unsupported suggestions remain available for review while the field on disk stays unchanged.
 - Auto-tag performs metadata lookups in Soundrobe and sends the model structured requests with search tools disabled.

@@ -121,6 +121,61 @@ mod projection_tests {
     }
 
     #[test]
+    fn documented_track_year_requires_a_bound_occurrence_and_a_single_supported_year() {
+        let (groups, request, cache) = ordinary_fixture(2);
+        let input = &groups[0].tracks[0].bound;
+        let mut row = json!({"track":0,"title":"Single version"});
+        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::LicensedOccurrence,
+            json!({"provider":"apple","collectionId":"789","sourceId":"654"}),json!({"preview":"matched"}),&cache));
+        let mut scope = Scope::default();
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row.clone()])],&cache);
+        assert_eq!(scope.documented_track_year(0,false).map(|x|x.0),Some("2003"));
+        assert!(scope.documented_track_year(1,false).is_none(),"a sibling cannot borrow the matched excerpt");
+        let rival=ordinary_row(input,"2004",OrdinaryYearKind::RecordingProgram,&cache);
+        let mut conflict=Scope::default();
+        conflict.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row,rival])],&cache);
+        assert!(conflict.documented_track_year(0,false).is_none(),"different bound years need interpretation");
+    }
+
+    // A matched catalogue date proves the recording or a commercial occurrence, not the
+    // edition the library holds (the replay found 2003/2004 against library 2011/2017),
+    // so it may only be offered for review. A main-scope year decision that was held
+    // must keep the slot closed rather than be filled by this fallback.
+    #[test]
+    fn documented_year_is_a_review_suggestion_and_a_held_scoped_year_keeps_it_closed() {
+        let (groups, request, cache) = ordinary_fixture(1);
+        let input = &groups[0].tracks[0].bound;
+        let mut row = json!({"track":0,"title":"Single version"});
+        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::LicensedOccurrence,
+            json!({"provider":"apple","collectionId":"789","sourceId":"654"}),json!({"preview":"matched"}),&cache));
+        let mut scope = Scope::default();
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
+        let (year, url, suggestion) = scope.documented_year_suggestion(0, false, false).unwrap();
+        assert_eq!((year, url.as_str()), ("2003", "https://music.apple.com/album/789?i=654"));
+        let suggestion = serde_json::to_value(&suggestion).unwrap();
+        assert_eq!(suggestion["value"], "2003");
+        assert!(suggestion["confidence"].is_null(), "no model confidence is invented");
+        assert!(suggestion["explanation"].as_str().unwrap().contains(&url), "the reviewer can open the source");
+        assert!(scope.documented_year_suggestion(0, false, true).is_none(), "a held scoped decision stays held");
+    }
+
+    // Only an instrumental may use its own distributor program row; a vocal file must not
+    // take a date from a program row, and the Kuwo row is cited by its own id.
+    #[test]
+    fn distributor_program_year_is_offered_only_for_an_instrumental() {
+        let (groups, request, cache) = ordinary_fixture(1);
+        let input = &groups[0].tracks[0].bound;
+        let mut row = json!({"track":0,"sourceRowId":"59308461","title":"Song (Instrumental)","date":"2003-10-28"});
+        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::DistributorAsset,
+            json!({"provider":"kuwo","sourceRowId":"59308461","date":"2003-10-28"}),json!({"asset":"matched"}),&cache));
+        let mut scope = Scope::default();
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
+        assert!(scope.documented_year_suggestion(0, false, false).is_none(), "a vocal cannot use a program row");
+        let (year, url, _) = scope.documented_year_suggestion(0, true, false).unwrap();
+        assert_eq!((year, url.as_str()), ("2003", "https://www.kuwo.cn/play_detail/59308461"));
+    }
+
+    #[test]
     fn ordinary_year_cross_track_context_must_not_be_accepted() {
         let (groups, request, cache) = ordinary_fixture(3);
         let rows = vec![ordinary_row(&groups[0].tracks[0].bound,"2009",OrdinaryYearKind::DistributorCohort,&cache),
@@ -780,6 +835,33 @@ impl<'a> Scope<'a> {
         }
     }
 
+    // Only file-bound, producer-verified references enter this fallback. A different
+    // year on any other validated context for this file keeps the decision open.
+    pub(super) fn documented_track_year(&self, track: usize, instrumental: bool) -> Option<(&str, String)> {
+        let mut refs = self.references.iter().filter(|r| r.track == track && r.field == Field::Year);
+        let proof = refs.clone().find(|r| r.source["kind"] == "licensed-track-occurrence"
+            || instrumental && r.source["kind"] == "distributor-program")?;
+        let [value] = proof.values.as_slice() else { return None; };
+        if !refs.all(|r| r.values.as_slice() == proof.values.as_slice()) { return None; }
+        let url = if proof.source["provider"] == "apple" {
+            format!("https://music.apple.com/album/{}?i={}", proof.source["collectionId"].as_str()?, proof.source["sourceId"].as_str()?)
+        } else {
+            format!("https://www.kuwo.cn/play_detail/{}", proof.source["sourceRowId"].as_str()?)
+        };
+        Some((value, url))
+    }
+
+    // The proof dates the recording or a commercial occurrence, not the owned
+    // edition, so it is offered for review. A held main-scope decision stays held.
+    pub(super) fn documented_year_suggestion(&self, track: usize, instrumental: bool, scoped_decision: bool)
+        -> Option<(&str, String, fields::Suggestion)> {
+        if scoped_decision { return None; }
+        let (year, url) = self.documented_track_year(track, instrumental)?;
+        let explanation = format!("A catalogue date matched to this file's audio ({url}) dates the recording or a commercial release, not necessarily the edition you own.");
+        let suggestion = fields::Suggestion::model_estimate(Field::Year, json!(year), None, &explanation)?;
+        Some((year, url, suggestion))
+    }
+
     pub(super) fn add_ordinary_year_contexts(
         &mut self,
         groups: &'a [Group],
@@ -845,7 +927,7 @@ impl<'a> Scope<'a> {
             let interpretation: &'static [&'static str] = match receipt["source"]["kind"].as_str() {
                 Some("licensed-recording-year" | "recording-program-year") => &["recording-first-release"],
                 Some("circulation-recording-year") => &["documented-circulation"],
-                Some("public-commercial-report") => &["commercial-release"],
+                Some("public-commercial-report" | "licensed-track-occurrence") => &["commercial-release"],
                 Some("distributor-cohort-program-year" | "distributor-program") => &["program"],
                 _ => continue,
             };

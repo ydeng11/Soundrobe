@@ -18,7 +18,7 @@ fn gapless_mpeg_duration_ms(frame: &[u8; 180], bytes: u64, bitrate: u64) -> Opti
         || frame[2] & 0xfc != header
         || frame[3] & 0xc0 == 0xc0
         || &frame[36..44] != b"Info\0\0\0\x0f"
-        || &frame[156..160] != b"LAME"
+        || !(&frame[156..160] == b"LAME" || bitrate == 128_000 && &frame[156..160] == b"Lavc")
     {
         return None;
     }
@@ -737,6 +737,12 @@ mod tests {
         assert_eq!(gapless_mpeg_duration_ms(&frame, 3_353_285, 128_000), Some(209_516));
         assert_eq!(gapless_mpeg_duration_ms(&frame, 3_353_284, 128_000), None);
         assert_eq!(gapless_duration_ms(&frame, 3_353_285), None);
+        frame[156..160].copy_from_slice(b"Lavc");
+        assert_eq!(gapless_mpeg_duration_ms(&frame, 3_353_285, 128_000), Some(209_516),
+            "FFmpeg uses the same complete Info layout on the Summertime instrumental");
+        assert_eq!(gapless_mpeg_duration_ms(&frame, 3_353_284, 128_000), None);
+        frame[43] = 7;
+        assert_eq!(gapless_mpeg_duration_ms(&frame, 3_353_285, 128_000), None);
     }
 
     #[test]

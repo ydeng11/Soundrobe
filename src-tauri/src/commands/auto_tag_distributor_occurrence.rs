@@ -1315,16 +1315,20 @@ async fn gather_retail_layout(
     Ok(result)
 }
 
-fn distributor_marker(comment: Option<&str>, description: Option<&str>) -> bool {
+fn distributor_marker(comment: Option<&str>, description: Option<&str>, allow_english: bool) -> bool {
     let mut markers = [comment, description]
         .into_iter()
         .flatten()
         .filter(|value| !value.is_empty())
         .peekable();
-    markers.peek().is_some() && markers.all(|value| value == "酷我音乐")
+    markers.peek().is_some() && markers.all(|value| value == "酷我音乐" || allow_english && value.eq_ignore_ascii_case("kuwo"))
 }
 
 pub(super) fn distributor_file(local: &LocalTrack) -> bool {
+    distributor_program_file(local, false)
+}
+
+pub(super) fn distributor_program_file(local: &LocalTrack, allow_english_marker: bool) -> bool {
     local.musicbrainz_release_id.is_none()
         && local.discogs_release_id.is_none()
         && local
@@ -1333,7 +1337,7 @@ pub(super) fn distributor_file(local: &LocalTrack) -> bool {
             .as_ref()
             .and_then(|source| read_track_metadata_without_lyrics(&source.path).ok())
             .is_some_and(|track| {
-                distributor_marker(track.comment.as_deref(), track.description.as_deref())
+                distributor_marker(track.comment.as_deref(), track.description.as_deref(), allow_english_marker)
             })
 }
 
@@ -4021,15 +4025,18 @@ mod tests {
 
     #[test]
     fn distributor_provenance_handles_the_flac_description_and_escaped_search_snippet() {
-        assert!(distributor_marker(None, Some("酷我音乐")));
-        assert!(distributor_marker(Some("酷我音乐"), None));
-        assert!(distributor_marker(Some("酷我音乐"), Some("酷我音乐")));
-        assert!(!distributor_marker(None, None));
+        assert!(distributor_marker(None, Some("酷我音乐"), false));
+        assert!(distributor_marker(Some("酷我音乐"), None, false));
+        assert!(distributor_marker(Some("酷我音乐"), Some("酷我音乐"), false));
+        assert!(!distributor_marker(None, None, false));
         assert!(!distributor_marker(
             Some("Another distributor"),
-            Some("酷我音乐")
+            Some("酷我音乐"), false
         ));
-        assert!(!distributor_marker(None, Some("酷我音乐 (edited)")));
+        assert!(!distributor_marker(None, Some("酷我音乐 (edited)"), false));
+        assert!(distributor_marker(Some("kuwo"), None, true));
+        assert!(!distributor_marker(Some("kuwo"), None, false));
+        assert!(!distributor_marker(Some("kuwo"), Some("other"), true));
         assert_eq!(description(r"A\u0026B"), description("A&amp;B"));
         assert_eq!(description(r"A\\u0026B"), description("A&amp;B"));
         assert_ne!(description(r"A\u0027B"), description("A'B"));

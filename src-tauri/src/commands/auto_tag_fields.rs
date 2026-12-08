@@ -53,7 +53,7 @@ impl Field {
         }
     }
 
-    fn valid(self, value: &Value) -> bool {
+    pub(super) fn valid(self, value: &Value) -> bool {
         match self {
             Self::DiscNumber | Self::TrackNumber => value
                 .as_u64()
@@ -151,7 +151,8 @@ pub(super) struct Suggestion {
 
 impl Suggestion {
     pub(super) fn model_estimate(field: Field, value: Value, confidence: Option<f64>, explanation: &str) -> Option<Self> {
-        let valid = field.valid(&value)
+        let valid = confidence.is_none_or(|score| (0.0..=1.0).contains(&score))
+            && field.valid(&value)
             && (!value.is_string() || super::llm_string(Some(&value)).is_some());
         valid.then(|| Self {
             value,
@@ -236,14 +237,14 @@ pub struct FieldReviewResult {
     pub(super) field: Field,
     pub(super) status: &'static str,
     pub(super) reason: &'static str,
-    value: Option<Value>,
+    pub(super) value: Option<Value>,
     sources: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     research: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    origin: Option<PolicyOrigin>,
+    pub(super) origin: Option<PolicyOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     suggestion: Option<Suggestion>,
 }
@@ -251,6 +252,7 @@ pub struct FieldReviewResult {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum PolicyOrigin {
+    PublicSourceEstimate,
     ProviderMatch,
     AiSelectedEdition,
     LibraryInference,
@@ -429,6 +431,17 @@ pub(super) async fn review_album_with_policy(
     queue: &WriteQueue,
     cancelled: &AtomicBool,
 ) -> Result<AutoTagRunResult, ApiError> {
+    review_album_with_performers(album, request, policy, None, queue, cancelled).await
+}
+
+pub(super) async fn review_album_with_performers(
+    album: &Path,
+    request: FieldReviewRequest,
+    policy: &PolicyValues,
+    performers: Option<&super::LookupRequest>,
+    queue: &WriteQueue,
+    cancelled: &AtomicBool,
+) -> Result<AutoTagRunResult, ApiError> {
     if request.apply {
         queue.admit_album(album)?;
     }
@@ -465,15 +478,20 @@ pub(super) async fn review_album_with_policy(
     }
     let mut decisions = Vec::new();
     let mut writes = Vec::new();
+    let mut diagnostics = Vec::new();
     for (name, path) in names {
         super::check_cancelled(cancelled)?;
-        let source = Field::ALL
+        let track = read_track_metadata_without_lyrics(&path)?;
+        let separate_tags = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+            matches!(ext.to_ascii_lowercase().as_str(), "flac" | "wav" | "mp3" | "ogg" | "opus" | "m4a" | "mp4"));
+        let credits = performers.filter(|_| separate_tags)
+            .and_then(|context| super::joined_credit::proposal(&track, context));
+        let source = (credits.is_some() || Field::ALL
             .iter()
-            .any(|field| by_file.contains_key(&(name.as_str(), *field)) || policy.contains_key(&(name.clone(), *field)))
+            .any(|field| by_file.contains_key(&(name.as_str(), *field)) || policy.contains_key(&(name.clone(), *field))))
             .then(|| RecordingSource::capture(&path))
             .transpose()?;
         let hash = source.as_ref().map_or("", RecordingSource::content_sha256);
-        let track = read_track_metadata_without_lyrics(&path)?;
         let mut indices = Vec::new();
         for field in Field::ALL {
             let present = field.present(&track);
@@ -533,18 +551,18 @@ pub(super) async fn review_album_with_policy(
             }
             decisions.push(decision);
         }
-        if !indices.is_empty() {
+        if !indices.is_empty() || credits.is_some() {
             writes.push((
                 path,
                 source.expect("corroborated fields have a bound source"),
-                indices,
+                indices, credits, track,
             ));
         }
     }
     let mut written = 0;
     if request.apply && !writes.is_empty() {
         checkpoint_evidence(json!({"fieldReview": decisions})).map_err(ApiError::Message)?;
-        for (path, source, indices) in writes {
+        for (path, source, indices, credits, original) in writes {
             if cancelled.load(Ordering::Acquire) {
                 for index in indices {
                     decisions[index].status = "held";
@@ -560,6 +578,12 @@ pub(super) async fn review_album_with_policy(
                 row.field.set(&mut patch, value);
                 expected.push((row.field, value.clone()));
             }
+            let receipt = credits.as_ref().map(|names| json!({"stage":"structured_track_credits",
+                "fileName":path.file_name().and_then(|name|name.to_str()),"inputSha256":source.content_sha256(),"before":original.artists,
+                "artists":names,"source":"local_joined_performer_credit"}));
+            if let Some(names) = &credits {
+                patch.artists = Patch::Value(crate::commands::mutations::StringList::Many(names.clone()));
+            }
             let result = write_track_queued_guarded(
                 queue,
                 path,
@@ -573,11 +597,15 @@ pub(super) async fn review_album_with_policy(
                             "a field is already present in the bound source".into(),
                         ));
                     }
-                    Ok(expected)
+                    if credits.is_some() && (before.artists != original.artists || before.artist != original.artist
+                        || before.title != original.title || before.album != original.album) {
+                        return Err(ApiError::Message("joined performer credit changed before write".into()));
+                    }
+                    Ok((expected, credits, before.artist))
                 },
-                |target, _, expected| {
+                |target, _, (expected, credits, display)| {
                     let after = read_track_metadata_without_lyrics(target)?;
-                    if expected
+                    if credits.as_ref().is_none_or(|names| after.artists == *names && after.artist == display) && expected
                         .into_iter()
                         .all(|(field, value)| field.value(&after) == value)
                     {
@@ -590,6 +618,11 @@ pub(super) async fn review_album_with_policy(
                 },
             )
             .await;
+            if let Some(mut receipt) = receipt {
+                receipt["status"] = json!(if result.is_ok() { "applied" } else { "write_failed" });
+                if let Err(error) = &result { receipt["error"] = json!(error.to_string()); }
+                diagnostics.push(receipt);
+            }
             if result.is_ok() {
                 written += 1;
             }
@@ -615,6 +648,7 @@ pub(super) async fn review_album_with_policy(
             .into(),
         ),
         field_review: decisions,
+        diagnostics,
         ..AutoTagRunResult::default()
     })
 }

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     sync::OnceLock,
     time::Duration,
@@ -28,6 +28,34 @@ pub(super) struct CatalogEvidence {
     pub(super) request: Option<LookupRequest>,
     pub(super) candidates: Vec<AlbumCandidate>,
     pub(super) attempts: Vec<super::ProviderAttempt>,
+    pub(super) recording_conflicts: BTreeSet<PathBuf>,
+}
+
+impl CatalogEvidence {
+    pub(super) fn capture_recording_conflicts(
+        &mut self,
+        request: &mut LookupRequest,
+        evidence: &crate::commands::auto_tag_acoustid::AcoustidEvidence,
+    ) -> Result<(), crate::error::ApiError> {
+        // The resolver emits rows in source order. A basename alone cannot
+        // distinguish identically named files on two discs.
+        if request.tracks.len() != evidence.track_matches.len() {
+            return Err(crate::error::ApiError::Message("AcoustID track coverage changed".into()));
+        }
+        for (track, row) in request.tracks.iter_mut().zip(&evidence.track_matches) {
+            if !matches!(row.reason.as_deref(), Some("recording_audio_conflict" | "duplicate_comparison_incomplete")) {
+                continue;
+            }
+            let source = track.source.as_ref()
+                .filter(|s| s.path.file_name().and_then(|n| n.to_str()) == Some(row.file_name.as_str()))
+                .ok_or_else(|| crate::error::ApiError::Message("AcoustID conflict lost its file binding".into()))?;
+            self.recording_conflicts.insert(source.path.clone());
+            // A captured ID on this file cannot seed independent catalogue
+            // research. This changes only the in-memory lookup input.
+            track.musicbrainz_track_id = None;
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct FieldEvidence {
@@ -94,6 +122,8 @@ mod single_program;
 
 #[path = "auto_tag_linked_single.rs"]
 mod linked_single;
+#[path = "auto_tag_public_single.rs"]
+pub(super) mod public_single;
 #[path = "auto_tag_catalog_single_year.rs"]
 mod catalog_single_year;
 

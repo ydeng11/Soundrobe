@@ -36,7 +36,7 @@ async fn per_track_year_requires_its_own_interpretation_and_basis() {
     let root=super::super::tests::temp_root();let album=root.join("Lead/Sessions");let queue=WriteQueue::default();
     make_track(&queue,&album,"Song","Sessions","Lead",1,false).await;
     let(groups,_)=inventory(&album,&queue).unwrap();
-    let row=|interpretation:Option<&str>,basis:Option<&str>|TrackYear{track:0,year:Some("2021".into()),interpretation:interpretation.map(Into::into),basis:basis.map(Into::into),reference:None};
+    let row=|interpretation:Option<&str>,basis:Option<&str>|TrackYear{confidence:None,track:0,year:Some("2021".into()),interpretation:interpretation.map(Into::into),basis:basis.map(Into::into),reference:None};
     for value in [row(None,None),row(Some("program"),Some(" ")),row(Some("unknown"),Some("A dated compatible program"))]{
         assert!(track_year_estimate(&value,Some("Sessions"),&groups).is_none(),"a value alone cannot masquerade as a contextual estimate");
     }
@@ -124,7 +124,7 @@ async fn backing_style_held_preview_reaches_ordinary_model_as_unverified_genre_l
         assert!(!public.contains(private),"classification lead must not expose private proof or authorize dates/positions: {private}");
     }
     assert_eq!(answer.track_genres[0].genre.as_deref(),Some("Pop"));
-    assert!(answer.track_years.is_empty()&&answer.year.is_none()&&answer.disc_order.is_empty()&&answer.candidate.is_none(),"style research creates no dates, positions or edition choice");
+    assert!(answer.track_years.is_empty()&&answer.year.is_none()&&answer._disc_order.is_empty()&&answer.candidate.is_none(),"style research creates no dates, positions or edition choice");
     assert!(answer.scoped_estimates.is_empty(),"unverified leads cannot become native reference authority");
 }
 
@@ -823,7 +823,7 @@ async fn lone_second_cd_preserves_its_incomplete_context_and_embedded_release_id
     assert!(server.join().unwrap().iter().all(|request| !request.starts_with("POST ")),
         "disabled remote lookup takes precedence over the :online model setting");
     let tags = read_track_metadata_without_lyrics(&path).unwrap();
-    assert_eq!(tags.disc_number, None, "{:?}", report.field_review);
+    assert_eq!(tags.disc_number, Some(2), "CD 02 supplies a local position: {:?}", report.field_review);
     assert_eq!(tags.musicbrainz_album_id.as_deref(), Some(MB));
     assert_eq!(tags.discogs_release_id.as_deref(), Some("42"));
 }
@@ -1299,7 +1299,7 @@ async fn tied_groups_keep_local_order_and_genre_but_hold_unsupported_years() {
             .count(),
         1
     );
-    for (path, disc) in [(a, 2), (b, 1)] {
+    for (path, disc) in [(a, 1), (b, 2)] {
         let tags = read_track_metadata_without_lyrics(&path).unwrap();
         assert_eq!(tags.disc_number, Some(disc), "{:?}", result.field_review);
         assert_eq!(tags.year,None,"a model album year without a bound source must remain held");
@@ -3175,7 +3175,7 @@ async fn review_repair_selected_provider_field(field: Field) {
             OrdinaryYearKind::DistributorAsset,json!({"provider":"kuwo","releaseId":"1234","sourceRowId":"987","date":"2016-01-17"}),
             json!({"native":"validated asset fixture"}),&cache));
     }
-    let result=apply(&album,&request,&field_sources::CatalogEvidence{request:Some(request.clone()),candidates,attempts:vec![]},
+    let result=apply(&album,&request,&field_sources::CatalogEvidence{request:Some(request.clone()),candidates,..Default::default()},
         &AutoTagConfig{album_first_fallback:true,remote_lookup_enabled:Some(true),discogs_enabled:Some(true),llm_api_key:Some("test-only".into()),
             llm_base_url:Some(format!("{base}/v1")),llm_provider:Some("openai".into()),llm_model:Some("scripted/album-first:online".into()),..Default::default()},
         AutoTagServices{providers:&providers,cache:&cache,queue:&queue,alias_file:&root.join("aliases.json")},&AtomicBool::new(false),None,starting).await.unwrap();
@@ -4039,4 +4039,539 @@ async fn ordinary_model_keeps_unsupported_xo_year_and_low_genre_visible_without_
         assert_eq!(json!(row)["suggestion"]["lowConfidence"], true);
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn postverify_joined_xo_repairs_only_the_performer_list() {
+    for album_first_fallback in [false, true] {
+        let root = super::super::tests::temp_root();
+        let library = root.join("Library");
+        let album = library.join("Beyoncé/XO (Cella Remix)");
+        let queue = WriteQueue::default();
+        let path = make_track(&queue, &album, "XO", "XO (Cella Remix)", "Cella&Beyoncé", 1, true).await;
+        write_track_queued(&queue, path.clone(), serde_json::from_value(json!({
+            "artists":["Cella&Beyoncé"],"discNumber":1,"trackNumber":1,"year":"2009","genre":"Pop"
+        })).unwrap()).await.unwrap();
+        crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
+        let before = read_track_metadata_without_lyrics(&path).unwrap();
+        let audio = crate::commands::mutations::track_payload_digest(&path).unwrap();
+        let cache = CacheState::new_in(root.join("cache"));
+        assert!(cache.initialize(None));
+        let providers = ProviderState::new();
+        let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled: Some(false), ..Default::default() };
+        resolve_and_apply_album(&album, &config, AutoTagServices { providers:&providers, cache:&cache, queue:&queue,
+            alias_file:&root.join("aliases.json") }, &AtomicBool::new(false), |_,_|{}, |_,_,_|{}).await.unwrap();
+        let after = read_track_metadata_without_lyrics(&path).unwrap();
+        assert_eq!(after.artists, ["Beyoncé","Cella"]);
+        assert_eq!(after.artist, before.artist);
+        assert_eq!(after.discogs_release_id, before.discogs_release_id);
+        assert_eq!(after.musicbrainz_album_id, before.musicbrainz_album_id);
+        assert_eq!(after.album_artist.as_deref(), Some("Beyoncé"));
+        assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(), audio);
+    }
+}
+
+#[tokio::test]
+async fn postverify_track_year_score_survives_a_legacy_estimate_without_suggestions() {
+    let (answer, receipt) = final_completion_fixture(json!({
+        "candidate": null, "selectionReason": null, "genre": null, "year": null,
+        "discOrder": [], "trackGenres": [], "albumCredit": null,
+        "trackYears": [{"track": 0, "year": "2014", "confidence": 0.62,
+            "interpretation": "recording-first-release", "basis": "Estimated date"}]
+    }).to_string()).await;
+    assert_eq!(receipt["yearEstimates"][0]["confidence"], 0.62);
+    assert_eq!(answer.track_years[0].year.as_deref(), Some("2014"));
+}
+
+#[tokio::test]
+async fn postverify_estimate_scores_reach_held_fields_without_authorizing_writes() {
+    let root = super::super::tests::temp_root();
+    let album = root.join("Lead/Sessions");
+    let queue = WriteQueue::default();
+    let path = make_track(&queue,&album,"Song","Sessions","Lead",1,false).await;
+    write_track_queued(&queue,path.clone(),serde_json::from_value(json!({
+        "albumArtist":"Lead","trackNumber":1,"discNumber":1
+    })).unwrap()).await.unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (base,stop,server) = super::super::collection_tests::review_fixture_server(|request| {
+        let body = if request.starts_with("POST /v1/chat/completions ") {
+            let wire: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(wire["response_format"]["json_schema"]["strict"], true);
+            let schema = &wire["response_format"]["json_schema"]["schema"];
+            let answer = json!({"candidate":null,"selectionReason":null,"albumCredit":null,"discOrder":[],
+                "genre":"Soul","genreConfidence":0.70,"trackGenres":[],"year":null,"yearConfidence":null,"suggestions":[],"trackYears":[
+                    {"track":0,"year":"2014","confidence":0.69,"interpretation":"program","basis":"Estimated program date"}]});
+            assert!(jsonschema::validator_for(schema).unwrap().is_valid(&answer));
+            reply(answer)
+        } else { json!({"count":0,"artists":[],"releases":[],"results":[],"pagination":{"pages":0}}).to_string() };
+        ("200 OK".into(),body)
+    });
+    let result = run(&root,&album,&queue,&base).await;
+    drop(stop);
+    assert_eq!(server.join().unwrap().iter().filter(|r|r.starts_with("POST ")).count(),1);
+    for (field,score,low) in [(Field::Genre,0.70,false),(Field::Year,0.69,true)] {
+        let row = result.field_review.iter().find(|r|r.field==field).unwrap();
+        assert_eq!(row.status,"held");
+        assert_eq!(json!(row)["suggestion"]["confidence"], score);
+        assert_eq!(json!(row)["suggestion"]["lowConfidence"], low);
+    }
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn album_conventions_share_tagged_fields_and_reserve_existing_positions() {
+    for album_first_fallback in [false, true] {
+        let root = super::super::tests::temp_root();
+        let album = root.join("Library/Collection");
+        let queue = WriteQueue::default();
+        let mut files = Vec::new();
+        for (index, title) in ["Alpha", "Beta", "Gamma"].into_iter().enumerate() {
+            files.push(make_track(&queue, &album, title, "Collection", title, (index+1) as u32, false).await);
+        }
+        for (index, patch) in [
+            (0, json!({"genre":"Soul","year":"2012","albumArtist":"Various Artists","trackNumber":2,"discNumber":1})),
+            (1, json!({"genre":"Jazz","year":"2012"})),
+        ] {
+            write_track_queued(&queue, files[index].clone(), serde_json::from_value(patch).unwrap()).await.unwrap();
+        }
+        let cache = CacheState::new_in(root.join("cache"));
+        assert!(cache.initialize(None));
+        let providers = ProviderState::new();
+        let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled:Some(false), ..Default::default() };
+        let cancelled = AtomicBool::new(false);
+        let run = || resolve_and_apply_album(&album, &config,
+            AutoTagServices { providers:&providers, cache:&cache, queue:&queue, alias_file:&album },
+            &cancelled, |_,_|{}, |_,_,_|{});
+        run().await.unwrap();
+        for (i, path) in files.iter().enumerate() {
+            let tags = read_track_metadata_without_lyrics(path).unwrap();
+            assert_eq!(tags.year.as_deref(), Some("2012"), "mode {album_first_fallback}, track {i}");
+            assert_eq!(tags.album_artist.as_deref(), Some("Various Artists"));
+            assert_eq!(tags.track_number, Some([2,1,3][i]));
+            assert_eq!(tags.disc_number, Some(1));
+            assert_eq!(tags.genre.as_deref(), [Some("Soul"),Some("Jazz"),None][i]);
+        }
+        assert_eq!(run().await.unwrap().written, 0);
+    }
+}
+
+#[tokio::test]
+async fn album_conventions_share_only_accepted_current_run_fields_across_disc_groups() {
+    let root = super::super::tests::temp_root();
+    let album = root.join("Artist/Collection");
+    let queue = WriteQueue::default();
+    let target = make_track(&queue, &album.join("CD 1"), "First", "Collection", "Guest", 1, false).await;
+    let donor = make_track(&queue, &album.join("CD 2"), "Last", "Collection", "Artist", 2, false).await;
+    let other = make_track(&queue, &album.join("CD 2"), "Other", "Collection", "Artist", 3, false).await;
+    write_track_queued(&queue, other, serde_json::from_value(json!({"genre":"Soul"})).unwrap()).await.unwrap();
+    let (groups, _) = inventory(&album, &queue).unwrap();
+    let mut policies: Vec<_> = groups.iter().map(|_| PolicyValues::new()).collect();
+    let donor_index = groups.iter().position(|group| group.path == donor.parent().unwrap()).unwrap();
+    let source = groups[donor_index].tracks.iter().find(|t| t.bound.path.file_name() == donor.file_name()).unwrap();
+    put(&mut policies[donor_index], source, Field::Genre, json!("Soul"), PolicyOrigin::ProviderMatch, "catalog:test");
+    put(&mut policies[donor_index], source, Field::Year, json!("2013"), PolicyOrigin::ProviderMatch, "catalog:test");
+    policies[donor_index].get_mut(&(name(source).into(),Field::Year)).unwrap().input_sha256 = "stale".into();
+
+    conventions::extend(&groups, &mut policies, &[], &[], &queue, &AtomicBool::new(false)).await.unwrap();
+    let target_index = groups.iter().position(|group| group.path == target.parent().unwrap()).unwrap();
+    let applied = fields::review_album_with_policy(&groups[target_index].path,
+        fields::FieldReviewRequest {apply:true, observations:vec![]}, &policies[target_index],
+        &queue, &AtomicBool::new(false)).await.unwrap();
+    let tags = read_track_metadata_without_lyrics(&target).unwrap();
+    assert_eq!(tags.genre.as_deref(), Some("Soul"));
+    assert_eq!(tags.year, None);
+    assert!(applied.field_review.iter().any(|row| row.field == Field::Genre
+        && row.origin == Some(PolicyOrigin::LibraryInference)));
+}
+
+#[tokio::test]
+async fn album_conventions_reserve_positions_from_current_run_corroboration() {
+    let root = super::super::tests::temp_root();
+    let folder = root.join("Album");
+    let queue = WriteQueue::default();
+    let first = make_track(&queue, &folder, "A", "Album", "Artist", 1, false).await;
+    let last = make_track(&queue, &folder, "Z", "Album", "Artist", 2, false).await;
+    let hash = RecordingSource::capture(&last).unwrap();
+    let mut observations = vec![];
+    for (field, value) in [(Field::TrackNumber, 1), (Field::DiscNumber, 5)] {
+        for authority in ["first", "second"] {
+            observations.push(fields::Observation { file_name:"Z.wav".into(),
+                input_sha256:hash.content_sha256().into(), field, value:json!(value),
+                authority:authority.into(), source:format!("https://example.test/{authority}"), scope:field.scope() });
+        }
+    }
+    let mut policy = PolicyValues::new();
+    ordinary_conventions(&folder, &mut policy, &observations, &[], &queue, &AtomicBool::new(false)).await.unwrap();
+    fields::review_album_with_policy(&folder, fields::FieldReviewRequest{apply:true, observations},
+        &policy, &queue, &AtomicBool::new(false)).await.unwrap();
+    let first = read_track_metadata_without_lyrics(&first).unwrap();
+    assert_eq!((first.track_number, first.disc_number), (Some(2),Some(5)));
+}
+
+#[tokio::test]
+async fn lost_yo_mind_conflict_keeps_recording_id_held_during_album_research() {
+    const DISPUTED: &str = "11111111-1111-4111-8111-111111111111";
+    const CLEAN: &str = "22222222-2222-4222-8222-222222222222";
+    for album_first_fallback in [true, false] {
+        let root = super::super::tests::temp_root();
+        let album = root.join("Library/B'Day (Deluxe Edition)");
+        let queue = WriteQueue::default();
+        let lost = make_track(
+            &queue,
+            &album,
+            "Lost Yo Mind",
+            "B'Day (Deluxe Edition)",
+            "Beyoncé",
+            4,
+            false,
+        )
+        .await;
+        let listen = make_track(
+            &queue,
+            &album,
+            "Listen",
+            "B'Day (Deluxe Edition)",
+            "Beyoncé feat. Guest",
+            7,
+            false,
+        )
+        .await;
+        let clean = make_track(
+            &queue,
+            &album,
+            "Flaws and All",
+            "B'Day (Deluxe Edition)",
+            "Beyoncé",
+            10,
+            false,
+        )
+        .await;
+        write_track_queued(
+            &queue,
+            listen.clone(),
+            serde_json::from_value(json!({"albumArtist":"Beyoncé","musicbrainzTrackId":DISPUTED})).unwrap(),
+        )
+        .await
+        .unwrap();
+        let payload = crate::commands::mutations::track_payload_digest(&lost).unwrap();
+        let (base, stop, server) = super::super::collection_tests::review_fixture_server(
+            |request| {
+                if request.starts_with("POST /v1/chat/completions ") {
+                    return ("200 OK".into(), reply(json!({"candidate":null,"albumCredit":null,"genre":null,"year":null,
+                        "discOrder":[],"trackGenres":[],"trackYears":[]})));
+                }
+                let body = if request.starts_with("POST /lookup ") {
+                    let id = if request.contains("duration=10") {
+                        CLEAN
+                    } else {
+                        DISPUTED
+                    };
+                    json!({"status":"ok","results":[{"score":0.99,"recordings":[{"id":id}]}]})
+                } else if request.contains(&format!("/mb/recording/{CLEAN}")) {
+                    json!({"id":CLEAN,"title":"Flaws and All","length":10000,"artist-credit":[{"name":"Beyoncé"}]})
+                } else if request.contains("/mb/recording/") {
+                    json!({"id":DISPUTED,"title":"Listen","length":5000,"artist-credit":[{"name":"Beyoncé"}]})
+                } else {
+                    json!({"artists":[],"releases":[],"artist-count":0,"release-count":0,"results":[],"pagination":{"pages":0}})
+                };
+                ("200 OK".into(), body.to_string())
+            },
+        );
+        let providers = ProviderState::at(
+            ProviderState::new().http(),
+            &format!("{base}/mb"),
+            &format!("{base}/dg"),
+        );
+        let client =
+            crate::infra::acoustid::AcoustidClient::at(providers.http(), format!("{base}/lookup"));
+        let cache = CacheState::new_in(root.join("cache"));
+        assert!(cache.initialize(None));
+        let fpcalc = root.join("fpcalc");
+        super::super::tests::fake_fpcalc(&fpcalc);
+        std::fs::write(&fpcalc, r#"#!/bin/sh
+for f do :; done
+case "$f" in *Listen.wav) n=7;; *All.wav) n=10;; *) n=4;; esac
+if [ "$2" = "-raw" ]; then printf '{"fingerprint":[1,2,3]}'; else printf '{"duration":%s,"fingerprint":"fixture"}' "$n"; fi
+"#).unwrap();
+        let config = AutoTagConfig {
+            album_first_fallback,
+            remote_lookup_enabled: Some(true),
+            acoustid_enabled: Some(true),
+            acoustid_api_key: Some("fixture".into()),
+            discogs_enabled: Some(false),
+            llm_api_key: album_first_fallback.then(|| "test-only".into()),
+            llm_base_url: Some(format!("{base}/v1")),
+            llm_provider: Some("openai".into()),
+            llm_model: Some("scripted/album-first".into()),
+            ..Default::default()
+        };
+        let services = AutoTagServices {
+            providers: &providers,
+            cache: &cache,
+            queue: &queue,
+            alias_file: &root.join("aliases"),
+        };
+        let cancel = AtomicBool::new(false);
+        let result = resolve_album_with_sources(
+            &album,
+            &config,
+            services,
+            &cancel,
+            None,
+            |_| Ok(()),
+            Some((&client, &fpcalc)),
+            |_, _| {},
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+        drop(stop);
+        let requests = server.join().unwrap();
+        if album_first_fallback {
+            let packets: Vec<_> = requests.iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).collect();
+            assert!(!packets.is_empty(), "album-level model research must run");
+            assert!(packets.iter().all(|r| !r.contains(DISPUTED)), "a disputed ID cannot seed model research");
+        }
+        let donor = read_track_metadata_without_lyrics(&listen).unwrap();
+        assert_eq!(donor.musicbrainz_track_id.as_deref(), Some(DISPUTED), "captured IDs are preserved on disk");
+        let acoustic = result
+            .diagnostics
+            .iter()
+            .find(|d| d["stage"] == "acoustid")
+            .unwrap();
+        assert!(
+            acoustic["trackMatches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["fileName"] == "Lost Yo Mind.wav"
+                    && r["reason"] == "recording_audio_conflict"),
+            "fixture must actually dispute this file"
+        );
+        let tags = read_track_metadata_without_lyrics(&lost).unwrap();
+        assert_eq!(
+            tags.album_artist.as_deref(),
+            Some("Beyoncé"),
+            "a shared album credit is independent of the disputed recording"
+        );
+        assert!(result
+            .field_review
+            .iter()
+            .any(|r| r.file_name == "Lost Yo Mind.wav"
+                && r.field == Field::AlbumArtist
+                && r.status == "applied"));
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.starts_with("GET /mb/") && !r.contains("/recording/")),
+            "album catalogue research must continue"
+        );
+        assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
+        assert_eq!(result.reason_code.as_deref(), Some("recording_conflict"));
+        assert_eq!(tags.musicbrainz_track_id, None);
+        assert_eq!(tags.musicbrainz_album_id, None);
+        assert_eq!(
+            (tags.genre, tags.year),
+            (None, None),
+            "no independent genre or year was supplied"
+        );
+        let sibling = read_track_metadata_without_lyrics(&clean).unwrap();
+        assert_eq!(sibling.album_artist.as_deref(), Some("Beyoncé"));
+        if !album_first_fallback {
+            assert!(result.diagnostics.iter().any(|row| row["stage"] == "superseded_recording_receipts"
+                && row["receipts"].as_array().is_some_and(|receipts| receipts.iter()
+                    .any(|receipt| receipt["accepted"]["musicbrainzTrackId"] == CLEAN))),
+                "the original acoustic proof remains auditable after the album credit write");
+            for receipt in &result.core_receipts {
+                receipt.validate_current(receipt.path()).expect("terminal publication must accept every returned recording receipt");
+            }
+            assert_eq!(
+                sibling.musicbrainz_track_id.as_deref(),
+                Some(CLEAN),
+                "a verified unrelated recording keeps its own ID"
+            );
+        }
+        assert_eq!(tags.title.as_deref(), Some("Lost Yo Mind"));
+        assert_eq!(
+            crate::commands::mutations::track_payload_digest(&lost).unwrap(),
+            payload
+        );
+    }
+}
+
+#[tokio::test]
+async fn album_conventions_summertime_keeps_a_recording_program_year_on_its_matched_cut() {
+    let root = super::super::tests::temp_root();
+    let album = root.join("Summertime");
+    let queue = WriteQueue::default();
+    let donor = make_track(
+        &queue,
+        &album,
+        "Summertime (A Capella)",
+        "Summertime",
+        "Beyoncé",
+        1,
+        false,
+    )
+    .await;
+    let instrumental = make_track(
+        &queue,
+        &album,
+        "Summertime (Album Version Instrumental)",
+        "Summertime",
+        "Beyoncé",
+        2,
+        false,
+    )
+    .await;
+    let remix = make_track(
+        &queue,
+        &album,
+        "Summertime (Remix)",
+        "Summertime",
+        "Beyoncé feat. Ghostface Killah",
+        3,
+        false,
+    )
+    .await;
+    for pass in 0..2 {
+        let (groups, _) = inventory(&album, &queue).unwrap();
+        let mut policy = PolicyValues::new();
+        if pass == 0 {
+            let matched = groups[0]
+                .tracks
+                .iter()
+                .find(|t| t.bound.path.file_name() == donor.file_name())
+                .unwrap();
+            put(
+                &mut policy,
+                matched,
+                Field::Year,
+                json!("2003"),
+                PolicyOrigin::ModelEstimate,
+                "model:track-year",
+            );
+        }
+        ordinary_conventions(
+            &album,
+            &mut policy,
+            &[],
+            &[],
+            &queue,
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        fields::review_album_with_policy(
+            &album,
+            fields::FieldReviewRequest {
+                apply: true,
+                observations: vec![],
+            },
+            &policy,
+            &queue,
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_track_metadata_without_lyrics(&donor)
+                .unwrap()
+                .year
+                .as_deref(),
+            Some("2003")
+        );
+        for target in [&instrumental, &remix] {
+            assert_eq!(
+                read_track_metadata_without_lyrics(target).unwrap().year,
+                None,
+                "one programme binding cannot establish another cut's year, including on a rerun"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn album_conventions_party_does_not_count_two_versions_as_two_genre_donors() {
+    let root = super::super::tests::temp_root();
+    let album = root.join("Party");
+    let queue = WriteQueue::default();
+    for (title, credit) in [
+        ("Party", "Beyoncé feat. André 3000"),
+        ("Party (Remix)", "Beyoncé feat. J. Cole"),
+        ("Party Club Radio Edit", "Beyoncé"),
+        ("Party Remix 2011", "Beyoncé"),
+    ] {
+        let path = make_track(&queue, &album, title, "Party", credit, 1, false).await;
+        write_track_queued(
+            &queue,
+            path,
+            serde_json::from_value(json!({"genre":"Pop"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    let other = make_track(
+        &queue,
+        &album,
+        "Live My Life (PO Clean Edit)",
+        "Party",
+        "Far East Movement",
+        2,
+        false,
+    )
+    .await;
+    let target = make_track(
+        &queue,
+        &album,
+        "Birthday Cake (Remix)",
+        "Party",
+        "Rihanna",
+        3,
+        false,
+    )
+    .await;
+    for expected in [None, Some("Pop")] {
+        if expected.is_some() {
+            write_track_queued(
+                &queue,
+                other.clone(),
+                serde_json::from_value(json!({"genre":"Pop"})).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        let mut policy = PolicyValues::new();
+        ordinary_conventions(
+            &album,
+            &mut policy,
+            &[],
+            &[],
+            &queue,
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        fields::review_album_with_policy(
+            &album,
+            fields::FieldReviewRequest {
+                apply: true,
+                observations: vec![],
+            },
+            &policy,
+            &queue,
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_track_metadata_without_lyrics(&target)
+                .unwrap()
+                .genre
+                .as_deref(),
+            expected,
+            "only agreement across distinct songs establishes the folder genre convention"
+        );
+    }
 }

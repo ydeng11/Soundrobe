@@ -582,7 +582,7 @@ async fn discover<'a>(client:&OpenRouterClient, targets:&[Target<'a>], cache:&Ca
     let response = client.clone().with_single_request().with_generation(0.0, 1000)
         .with_timeout(Duration::from_secs(18)).complete_json_observed(
             vec![ChatMessage::system(prompt), ChatMessage::user(json!({"tracks":targets}).to_string())],
-            "AlbumFirstGenreDiscovery", schema, cancelled, &mut completion).await;
+            "AlbumFirstGenreDiscovery", schema.clone(), cancelled, &mut completion).await;
     let mut result = Evidence { diagnostic:json!({"completion":completion,"documentCache":DOCUMENT_CACHE}), ..Default::default() };
     let response = match response { Ok(r)=>r, Err(error)=>{
         result.diagnostic["status"]=json!("discovery_unavailable"); result.diagnostic["reason"]=json!(error.diagnostic_code()); return result;
@@ -590,6 +590,10 @@ async fn discover<'a>(client:&OpenRouterClient, targets:&[Target<'a>], cache:&Ca
     result.diagnostic["model"]=json!(response.model);
     result.diagnostic["promptTokens"]=json!(response.usage.prompt_tokens);
     result.diagnostic["completionTokens"]=json!(response.usage.completion_tokens);
+    if !jsonschema::validator_for(&schema).expect("genre discovery schema").is_valid(&response.data) {
+        result.diagnostic["status"] = json!("invalid_discovery");
+        return result;
+    }
     let leads = match serde_json::from_value::<Discovery>(response.data) {
         Ok(r) if r.leads.len()<=LIMIT =>r.leads, _=>{ result.diagnostic["status"]=json!("invalid_discovery");return result; }
     };
