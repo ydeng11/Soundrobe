@@ -8,7 +8,7 @@
 use super::extract::extract_archive;
 use super::plan::{classify, detect_releases, AudioInfo, Release, ReviewReason, ScannedFile, Step};
 use super::sacd::convert_sacd;
-use super::split::split_image;
+use super::split::{split_image, track_file_name};
 use super::{
     extension_lower, io_err, is_audio, is_lossless_audio, move_path, Result, StagingError, Tools,
 };
@@ -225,6 +225,34 @@ fn read_sidecars(files: &[PathBuf]) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     Ok(out)
 }
 
+/// Refuses a round in which two images of one folder would write the same
+/// track file. Splitting renames over its outputs so a rerun is clean, which
+/// would silently drop the first image's tracks (two discs whose CUEs carry no
+/// TITLE both produce `01 - Track 01.flac`).
+fn refuse_colliding_splits(steps: &[Step]) -> Result<()> {
+    let mut claimed: BTreeMap<(&Path, String), &Path> = BTreeMap::new();
+    for step in steps {
+        let Step::Split { image, sheet, .. } = step else {
+            continue;
+        };
+        let dir = image.parent().unwrap_or_else(|| Path::new(""));
+        for track in &sheet.tracks {
+            let name = track_file_name(track.number, track.title.as_deref());
+            if let Some(other) = claimed.insert((dir, name.clone()), image) {
+                if other != image.as_path() {
+                    return Err(StagingError::Unsupported(format!(
+                        "{} and {} would both write {name} into the same folder; \
+                         put each disc image in its own folder (CD1, CD2) and retry",
+                        other.display(),
+                        image.display()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Prepares `entry` (an inbox folder, archive, ISO or image) under `work_dir`.
 ///
 /// Inputs the steps consume (archives, ISOs, images, their CUE or track list)
@@ -251,6 +279,7 @@ pub fn prepare_entry(
                 review: scan.review,
             });
         }
+        refuse_colliding_splits(&steps)?;
         for (index, step) in steps.iter().enumerate() {
             apply(step, &steps[index + 1..], work_dir, originals_dir, tools)?;
         }
@@ -676,6 +705,40 @@ mod tests {
             dir.join("work/item/George Michael/1987 - Faith/Faith.flac")
                 .exists(),
             "the download stays where it is for the operator to fix"
+        );
+    }
+
+    #[test]
+    fn two_disc_images_that_would_write_the_same_track_files_are_refused_not_overwritten() {
+        // Both CUEs lack TITLE, so both discs produce `01 - Track 01.flac` and
+        // the second split replaced the first disc's tracks without a word.
+        let dir = TempDir::new();
+        let entry = dir.join("inbox/Artist - Live");
+        for disc in [1, 2] {
+            write_flac_image(
+                &entry.join(format!("disc{disc}.flac")),
+                44_100,
+                16,
+                &[tone(300.0 * f64::from(disc), 1.0), tone(500.0, 1.0)],
+            );
+            touch(
+                &entry.join(format!("disc{disc}.cue")),
+                &format!("PERFORMER \"Artist\"\nFILE \"disc{disc}.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:01:00\n"),
+            );
+        }
+        let err = run_all(&entry, dir.path(), &tools()).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("disc1.flac")
+                && message.contains("disc2.flac")
+                && message.contains("01 - Track 01.flac"),
+            "{message}"
+        );
+        let work = tree(&dir.join("work/item/Artist - Live"));
+        assert_eq!(
+            work,
+            ["disc1.cue", "disc1.flac", "disc2.cue", "disc2.flac"],
+            "nothing was split, so no disc was lost"
         );
     }
 
