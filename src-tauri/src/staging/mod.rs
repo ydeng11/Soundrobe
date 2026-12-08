@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+pub mod extract;
 pub mod sheet;
 pub mod split;
 #[cfg(test)]
