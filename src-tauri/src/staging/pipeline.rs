@@ -586,4 +586,41 @@ mod tests {
             "a failed step keeps its input for retry"
         );
     }
+
+    /// Opt-in check against a real download. Point SOUNDROBE_STAGING_SAMPLE at
+    /// a COPY of an inbox entry; the copy is consumed. Prints each decision.
+    #[test]
+    #[ignore = "needs a real download copy in SOUNDROBE_STAGING_SAMPLE"]
+    fn real_sample_smoke() {
+        let entry = PathBuf::from(std::env::var("SOUNDROBE_STAGING_SAMPLE").expect("sample path"));
+        let base = entry.parent().unwrap().join("_smoke");
+        let name = entry.file_name().unwrap();
+        let prepared = prepare_entry(
+            &entry,
+            &base.join("work").join(name),
+            &base.join("originals").join(name),
+            &Tools::from_env(),
+        )
+        .expect("prepare");
+        for (path, reason) in &prepared.review {
+            println!("REVIEW {} {reason:?}", path.display());
+        }
+        for decision in plan(prepared.releases, &HashSet::new(), &base.join("library")) {
+            match decision {
+                Decision::Import { release, dest } => {
+                    let report = import_release(&release, &dest).expect("import");
+                    println!(
+                        "IMPORT {} tracks={} discs={} {:?} -> {} (left {})",
+                        release.folder,
+                        release.tracks,
+                        release.discs,
+                        release.quality,
+                        dest.display(),
+                        report.left_behind.len()
+                    );
+                }
+                other => println!("{other:?}"),
+            }
+        }
+    }
 }
