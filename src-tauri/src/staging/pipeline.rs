@@ -510,7 +510,7 @@ mod tests {
         let seven = dir.join("fake7z");
         write_script(
             &seven,
-            "while [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${1#-o}\";; esac; shift; done\nmkdir -p \"$out/Hanabira SACD/Artwork\"\necho iso > \"$out/Hanabira SACD/Hanabira.iso\"\necho log > \"$out/Hanabira SACD/sacd_log.txt\"\necho jpg > \"$out/Hanabira SACD/Artwork/front.jpg\"\n",
+            "[ \"$1\" = l ] && exit 0\nwhile [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${1#-o}\";; esac; shift; done\nmkdir -p \"$out/Hanabira SACD/Artwork\"\necho iso > \"$out/Hanabira SACD/Hanabira.iso\"\necho log > \"$out/Hanabira SACD/sacd_log.txt\"\necho jpg > \"$out/Hanabira SACD/Artwork/front.jpg\"\n",
         );
         let dsf = dir.join("fixture.dsf");
         write_dsf(&dsf, 22);

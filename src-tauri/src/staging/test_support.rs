@@ -171,6 +171,17 @@ pub(crate) fn write_script(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// An `lsar` stand-in that prints `json` for `-j`.
+pub(crate) fn fake_lsar(path: &Path, json: &str) -> PathBuf {
+    let json = if json == "[]" {
+        r#"{"lsarContents":[]}"#
+    } else {
+        json
+    };
+    write_script(path, &format!("cat <<'JSON'\n{json}\nJSON\n"));
+    path.to_path_buf()
+}
+
 pub(crate) fn touch(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();

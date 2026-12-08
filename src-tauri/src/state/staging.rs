@@ -1065,7 +1065,7 @@ impl StagingService {
 mod tests {
     use super::*;
     use crate::staging::test_support::{
-        single_image_entry, tools, touch, tree, write_script, TempDir,
+        fake_lsar, single_image_entry, tools, touch, tree, write_script, TempDir,
     };
     use std::sync::Mutex as StdMutex;
 
@@ -1148,6 +1148,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         let mut tools = tools();
         tools.seven_zip = Some(seven);
         tools.unar = Some(unar);
+        tools.lsar = Some(fake_lsar(&dir.join("fakelsar"), "[]"));
         tools
     }
 

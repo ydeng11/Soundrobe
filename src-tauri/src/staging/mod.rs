@@ -102,12 +102,14 @@ pub struct Tools {
     pub ffmpeg: PathBuf,
     pub seven_zip: Option<PathBuf>,
     pub unar: Option<PathBuf>,
+    /// Lists an archive without extracting it; ships beside `unar`.
+    pub lsar: Option<PathBuf>,
     pub sacd_extract: Option<PathBuf>,
 }
 
 impl Tools {
     /// Resolves tools from the process environment and `PATH`.
-    /// `SOUNDROBE_7Z_PATH`, `SOUNDROBE_UNAR_PATH` and
+    /// `SOUNDROBE_7Z_PATH`, `SOUNDROBE_UNAR_PATH`, `SOUNDROBE_LSAR_PATH` and
     /// `SOUNDROBE_SACD_EXTRACT_PATH` override the lookup; ffmpeg follows
     /// the shared `ffmpeg_executable()` rule.
     pub fn from_env() -> Self {
@@ -130,11 +132,18 @@ impl Tools {
                     .find(|candidate| candidate.is_file())
             })
         };
+        let unar = resolve("SOUNDROBE_UNAR_PATH", &["unar"]);
+        let lsar = resolve("SOUNDROBE_LSAR_PATH", &["lsar"]).or_else(|| {
+            unar.as_ref()
+                .map(|unar| unar.with_file_name("lsar"))
+                .filter(|sibling| sibling.is_file())
+        });
         Self {
             passwords: Passwords::default(),
             ffmpeg: crate::infra::acoustid::ffmpeg_executable(),
             seven_zip: resolve("SOUNDROBE_7Z_PATH", &["7z", "7zz", "7za"]),
-            unar: resolve("SOUNDROBE_UNAR_PATH", &["unar"]),
+            unar,
+            lsar,
             sacd_extract: resolve("SOUNDROBE_SACD_EXTRACT_PATH", &["sacd_extract"]),
         }
     }

@@ -199,20 +199,139 @@ fn reset_dir(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).map_err(io_err("create", dir))
 }
 
+/// One archive member as the listing tools report it.
+#[derive(Debug, PartialEq, Eq)]
+struct Member {
+    name: String,
+    link: bool,
+}
+
+/// A name that is absolute, climbs out with `..`, or starts at a drive. Unlike
+/// [`safe_relative`] a `:` elsewhere in a name is fine: it is a legal filename
+/// character on the systems these archives come from.
+fn escapes_the_extraction_dir(name: &str) -> bool {
+    let normalized = name.replace('\\', "/");
+    let drive = {
+        let mut chars = normalized.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':')
+    };
+    normalized.starts_with('/') || drive || normalized.split('/').any(|part| part == "..")
+}
+
+/// Refuses an archive that holds a link or a name leading out of the
+/// extraction dir. The extractors would write through such a link, so this has
+/// to run on the listing, before they extract anything.
+fn vet_members(archive: &Path, members: &[Member]) -> Result<()> {
+    let archive_name = archive
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    for member in members {
+        if member.link {
+            return Err(StagingError::UnsafeArchivePath(format!(
+                "symlink or hard link {:?} in {archive_name}",
+                member.name
+            )));
+        }
+        if escapes_the_extraction_dir(&member.name) {
+            return Err(StagingError::UnsafeArchivePath(format!(
+                "{:?} in {archive_name} leads outside the extraction folder",
+                member.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Members from `7z l -slt`: `Key = value` blocks after a `----------` rule.
+/// A link shows as a `Symbolic Link`/`Hard Link` value or as an `l` mode
+/// (`A_ lrwxrwxrwx`, `lrwxr-xr-x`).
+fn parse_7z_listing(text: &str) -> Vec<Member> {
+    let mut members = Vec::new();
+    let mut current: Option<Member> = None;
+    let mut in_members = false;
+    for line in text.lines() {
+        if !in_members {
+            in_members = line.trim() == "----------";
+            continue;
+        }
+        let Some((key, value)) = line.split_once(" = ") else {
+            if line.trim().is_empty() {
+                members.extend(current.take());
+            }
+            continue;
+        };
+        match key.trim() {
+            "Path" => {
+                members.extend(current.take());
+                current = Some(Member {
+                    name: value.to_string(),
+                    link: false,
+                });
+            }
+            "Symbolic Link" | "Hard Link" | "Link" if !value.trim().is_empty() => {
+                if let Some(member) = &mut current {
+                    member.link = true;
+                }
+            }
+            "Attributes" | "Mode" => {
+                let unix_mode = value.split_whitespace().last().unwrap_or_default();
+                if unix_mode.len() == 10 && unix_mode.starts_with('l') {
+                    if let Some(member) = &mut current {
+                        member.link = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    members.extend(current);
+    members
+}
+
+fn parse_lsar_listing(json: &[u8]) -> Result<Vec<Member>> {
+    let listing: serde_json::Value = serde_json::from_slice(json)
+        .map_err(|e| StagingError::Archive(format!("unreadable lsar listing: {e}")))?;
+    let truthy = |value: Option<&serde_json::Value>| match value {
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(serde_json::Value::Number(number)) => number.as_i64().unwrap_or(0) != 0,
+        _ => false,
+    };
+    let contents = listing
+        .get("lsarContents")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| StagingError::Archive("lsar listing has no contents".into()))?;
+    Ok(contents
+        .iter()
+        .filter(|entry| !truthy(entry.get("XADIsResourceFork")))
+        .map(|entry| Member {
+            name: entry
+                .get("XADFileName")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            link: truthy(entry.get("XADIsLink")) || truthy(entry.get("XADIsHardLink")),
+        })
+        .collect())
+}
+
 /// Runs one extractor with the empty password first, then each configured one.
 /// The empty password is passed explicitly so the tool never prompts for one
-/// (stdin is null as well). Returns `Ok(true)` once an attempt succeeds.
+/// (stdin is null as well). Returns `Ok(true)` once an attempt succeeds. An
+/// archive refused as unsafe ends the whole extraction: no other tool or
+/// password gets to try it.
 fn extract_with_passwords(
     into: &Path,
     tools: &Tools,
     failures: &mut Vec<String>,
     password_needed: &mut bool,
-    run: impl Fn(&str) -> Result<std::process::Output>,
+    run: impl Fn(&str) -> Result<()>,
 ) -> Result<bool> {
     for password in std::iter::once("").chain(tools.passwords.iter()) {
         reset_dir(into)?;
         match run(password) {
-            Ok(_) => return Ok(true),
+            Ok(()) => return Ok(true),
+            Err(error @ StagingError::UnsafeArchivePath(_)) => return Err(error),
             Err(error) => {
                 let retryable = failure_mentions_password(&error);
                 *password_needed |= retryable;
@@ -236,10 +355,24 @@ fn extract_external(archive: &Path, into: &Path, tools: &Tools) -> Result<()> {
         Some(seven_zip) => {
             let done =
                 extract_with_passwords(into, tools, &mut failures, &mut password_needed, |pw| {
-                    let mut out_arg = std::ffi::OsString::from("-o");
-                    out_arg.push(into);
                     let mut password_arg = std::ffi::OsString::from("-p");
                     password_arg.push(pw);
+                    let listing = run_tool(
+                        "7z",
+                        seven_zip,
+                        &[
+                            "l".as_ref(),
+                            "-slt".as_ref(),
+                            password_arg.as_os_str(),
+                            archive.as_os_str(),
+                        ],
+                    )?;
+                    vet_members(
+                        archive,
+                        &parse_7z_listing(&String::from_utf8_lossy(&listing.stdout)),
+                    )?;
+                    let mut out_arg = std::ffi::OsString::from("-o");
+                    out_arg.push(into);
                     run_tool(
                         "7z",
                         seven_zip,
@@ -251,6 +384,7 @@ fn extract_external(archive: &Path, into: &Path, tools: &Tools) -> Result<()> {
                             archive.as_os_str(),
                         ],
                     )
+                    .map(drop)
                 })?;
             if done {
                 return reject_symlinks(into);
@@ -262,6 +396,23 @@ fn extract_external(archive: &Path, into: &Path, tools: &Tools) -> Result<()> {
         Some(unar) => {
             let done =
                 extract_with_passwords(into, tools, &mut failures, &mut password_needed, |pw| {
+                    let lsar = tools.lsar.as_ref().ok_or_else(|| StagingError::ToolMissing {
+                        tool: "lsar".into(),
+                        hint: "the archive cannot be inspected before unar extracts it; \
+                               set SOUNDROBE_LSAR_PATH or install unar with lsar"
+                            .into(),
+                    })?;
+                    let listing = run_tool(
+                        "lsar",
+                        lsar,
+                        &[
+                            "-j".as_ref(),
+                            "-p".as_ref(),
+                            pw.as_ref(),
+                            archive.as_os_str(),
+                        ],
+                    )?;
+                    vet_members(archive, &parse_lsar_listing(&listing.stdout)?)?;
                     run_tool(
                         "unar",
                         unar,
@@ -276,6 +427,7 @@ fn extract_external(archive: &Path, into: &Path, tools: &Tools) -> Result<()> {
                             archive.as_os_str(),
                         ],
                     )
+                    .map(drop)
                 })?;
             if done {
                 return reject_symlinks(into);
@@ -514,7 +666,7 @@ mod tests {
         // Both 7z (`-o<dir>`) and unar (`-o <dir>`) name the output after -o.
         write_script(
             path,
-            &format!("out=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift;; -o*) out=\"${{1#-o}}\";; esac; shift; done\n{body}\n"),
+            &format!("[ \"$1\" = l ] && exit 0\nout=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift;; -o*) out=\"${{1#-o}}\";; esac; shift; done\n{body}\n"),
         );
     }
 
@@ -547,6 +699,7 @@ mod tests {
         let mut tools = tools();
         tools.seven_zip = Some(seven.clone());
         tools.unar = Some(unar);
+        tools.lsar = Some(fake_lsar(&dir.join("fakelsar"), "[]"));
         let out = extract_archive(&archive, ArchiveKind::SevenZip, &tools).unwrap();
         assert_eq!(
             fs::read_to_string(out.join("x.flac")).unwrap().trim(),
@@ -590,7 +743,7 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         write_script(
             &seven,
             &format!(
-                "out=\npw=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${{1#-o}}\";; -p*) pw=\"${{1#-p}}\";; esac; shift; done\necho \"[$pw]\" >> '{log}'\nif [ \"$pw\" = 'hunter2' ]; then mkdir -p \"$out\"; echo ok > \"$out/x.flac\"; exit 0; fi\necho 'ERROR: Wrong password' >&2\nexit 2\n",
+                "[ \"$1\" = l ] && exit 0\nout=\npw=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${{1#-o}}\";; -p*) pw=\"${{1#-p}}\";; esac; shift; done\necho \"[$pw]\" >> '{log}'\nif [ \"$pw\" = 'hunter2' ]; then mkdir -p \"$out\"; echo ok > \"$out/x.flac\"; exit 0; fi\necho 'ERROR: Wrong password' >&2\nexit 2\n",
                 log = log.display()
             ),
         );
@@ -625,6 +778,7 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         let mut tools = tools();
         tools.seven_zip = Some(seven);
         tools.unar = Some(unar);
+        tools.lsar = Some(fake_lsar(&dir.join("fakelsar"), "[]"));
         tools.passwords = Passwords::new(vec!["hunter2".into()]);
         let out = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap();
         assert!(out.join("x.flac").is_file());
@@ -646,6 +800,7 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         let mut tools = tools();
         tools.seven_zip = None;
         tools.unar = Some(unar);
+        tools.lsar = Some(fake_lsar(&dir.join("fakelsar"), "[]"));
         tools.passwords = Passwords::new(vec!["wrong".into()]);
         let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
         assert!(
@@ -656,7 +811,10 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
             !err.to_string().contains("wrong"),
             "configured passwords never reach error text: {err}"
         );
-        assert_eq!(tree(dir.path()), ["Album.rar", "fakeunar", "unar.log"]);
+        assert_eq!(
+            tree(dir.path()),
+            ["Album.rar", "fakelsar", "fakeunar", "unar.log"]
+        );
 
         tools.passwords = Passwords::default();
         let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
@@ -685,6 +843,137 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert!(!dir.join("a").exists());
+    }
+
+    /// A 7z stand-in that answers `l -slt` with `listing` and logs every
+    /// other invocation (an extraction) to `log`.
+    fn listing_7z(path: &Path, listing: &str, log: &Path) {
+        write_script(
+            path,
+            &format!(
+                "if [ \"$1\" = l ]; then cat <<'LISTING'\n{listing}\nLISTING\nexit 0; fi\necho \"$*\" >> '{log}'\nexit 0\n",
+                log = log.display()
+            ),
+        );
+    }
+
+    fn listing_entry(path: &str, attributes: &str) -> String {
+        format!("Path = {path}\nSize = 4\nAttributes = {attributes}\nCRC = 00000000\n\n")
+    }
+
+    #[test]
+    fn an_archive_whose_listing_holds_a_symlink_is_refused_before_anything_is_extracted() {
+        // `a -> /config` followed by `a/staging.json` would write through the
+        // link, outside the extraction dir, before any after-the-fact check runs.
+        let dir = TempDir::new();
+        let log = dir.join("calls.log");
+        let seven = dir.join("fake7z");
+        let listing = format!(
+            "Path = evil.rar\nType = Rar\n\n----------\n{}{}",
+            listing_entry("a", "A_ lrwxrwxrwx"),
+            listing_entry("a/staging.json", "A_ -rw-r--r--")
+        );
+        listing_7z(&seven, &listing, &log);
+        let unar_log = dir.join("unar.log");
+        let unar = dir.join("fakeunar");
+        write_script(&unar, &format!("echo \"$*\" >> '{}'\n", unar_log.display()));
+        let archive = dir.join("evil.rar");
+        fs::write(&archive, "Rar!").unwrap();
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.unar = Some(unar);
+        tools.lsar = Some(fake_lsar(&dir.join("fakelsar"), "[]"));
+        let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
+        assert!(
+            matches!(&err, StagingError::UnsafeArchivePath(m) if m.contains("symlink") && m.contains('a')),
+            "{err}"
+        );
+        assert!(!log.exists(), "7z must never be asked to extract");
+        assert!(
+            !unar_log.exists(),
+            "an unsafe archive is refused, not retried with another tool"
+        );
+        assert_eq!(tree(dir.path()).len(), 4, "{:?}", tree(dir.path()));
+    }
+
+    #[test]
+    fn listed_hard_links_absolute_paths_and_parent_traversal_are_refused_too() {
+        for (name, entry) in [
+            (
+                "hard link",
+                "Path = h\nSize = 4\nAttributes = A_ -rw-r--r--\nHard Link = other\n\n",
+            ),
+            (
+                "symbolic link key",
+                "Path = s\nSize = 4\nSymbolic Link = /etc\n\n",
+            ),
+            ("absolute", "Path = /etc/cron.d/x\nSize = 4\n\n"),
+            ("traversal", "Path = ok/../../x\nSize = 4\n\n"),
+            ("backslash traversal", "Path = ..\\x\nSize = 4\n\n"),
+        ] {
+            let dir = TempDir::new();
+            let log = dir.join("calls.log");
+            let seven = dir.join("fake7z");
+            listing_7z(&seven, &format!("Path = a.7z\n\n----------\n{entry}"), &log);
+            let archive = dir.join("a.7z");
+            fs::write(&archive, "7z").unwrap();
+            let mut tools = tools();
+            tools.seven_zip = Some(seven);
+            tools.unar = None;
+            let err = extract_archive(&archive, ArchiveKind::SevenZip, &tools).unwrap_err();
+            assert!(matches!(err, StagingError::UnsafeArchivePath(_)), "{name}: {err}");
+            assert!(!log.exists(), "{name}: nothing may be extracted");
+        }
+    }
+
+    #[test]
+    fn unar_archives_are_vetted_through_lsar_before_unar_extracts() {
+        let dir = TempDir::new();
+        let unar_log = dir.join("unar.log");
+        let unar = dir.join("fakeunar");
+        write_script(&unar, &format!("echo \"$*\" >> '{}'\n", unar_log.display()));
+        let mut tools = tools();
+        tools.seven_zip = None;
+        tools.unar = Some(unar);
+        let archive = dir.join("evil.rar");
+        fs::write(&archive, "Rar!").unwrap();
+
+        tools.lsar = Some(fake_lsar(
+            &dir.join("fakelsar"),
+            r#"{"lsarContents":[{"XADFileName":"a","XADIsLink":true,"XADLinkDestination":"/etc"},{"XADFileName":"a/staging.json"}]}"#,
+        ));
+        let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
+        assert!(matches!(err, StagingError::UnsafeArchivePath(_)), "{err}");
+        assert!(!unar_log.exists(), "unar must never be asked to extract");
+
+        tools.lsar = None;
+        let err = extract_archive(&archive, ArchiveKind::Rar, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("lsar not found"),
+            "no way to inspect the archive means no extraction: {err}"
+        );
+        assert!(!unar_log.exists());
+    }
+
+    #[test]
+    fn real_7z_listings_mark_links_whichever_format_reports_them() {
+        // Captured from p7zip 17.05: a 7z reports a link only as an `l` mode,
+        // a tar also fills `Symbolic Link`.
+        let sevenz = "Path = t.7z\nType = 7z\n\n----------\nPath = src\nAttributes = D_ drwxr-xr-x\n\nPath = src/a\nAttributes = A_ lrwxr-xr-x\nCRC = 08E1E5AF\n\nPath = src/real/f.txt\nAttributes = A_ -rw-r--r--\n\n";
+        let tar = "Path = t.tar\nType = tar\n\n----------\nPath = a\nMode = lrwxr-xr-x\nSymbolic Link = /etc\nHard Link = \n\nPath = f\nMode = -rw-r--r--\nSymbolic Link = \nHard Link = \n";
+        let links = |text: &str| -> Vec<String> {
+            parse_7z_listing(text)
+                .into_iter()
+                .filter(|m| m.link)
+                .map(|m| m.name)
+                .collect()
+        };
+        assert_eq!(links(sevenz), ["src/a"]);
+        assert_eq!(links(tar), ["a"]);
+        assert_eq!(parse_7z_listing(sevenz).len(), 3);
+        assert_eq!(parse_7z_listing(tar).len(), 2);
     }
 
     #[test]

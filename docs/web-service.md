@@ -185,6 +185,13 @@ and `SOUNDROBE_UNAR_PATH` override those lookups too. Debian's p7zip cannot
 read RAR5; `unar` opens those, including encrypted ones. A missing tool fails
 the entry with a message naming it, never silently.
 
+Before `7z` or `unar` extracts anything, the service lists the archive (`7z l`,
+or `lsar`, which ships with `unar` and is found beside it or through
+`SOUNDROBE_LSAR_PATH`) and refuses one that holds a symbolic link, a hard link,
+an absolute path or a `..` path. Such an archive fails with a message naming the
+member and nothing is extracted, because the extractor would write through the
+link outside the work folder.
+
 In Compose, bind-mount the staging folder outside `/libraries`, for example
 `/volume1/downloads/soundrobe-staging:/staging:rw`, and set
 `SOUNDROBE_STAGING_DIR=/staging`. The container user needs write permission on
