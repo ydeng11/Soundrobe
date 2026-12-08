@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 
 pub mod extract;
 pub mod import;
+pub mod pipeline;
 pub mod plan;
 pub mod sacd;
 pub mod sheet;
@@ -97,6 +98,11 @@ impl Tools {
     }
 }
 
+fn tail(text: &str, max_chars: usize) -> String {
+    let skip = text.chars().count().saturating_sub(max_chars);
+    text.chars().skip(skip).collect()
+}
+
 /// Runs `program`, mapping a missing binary to [`StagingError::ToolMissing`]
 /// and a non-zero exit to [`StagingError::ToolFailed`].
 pub(crate) fn run_tool(name: &str, program: &Path, args: &[&std::ffi::OsStr]) -> Result<Output> {
@@ -123,7 +129,7 @@ pub(crate) fn run_tool(name: &str, program: &Path, args: &[&std::ffi::OsStr]) ->
         return Err(StagingError::ToolFailed {
             tool: name.to_string(),
             status: output.status.to_string(),
-            stderr: stderr.chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect(),
+            stderr: tail(&stderr, 2000),
         });
     }
     Ok(output)
@@ -148,10 +154,18 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 pub(crate) fn move_by_copy(from: &Path, to: &Path) -> Result<()> {
     let name = to.file_name().and_then(|n| n.to_str()).unwrap_or("item");
     let temp = to.with_file_name(format!(".{name}.moving"));
-    let _ = if temp.is_dir() { std::fs::remove_dir_all(&temp) } else { std::fs::remove_file(&temp) };
+    let _ = if temp.is_dir() {
+        std::fs::remove_dir_all(&temp)
+    } else {
+        std::fs::remove_file(&temp)
+    };
     copy_tree(from, &temp)?;
     std::fs::rename(&temp, to).map_err(io_err("rename", &temp))?;
-    let removed = if from.is_dir() { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) };
+    let removed = if from.is_dir() {
+        std::fs::remove_dir_all(from)
+    } else {
+        std::fs::remove_file(from)
+    };
     removed.map_err(io_err("remove", from))
 }
 
@@ -164,7 +178,11 @@ pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => move_by_copy(from, to),
-        Err(error) => Err(StagingError::Io { op: "move", path: from.to_path_buf(), source: error }),
+        Err(error) => Err(StagingError::Io {
+            op: "move",
+            path: from.to_path_buf(),
+            source: error,
+        }),
     }
 }
 
@@ -249,9 +267,15 @@ mod tests {
         test_support::touch(&dir.join("src/a/x.flac"), "x");
         test_support::touch(&dir.join("src/b.log"), "b");
         move_by_copy(&dir.join("src"), &dir.join("dst")).unwrap();
-        assert_eq!(test_support::tree(dir.path()), ["dst/a/x.flac", "dst/b.log"]);
+        assert_eq!(
+            test_support::tree(dir.path()),
+            ["dst/a/x.flac", "dst/b.log"]
+        );
         move_by_copy(&dir.join("dst/b.log"), &dir.join("moved.log")).unwrap();
-        assert_eq!(test_support::tree(dir.path()), ["dst/a/x.flac", "moved.log"]);
+        assert_eq!(
+            test_support::tree(dir.path()),
+            ["dst/a/x.flac", "moved.log"]
+        );
     }
 
     #[test]

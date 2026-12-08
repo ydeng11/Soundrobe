@@ -54,7 +54,9 @@ pub(crate) fn write_wav(path: &Path, sample_rate: u32, bits: u16, tones: &[Tone]
     for tone in tones {
         let frames = (tone.seconds * f64::from(sample_rate)).round() as u64;
         for n in 0..frames {
-            let value = (2.0 * std::f64::consts::PI * tone.hz * n as f64 / f64::from(sample_rate)).sin() * 0.5;
+            let value = (2.0 * std::f64::consts::PI * tone.hz * n as f64 / f64::from(sample_rate))
+                .sin()
+                * 0.5;
             let scaled = (value * f64::from((1u32 << (bits - 1)) - 1)) as i32;
             data.extend_from_slice(&scaled.to_le_bytes()[..bytes_per_sample]);
         }
@@ -73,6 +75,7 @@ pub(crate) fn write_wav(path: &Path, sample_rate: u32, bits: u16, tones: &[Tone]
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
     out.extend_from_slice(&data);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, out).unwrap();
 }
 
@@ -82,20 +85,25 @@ fn ffmpeg(args: &[&std::ffi::OsStr]) {
         .args(args)
         .output()
         .expect("installed ffmpeg is required");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// Writes a mono FLAC made of `tones`, encoded by ffmpeg from a PCM WAV.
 pub(crate) fn write_flac_image(path: &Path, sample_rate: u32, bits: u16, tones: &[Tone]) {
     let wav = path.with_extension("src.wav");
     write_wav(&wav, sample_rate, bits, tones);
-    ffmpeg(&["-i".as_ref(), wav.as_os_str(), "-c:a".as_ref(), "flac".as_ref(), path.as_os_str()]);
+    ffmpeg(&[
+        "-i".as_ref(),
+        wav.as_os_str(),
+        "-c:a".as_ref(),
+        "flac".as_ref(),
+        path.as_os_str(),
+    ]);
     fs::remove_file(wav).unwrap();
-}
-
-/// A short single-tone FLAC, enough to be a recognizable track file.
-pub(crate) fn write_flac_track(path: &Path, hz: f64) {
-    write_flac_image(path, 44_100, 16, &[tone(hz, 0.2)]);
 }
 
 pub(crate) fn decode_s16(path: &Path) -> Vec<i16> {
@@ -105,8 +113,16 @@ pub(crate) fn decode_s16(path: &Path) -> Vec<i16> {
         .args(["-f", "s16le", "-ac", "1", "-"])
         .output()
         .expect("installed ffmpeg is required");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    output.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+        .stdout
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect()
 }
 
 /// Frequency estimated from rising zero crossings.
@@ -162,13 +178,22 @@ pub(crate) fn touch(path: &Path, content: &str) {
 
 pub(crate) fn tree(root: &Path) -> Vec<String> {
     fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
-        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         entries.sort();
         for entry in entries {
             if entry.is_dir() {
                 walk(&entry, root, out);
             } else {
-                out.push(entry.strip_prefix(root).unwrap().to_string_lossy().into_owned());
+                out.push(
+                    entry
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
     }

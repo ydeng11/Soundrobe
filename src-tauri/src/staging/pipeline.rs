@@ -1,0 +1,589 @@
+//! Prepares one inbox entry: adopts it into a private work dir, applies steps
+//! until none applies, and reports the releases that result.
+//!
+//! Every step is idempotent and consumes its input only after its output is in
+//! place, so running `prepare_entry` again after a crash at any point converges
+//! to the same result.
+
+use super::extract::extract_archive;
+use super::plan::{classify, detect_releases, AudioInfo, Release, ReviewReason, ScannedFile, Step};
+use super::sacd::convert_sacd;
+use super::split::split_image;
+use super::{
+    extension_lower, io_err, is_audio, is_lossless_audio, move_path, Result, StagingError, Tools,
+};
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::tag::{ItemKey, Tag};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// More rounds than any real nesting needs; a loop past it means a step is not
+/// consuming its input.
+const MAX_ROUNDS: usize = 32;
+const MAX_SIDECAR_BYTES: u64 = 1 << 20;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Prepared {
+    pub releases: Vec<Release>,
+    pub review: Vec<(PathBuf, ReviewReason)>,
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with('.'))
+}
+
+/// All non-hidden files under `root`, sorted.
+pub fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir).map_err(io_err("read", dir))? {
+            let path = entry.map_err(io_err("read", dir))?.path();
+            if is_hidden(&path) {
+                continue;
+            }
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn tag_text(tag: &Tag, key: ItemKey) -> Option<String> {
+    tag.get_string(key)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn audio_info(path: &Path) -> AudioInfo {
+    let lossless = is_lossless_audio(path);
+    let Ok(tagged) = lofty::read_from_path(path) else {
+        return AudioInfo {
+            lossless,
+            ..Default::default()
+        };
+    };
+    let properties = tagged.properties();
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    AudioInfo {
+        lossless,
+        bits: if lossless {
+            properties.bit_depth().map_or(0, u16::from)
+        } else {
+            0
+        },
+        sample_rate: properties.sample_rate().unwrap_or(0),
+        album_artist: tag.and_then(|t| tag_text(t, ItemKey::AlbumArtist)),
+        artist: tag.and_then(|t| tag_text(t, ItemKey::TrackArtist)),
+        album: tag.and_then(|t| tag_text(t, ItemKey::AlbumTitle)),
+    }
+}
+
+/// Lists `root` with what the planner needs to know about each audio file.
+pub fn scan_dir(root: &Path) -> Result<Vec<ScannedFile>> {
+    Ok(list_files(root)?
+        .into_iter()
+        .map(|path| {
+            let audio = is_audio(&path).then(|| audio_info(&path));
+            ScannedFile { path, audio }
+        })
+        .collect())
+}
+
+/// Moves the entry into `work_dir/<entry name>`.
+///
+/// `work_dir` is created first and the entry is renamed into it, so a crash
+/// leaves the entry in exactly one place. After a cross-device copy the inbox
+/// original is removed only once the copy is complete, so seeing both means the
+/// copy finished and the original is the leftover.
+fn adopt(entry: &Path, work_dir: &Path) -> Result<()> {
+    let name = entry
+        .file_name()
+        .ok_or_else(|| StagingError::Unsupported(format!("bad entry {}", entry.display())))?;
+    let adopted = work_dir.join(name);
+    if !entry.exists() {
+        return if work_dir.exists() {
+            Ok(())
+        } else {
+            Err(StagingError::Unsupported(format!(
+                "{} is gone",
+                entry.display()
+            )))
+        };
+    }
+    fs::create_dir_all(work_dir).map_err(io_err("create", work_dir))?;
+    if adopted.exists() {
+        return if entry.is_dir() {
+            fs::remove_dir_all(entry)
+        } else {
+            fs::remove_file(entry)
+        }
+        .map_err(io_err("remove", entry));
+    }
+    move_path(entry, &adopted)
+}
+
+fn consume(path: &Path, work_dir: &Path, originals_dir: &Path) -> Result<()> {
+    let rel = path.strip_prefix(work_dir).map_err(|_| {
+        StagingError::Unsupported(format!("{} is outside the work dir", path.display()))
+    })?;
+    move_path(path, &originals_dir.join(rel))
+}
+
+fn apply(
+    step: &Step,
+    later: &[Step],
+    work_dir: &Path,
+    originals_dir: &Path,
+    tools: &Tools,
+) -> Result<()> {
+    match step {
+        Step::Extract { archive, kind } => {
+            extract_archive(archive, *kind, tools)?;
+            consume(archive, work_dir, originals_dir)
+        }
+        Step::ConvertSacd { iso } => {
+            convert_sacd(iso, tools)?;
+            consume(iso, work_dir, originals_dir)
+        }
+        Step::Split {
+            image,
+            sheet,
+            source,
+            disc,
+        } => {
+            let dir = image.parent().unwrap_or(work_dir);
+            split_image(&tools.ffmpeg, image, sheet, *disc, dir)?;
+            consume(image, work_dir, originals_dir)?;
+            let shared = later
+                .iter()
+                .any(|s| matches!(s, Step::Split { source: other, .. } if other == source));
+            if !shared {
+                consume(source, work_dir, originals_dir)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn read_sidecars(files: &[PathBuf]) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    for path in files
+        .iter()
+        .filter(|p| matches!(extension_lower(p).as_str(), "cue" | "txt"))
+    {
+        if fs::metadata(path).map_err(io_err("stat", path))?.len() <= MAX_SIDECAR_BYTES {
+            out.insert(path.clone(), fs::read(path).map_err(io_err("read", path))?);
+        }
+    }
+    Ok(out)
+}
+
+/// Prepares `entry` (an inbox folder, archive, ISO or image) under `work_dir`.
+///
+/// Inputs the steps consume (archives, ISOs, images, their CUE or track list)
+/// move to `originals_dir`, mirroring their path in the work dir. The
+/// returned releases still sit in `work_dir`; importing them is the caller's
+/// next move.
+pub fn prepare_entry(
+    entry: &Path,
+    work_dir: &Path,
+    originals_dir: &Path,
+    tools: &Tools,
+) -> Result<Prepared> {
+    adopt(entry, work_dir)?;
+    for _ in 0..MAX_ROUNDS {
+        let files = list_files(work_dir)?;
+        let steps = classify(&files, &read_sidecars(&files)?);
+        if steps.is_empty() {
+            let scan = detect_releases(work_dir, &scan_dir(work_dir)?);
+            return Ok(Prepared {
+                releases: scan.releases,
+                review: scan.review,
+            });
+        }
+        for (index, step) in steps.iter().enumerate() {
+            apply(step, &steps[index + 1..], work_dir, originals_dir, tools)?;
+        }
+    }
+    Err(StagingError::Unsupported(format!(
+        "preparing {} did not converge",
+        work_dir.display()
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::import::import_release;
+    use super::super::plan::{plan, Decision};
+    use super::super::test_support::*;
+    use super::*;
+    use std::collections::HashSet;
+
+    fn cue(album: &str, file: &str, offset: u32, starts: &[&str]) -> String {
+        let mut text = format!("REM DATE 1987\nPERFORMER \"George Michael\"\nTITLE \"{album}\"\n");
+        text += &format!("FILE \"{file}\" WAVE\n");
+        for (i, start) in starts.iter().enumerate() {
+            text += &format!(
+                "  TRACK {:02} AUDIO\n    TITLE \"Song {}\"\n    INDEX 01 {start}\n",
+                offset + i as u32,
+                offset + i as u32
+            );
+        }
+        text
+    }
+
+    /// `George Michael/` as downloaded: a single-image album, a two-disc set,
+    /// and the ad files that ride along at the top level.
+    fn george_michael(inbox: &Path) -> PathBuf {
+        let entry = inbox.join("George Michael");
+        let faith = entry.join("1987 - Faith");
+        write_flac_image(
+            &faith.join("Faith.flac"),
+            44_100,
+            16,
+            &[tone(440.0, 2.0), tone(880.0, 2.0), tone(1760.0, 2.0)],
+        );
+        touch(
+            &faith.join("Faith.cue"),
+            &cue(
+                "Faith",
+                "Faith.flac",
+                1,
+                &["00:00:00", "00:02:00", "00:04:00"],
+            ),
+        );
+        touch(&faith.join("Faith.log"), "EAC extraction logfile");
+        touch(&faith.join("Faith.txt"), "CD: George Michael - Faith\n01. A [0:00:02.00]\n02. B [0:00:02.00]\n03. C [0:00:02.00]\n");
+        touch(&faith.join("Scans/front.png"), "png");
+        let ladies = entry.join("1998 - Ladies & Gentlemen");
+        for (disc, hz) in [(1, 300.0), (2, 600.0)] {
+            let dir = ladies.join(format!("CD{disc}"));
+            write_flac_image(
+                &dir.join("disc.flac"),
+                44_100,
+                16,
+                &[tone(hz, 1.0), tone(hz * 2.0, 1.0)],
+            );
+            touch(
+                &dir.join("disc.cue"),
+                &cue(
+                    "Ladies & Gentlemen",
+                    "disc.flac",
+                    1 + (disc - 1) * 2,
+                    &["00:00:00", "00:01:00"],
+                ),
+            );
+        }
+        touch(&entry.join("a_必读内容(重要).txt"), "visit example.com");
+        touch(&entry.join("a_xxx.url"), "[InternetShortcut]");
+        touch(&entry.join("readme.docx"), "docx");
+        entry
+    }
+
+    fn run_all(entry: &Path, root: &Path, tools: &Tools) -> Result<Prepared> {
+        prepare_entry(
+            entry,
+            &root.join("work/item"),
+            &root.join("originals/item"),
+            tools,
+        )
+    }
+
+    #[test]
+    fn single_image_and_multi_disc_downloads_become_two_tagged_releases() {
+        let dir = TempDir::new();
+        let entry = george_michael(&dir.join("inbox"));
+        let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
+
+        assert!(!entry.exists(), "the inbox entry moves into the work dir");
+        assert!(prepared.review.is_empty(), "{:?}", prepared.review);
+        let [faith, ladies] = prepared.releases.as_slice() else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(
+            (faith.folder.as_str(), faith.tracks, faith.discs),
+            ("1987 - Faith", 3, 1)
+        );
+        assert!(faith.quality.has_rip_log && faith.quality.lossless);
+        assert_eq!(faith.artist.as_deref(), Some("George Michael"));
+        assert_eq!(
+            (ladies.folder.as_str(), ladies.tracks, ladies.discs),
+            ("1998 - Ladies & Gentlemen", 4, 2)
+        );
+
+        let cd2 = ladies.dir.join("CD2");
+        let first = cd2.join("03 - Song 3.flac");
+        let tagged = lofty::read_from_path(&first).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.get_string(ItemKey::DiscNumber), Some("2"));
+        assert_eq!(tag.get_string(ItemKey::TrackNumber), Some("3"));
+        // TRACKTOTAL counts the tracks of the disc's own cue.
+        assert_eq!(tag.get_string(ItemKey::TrackTotal), Some("2"));
+
+        // The image and its cue are kept, mirrored, in originals.
+        let originals = tree(&dir.join("originals/item"));
+        assert_eq!(
+            originals,
+            [
+                "George Michael/1987 - Faith/Faith.cue",
+                "George Michael/1987 - Faith/Faith.flac",
+                "George Michael/1998 - Ladies & Gentlemen/CD1/disc.cue",
+                "George Michael/1998 - Ladies & Gentlemen/CD1/disc.flac",
+                "George Michael/1998 - Ladies & Gentlemen/CD2/disc.cue",
+                "George Michael/1998 - Ladies & Gentlemen/CD2/disc.flac"
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_releases_import_clean_and_leave_the_ads_behind() {
+        let dir = TempDir::new();
+        let entry = george_michael(&dir.join("inbox"));
+        let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
+        let library = dir.join("library");
+        fs::create_dir(&library).unwrap();
+        let decisions = plan(prepared.releases, &HashSet::new(), &library);
+        for decision in &decisions {
+            let Decision::Import { release, dest } = decision else {
+                panic!("{decision:?}")
+            };
+            import_release(release, dest).unwrap();
+        }
+        let imported = tree(&library);
+        assert!(
+            imported.contains(&"George Michael/1987 - Faith/01 - Song 1.flac".to_string()),
+            "{imported:?}"
+        );
+        assert!(imported.contains(&"George Michael/1987 - Faith/Faith.log".to_string()));
+        assert!(imported.contains(&"George Michael/1987 - Faith/Scans/front.png".to_string()));
+        assert!(imported.contains(
+            &"George Michael/1998 - Ladies & Gentlemen/CD2/04 - Song 4.flac".to_string()
+        ));
+        assert!(
+            imported.iter().all(|p| !p.ends_with(".url")
+                && !p.ends_with(".docx")
+                && !p.ends_with(".txt")
+                && !p.ends_with("Faith.flac")),
+            "{imported:?}"
+        );
+    }
+
+    #[test]
+    fn rerunning_after_a_crash_mid_split_converges_to_the_clean_result() {
+        let clean = TempDir::new();
+        let entry = george_michael(&clean.join("inbox"));
+        run_all(&entry, clean.path(), &tools()).unwrap();
+
+        // ffmpeg that dies on its third call: Faith is left half-split.
+        let crashy = TempDir::new();
+        let entry = george_michael(&crashy.join("inbox"));
+        let counter = crashy.join("count");
+        let wrapper = crashy.join("ffmpeg-crash");
+        write_script(
+            &wrapper,
+            &format!("n=$(cat '{c}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{c}'\nif [ $n -ge 3 ]; then echo 'simulated crash' >&2; exit 9; fi\nexec '{real}' \"$@\"\n", c = counter.display(), real = tools().ffmpeg.display()),
+        );
+        let mut broken = tools();
+        broken.ffmpeg = wrapper;
+        let err = run_all(&entry, crashy.path(), &broken).unwrap_err();
+        assert!(err.to_string().contains("simulated crash"), "{err}");
+        assert!(
+            crashy.join("work/item/George Michael").exists(),
+            "work dir survives the crash"
+        );
+
+        // Rerun with the entry already moved out of the inbox.
+        let prepared = run_all(&entry, crashy.path(), &tools()).unwrap();
+        assert_eq!(prepared.releases.len(), 2);
+        assert_eq!(tree(&clean.join("work")), tree(&crashy.join("work")));
+        assert_eq!(
+            tree(&clean.join("originals")),
+            tree(&crashy.join("originals"))
+        );
+        // Running it a third time is a no-op.
+        let again = run_all(&entry, crashy.path(), &tools()).unwrap();
+        assert_eq!(again.releases.len(), 2);
+        assert_eq!(
+            tree(&clean.join("originals")),
+            tree(&crashy.join("originals"))
+        );
+    }
+
+    #[test]
+    fn crash_during_adoption_leaves_entry_adoptable() {
+        let dir = TempDir::new();
+        let entry = george_michael(&dir.join("inbox"));
+        // Died after mkdir work/item, before the entry was renamed in.
+        fs::create_dir_all(dir.join("work/item")).unwrap();
+        let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
+        assert_eq!(prepared.releases.len(), 2);
+
+        // Died after a cross-device copy finished, before the original was removed.
+        let dir = TempDir::new();
+        let entry = george_michael(&dir.join("inbox"));
+        let copy = dir.join("work/item/George Michael");
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        super::super::move_by_copy(&entry, &copy).unwrap();
+        touch(&entry.join("leftover.txt"), "stale original");
+        let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
+        assert_eq!(prepared.releases.len(), 2);
+        assert!(!entry.exists());
+    }
+
+    #[test]
+    fn txt_only_album_image_splits_and_an_unparseable_cue_waits_for_review() {
+        let dir = TempDir::new();
+        let hits = dir.join("inbox/Artist - Greatest Hits (2001) [FLAC]");
+        write_flac_image(
+            &hits.join("Greatest Hits.flac"),
+            44_100,
+            16,
+            &[tone(440.0, 2.0), tone(880.0, 2.0)],
+        );
+        touch(
+            &hits.join("Greatest Hits.txt"),
+            "01. First [0:00:02.00]\n02. Second [0:00:02.00]\n",
+        );
+        let prepared = run_all(&hits, dir.path(), &tools()).unwrap();
+        let [release] = prepared.releases.as_slice() else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(release.tracks, 2);
+        assert_eq!(
+            release.artist.as_deref(),
+            Some("Artist"),
+            "artist from the folder name when untagged"
+        );
+
+        let broken = dir.join("inbox2/Someone/Album");
+        write_flac_image(&broken.join("Album.flac"), 44_100, 16, &[tone(440.0, 1.0)]);
+        touch(&broken.join("Album.cue"), "this is not a cue sheet");
+        let prepared = prepare_entry(
+            &dir.join("inbox2/Someone"),
+            &dir.join("work/b"),
+            &dir.join("originals/b"),
+            &tools(),
+        )
+        .unwrap();
+        assert!(prepared.releases.is_empty());
+        assert_eq!(prepared.review.len(), 1);
+        assert_eq!(prepared.review[0].1, ReviewReason::UnparseableTrackList);
+    }
+
+    #[test]
+    fn rar_with_an_sacd_iso_is_extracted_converted_and_imports_as_one_hires_release() {
+        let dir = TempDir::new();
+        let seven = dir.join("fake7z");
+        write_script(
+            &seven,
+            "while [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${1#-o}\";; esac; shift; done\nmkdir -p \"$out/Hanabira SACD/Artwork\"\necho iso > \"$out/Hanabira SACD/Hanabira.iso\"\necho log > \"$out/Hanabira SACD/sacd_log.txt\"\necho jpg > \"$out/Hanabira SACD/Artwork/front.jpg\"\n",
+        );
+        let dsf = dir.join("fixture.dsf");
+        write_dsf(&dsf, 22);
+        let sacd = dir.join("sacd_extract");
+        write_script(
+            &sacd,
+            &format!("while [ $# -gt 0 ]; do [ \"$1\" = -y ] && out=\"$2\"; shift; done\nmkdir -p \"$out/Stereo\"\ncp '{d}' \"$out/Stereo/01. One.dsf\"\ncp '{d}' \"$out/Stereo/02. Two.dsf\"\n", d = dsf.display()),
+        );
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.sacd_extract = Some(sacd);
+        let rar = dir.join("inbox/Tamaki Koji - Hanabira.rar");
+        touch(&rar, "Rar!");
+
+        let prepared = run_all(&rar, dir.path(), &tools).unwrap();
+        let [release] = prepared.releases.as_slice() else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(release.folder, "Hanabira SACD");
+        assert_eq!(
+            (
+                release.tracks,
+                release.quality.bits,
+                release.quality.sample_rate
+            ),
+            (2, 24, 88_200)
+        );
+        assert_eq!(
+            release.key,
+            super::super::plan::release_key("Tamaki Koji - Hanabira", "Hanabira")
+        );
+        assert_eq!(
+            tree(&dir.join("originals")),
+            [
+                "item/Tamaki Koji - Hanabira/Hanabira SACD/Hanabira.iso",
+                "item/Tamaki Koji - Hanabira.rar"
+            ]
+        );
+        let work = tree(&dir.join("work"));
+        assert!(
+            work.iter()
+                .any(|p| p.ends_with("Hanabira SACD/01. One.flac")),
+            "{work:?}"
+        );
+    }
+
+    #[test]
+    fn nested_archives_converge_and_a_failed_tool_surfaces_loudly() {
+        let dir = TempDir::new();
+        let inner = dir.join("build/inner.zip");
+        {
+            use std::io::Write;
+            fs::create_dir_all(inner.parent().unwrap()).unwrap();
+            let mut w = zip::ZipWriter::new(fs::File::create(&inner).unwrap());
+            w.start_file(
+                "Artist/Album/01.flac",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(b"not really flac").unwrap();
+            w.finish().unwrap();
+        }
+        let outer = dir.join("inbox/outer.zip");
+        {
+            use std::io::Write;
+            fs::create_dir_all(outer.parent().unwrap()).unwrap();
+            let mut w = zip::ZipWriter::new(fs::File::create(&outer).unwrap());
+            w.start_file("inner.zip", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(&fs::read(&inner).unwrap()).unwrap();
+            w.finish().unwrap();
+        }
+        let prepared = run_all(&outer, dir.path(), &tools()).unwrap();
+        let [release] = prepared.releases.as_slice() else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(
+            (release.artist.as_deref(), release.folder.as_str()),
+            (Some("Artist"), "Album")
+        );
+        assert_eq!(
+            tree(&dir.join("originals/item")),
+            ["outer/inner.zip", "outer.zip"]
+        );
+
+        let rar = dir.join("inbox/x.rar");
+        touch(&rar, "Rar!");
+        let mut none = tools();
+        none.seven_zip = None;
+        none.unar = None;
+        let err = prepare_entry(&rar, &dir.join("work/r"), &dir.join("originals/r"), &none)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("7z not found"), "{err}");
+        assert!(
+            dir.join("work/r/x.rar").exists(),
+            "a failed step keeps its input for retry"
+        );
+    }
+}
