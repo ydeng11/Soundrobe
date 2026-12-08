@@ -191,9 +191,11 @@ fn read_sidecars(files: &[PathBuf]) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
 /// Prepares `entry` (an inbox folder, archive, ISO or image) under `work_dir`.
 ///
 /// Inputs the steps consume (archives, ISOs, images, their CUE or track list)
-/// move to `originals_dir`, mirroring their path in the work dir. The
-/// returned releases still sit in `work_dir`; importing them is the caller's
-/// next move.
+/// move under `originals_dir`, mirroring their path in the work dir. The work
+/// dir holds the entry as `<work_dir>/<entry name>`, so pass the item's own
+/// folders (`_originals/<id>` and `.work/<id>`), not ones that already carry
+/// the entry name, or the name appears twice. The returned releases still sit
+/// in `work_dir`; importing them is the caller's next move.
 pub fn prepare_entry(
     entry: &Path,
     work_dir: &Path,
@@ -342,6 +344,28 @@ mod tests {
                 "George Michael/1998 - Ladies & Gentlemen/CD2/disc.cue",
                 "George Michael/1998 - Ladies & Gentlemen/CD2/disc.flac"
             ]
+        );
+    }
+
+    #[test]
+    fn originals_land_under_the_item_dir_with_the_entry_name_exactly_once() {
+        let dir = TempDir::new();
+        let entry = george_michael(&dir.join("inbox"));
+        prepare_entry(
+            &entry,
+            &dir.join(".work/a1b2"),
+            &dir.join("_originals/a1b2"),
+            &tools(),
+        )
+        .unwrap();
+        let originals = tree(&dir.join("_originals"));
+        assert!(!originals.is_empty());
+        assert!(
+            originals
+                .iter()
+                .all(|p| p.starts_with("a1b2/George Michael/")
+                    && !p.contains("George Michael/George Michael")),
+            "{originals:?}"
         );
     }
 
@@ -594,11 +618,10 @@ mod tests {
     fn real_sample_smoke() {
         let entry = PathBuf::from(std::env::var("SOUNDROBE_STAGING_SAMPLE").expect("sample path"));
         let base = entry.parent().unwrap().join("_smoke");
-        let name = entry.file_name().unwrap();
         let prepared = prepare_entry(
             &entry,
-            &base.join("work").join(name),
-            &base.join("originals").join(name),
+            &base.join(".work/sample"),
+            &base.join("_originals/sample"),
             &Tools::from_env(),
         )
         .expect("prepare");
