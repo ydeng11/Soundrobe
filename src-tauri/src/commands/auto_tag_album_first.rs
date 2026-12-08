@@ -2128,6 +2128,7 @@ pub(super) async fn apply(
     }
     let mut policies = Vec::new();
     let mut metadata = Vec::new();
+    let mut offered_years = BTreeMap::new();
     let mut index = 0;
     for group in &groups {
         let offset = index;
@@ -2217,14 +2218,25 @@ pub(super) async fn apply(
                         recommendation.suggestions.insert((track_index, Field::Year), suggestion);
                     }
                 }
-                put(
-                    &mut values, track, Field::Year, json!(value), PolicyOrigin::ModelEstimate,
-                    if scoped.is_some_and(|decision| decision.receipt["source"]["kind"] == "public-named-version-circulation") {
-                        year_context::SOURCE
-                    } else if scoped.is_some_and(|decision| decision.receipt["source"]["kind"] == year_context::PROGRAMME_KIND) {
-                        year_context::PROGRAMME_SOURCE
-                    } else if specific.is_some() { "model:track-year" } else { "model:album-year" },
-                );
+                // A model-chosen reference dates a recording, programme or circulation,
+                // never the owned edition, so its year is offered for review only.
+                if scoped.is_some() {
+                    if !Field::Year.present(&track.data) && !recording_holds.contains_key(&track_index)
+                        && !clear.iter().any(|id| Field::Year.is_id(id))
+                        && !observations.iter().any(|row| row.file_name == name(track) && row.field == Field::Year)
+                    {
+                        if let Some(year) = &value { offered_years.insert(track_index, year.clone()); }
+                        if let Some(suggestion) = fields::Suggestion::model_estimate(
+                            Field::Year, json!(value), specific.map_or(recommendation.year_confidence, |row| row.confidence),
+                            "Referenced year that does not identify the owned edition.",
+                        ) {
+                            recommendation.suggestions.insert((track_index, Field::Year), suggestion);
+                        }
+                    }
+                } else {
+                    put(&mut values, track, Field::Year, json!(value), PolicyOrigin::ModelEstimate,
+                        if specific.is_some() { "model:track-year" } else { "model:album-year" });
+                }
             }
             if !Field::Year.present(&track.data) && !values.contains_key(&(name(track).into(), Field::Year))
                 && !research_holds.contains_key(&track_index) && !blocked_years.contains(name(track))
@@ -2305,6 +2317,18 @@ pub(super) async fn apply(
     {
         conventions::extend(&groups, &mut policies, if flat { &observations } else { &[] },
             &clear, services.queue, cancelled).await?;
+        // A track whose own referenced year differs from the album's agreed year stays
+        // blank for review rather than take the shared year.
+        for ((group, values), (offset, _)) in groups.iter().zip(policies.iter_mut()).zip(&metadata) {
+            for (local, track) in group.tracks.iter().enumerate() {
+                let key = (name(track).to_owned(), Field::Year);
+                if let Some(year) = offered_years.get(&(offset + local)) {
+                    if values.get(&key).is_some_and(|entry| entry.source == "library:shared-album-tag" && entry.value != json!(year)) {
+                        values.remove(&key);
+                    }
+                }
+            }
+        }
     }
     for ((group, values), (offset, unsupported_album_artists)) in groups.iter().zip(policies).zip(metadata) {
         if child && group.path != album { continue; }

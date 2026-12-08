@@ -13,9 +13,6 @@ mod programme;
 const LIMIT: usize = 3;
 pub(super) const DOCUMENT_CACHE: &str = "public-year-context-v1";
 pub(super) const INTERPRETATION: &str = "documented-circulation";
-pub(super) const SOURCE: &str = "model:public-named-version-circulation";
-pub(super) const PROGRAMME_KIND: &str = programme::KIND;
-pub(super) const PROGRAMME_SOURCE: &str = programme::SOURCE;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1205,7 +1202,8 @@ mod scope_tests {
         &AtomicBool::new(false), |_,_|{}, |_,_,_|{})).await.unwrap();
         drop(stop); server.join().unwrap();
         let after = read_track_metadata_without_lyrics(&path).unwrap();
-        assert_eq!(after.year.as_deref(), expected, "{source_case}: ordinary named-dub year requires compatible native programme context when available: {:?}", result.diagnostics);
+        // A compatible programme year is offered for review; no named-dub year is ever written.
+        assert_eq!(after.year, None, "{source_case}: {:?}", result.diagnostics);
         let lookup = result.diagnostics.iter().find_map(|entry| entry.get("yearContextDiscovery")).unwrap();
         assert_eq!(lookup["hostedDiscoveryRequested"], false);
         assert!(lookup.get("completion").is_none(), "native coverage performs no discovery completion");
@@ -1225,11 +1223,11 @@ mod scope_tests {
             "ambiguous" => Some("ambiguous_search_programme"), "no_source" => Some("no_compatible_search_programme"), _ => None,
         });
         println!("ordinary named dub model={model}; case={source_case}; beforeYear={:?}; afterYear={:?}; populatedTagsAndPayloadPreserved=true; yearContext={lookup}", before.year, after.year);
-        assert_eq!(result.field_review.iter().any(|r|r.field==Field::Year && r.status=="applied"), expected.is_some());
-        if source_case == "valid" {
-            assert!(result.field_review.iter().any(|r|r.field==Field::Year && r.status=="applied"
-                && json!(r)["sources"][0]=="model:public-dated-version-programme"));
-        }
+        assert!(!result.field_review.iter().any(|r|r.field==Field::Year && r.status=="applied"));
+        let offered = result.field_review.iter().map(|r| json!(r)).find(|r| r["field"]=="year")
+            .and_then(|r| r["suggestion"]["value"].as_str().map(str::to_owned));
+        assert_eq!(offered.as_deref(), expected,
+            "{source_case}: ordinary named-dub year requires compatible native programme context when available");
     }
 
 

@@ -193,8 +193,9 @@ async fn ordinary_fixture(accept: bool, compact_credit: bool) {
     let after = read_track_metadata_without_lyrics(target).unwrap();
     assert_eq!(
         after.year.as_deref(),
-        // Without its own reference the remix takes the year the other local songs agree on.
-        Some(if accept { "2014" } else { "2001" }),
+        // Its own referenced year is only offered for review. When it differs from the
+        // year the other local songs agree on, the remix stays blank for review.
+        (!accept).then_some("2001"),
         "uncovered final track needs its own acquired reference: {:?}",
         result.diagnostics
     );
@@ -216,8 +217,12 @@ async fn ordinary_fixture(accept: bool, compact_credit: bool) {
             .iter()
             .filter(|r| r.field == Field::Year && r.status == "applied")
             .count(),
-        1
+        usize::from(!accept)
     );
+    let offered = result.field_review.iter().map(|r| serde_json::json!(r))
+        .find(|r| r["field"] == "year" && r["fileName"].as_str() == target.file_name().and_then(|n| n.to_str())).unwrap();
+    assert_eq!(offered["suggestion"]["value"].as_str(), accept.then_some("2014"),
+        "the remix's referenced year stays visible as a review suggestion");
     let packets = packets.lock().unwrap();
     let packet = packets.last().unwrap();
     assert_eq!(packet["estimateReferences"][0]["track"], 4);

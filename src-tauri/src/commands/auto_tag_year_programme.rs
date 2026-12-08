@@ -3,7 +3,6 @@
 use super::*;
 
 pub(super) const KIND: &str = "public-dated-version-programme";
-pub(super) const SOURCE: &str = "model:public-dated-version-programme";
 const HOST: &str = "downloadsofthejulio.blogspot.com";
 
 pub(super) fn allowed_url(input: &str) -> Option<reqwest::Url> {

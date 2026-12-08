@@ -1681,8 +1681,9 @@ async fn ordinary_mixed_program_estimates_require_evidence_for_each_field_and_re
     let album = root.join("Independent Quartet/Concert Selection");
     let queue = WriteQueue::default();
     let cases = [
-        ("A Theme (instrumental)", 2, Some("2010"), Some("Instrumental")),
-        ("B Evening (live)", 4, Some("2009"), None),
+        // Referenced programme years are offered for review, not written.
+        ("A Theme (instrumental)", 2, None, Some("Instrumental")),
+        ("B Evening (live)", 4, None, None),
         ("C No Reference (live)", 6, None, None),
         ("D Invalid Reference (live)", 8, None, None),
         ("E Conflicting Medley (live)", 12, None, None),
@@ -1809,6 +1810,8 @@ async fn ordinary_mixed_program_estimates_require_evidence_for_each_field_and_re
         assert_eq!(tags.artist.as_deref(), Some("Independent Quartet"));
         assert_eq!(tags.comment.as_deref(), Some("preserve sentinel"));
     }
+    assert_year_offered(&result, "A Theme", "2010");
+    assert_year_offered(&result, "B Evening", "2009");
     let native = result.diagnostics.iter().find(|row| row["stage"] == "album_first_model").unwrap();
     let decisions = native["estimateDecisions"].as_array().unwrap();
     for (track, field, reason) in [
@@ -1828,7 +1831,7 @@ async fn ordinary_mixed_program_estimates_require_evidence_for_each_field_and_re
     assert_eq!(live["source"]["recordingId"], LIVE);
     assert_eq!(live["source"]["medium"], 1);
     assert_eq!(live["source"]["position"], 1);
-    for (track, field) in [(0, Field::Year), (0, Field::Genre), (1, Field::Year), (12, Field::Genre)] {
+    for (track, field) in [(0, Field::Genre), (12, Field::Genre)] {
         let file_name = copies[track].file_name().unwrap().to_str().unwrap();
         assert!(result.field_review.iter().any(|row| row.file_name == file_name
             && row.field == field && row.status == "applied" && json!(row)["origin"] == "modelEstimate"
@@ -1982,10 +1985,10 @@ async fn ordinary_auto_tag_can_estimate_a_video_program_year_without_mapping_a_c
     let calls = server.join().unwrap();
     for (index, path) in copies.iter().enumerate() {
         let after = read_track_metadata_without_lyrics(path).unwrap();
-        // Track 1 takes its own programme year and no year is shared (the songs'
-        // dates disagree); every blank takes the genre the other local songs agree on.
-        assert_eq!(after.year.as_deref(), [Some("2012"), Some(YEAR), None, Some("2012")][index],
-            "a timed live video occurrence supports only its own programme-year estimate: {:?}", result.diagnostics);
+        // Track 1's programme year is only offered for review, and because it differs
+        // from the year the other songs agree on, track 1 stays blank rather than take it.
+        assert_eq!(after.year.as_deref(), [Some("2012"), None, Some("2012"), Some("2012")][index],
+            "a timed live video occurrence offers its programme year without writing it: {:?}", result.diagnostics);
         assert_eq!(after.genre.as_deref(), Some("Soul"));
         assert_eq!(after.artist.as_deref(), Some(ARTIST));
         assert_eq!(after.comment.as_deref(), Some("preserve sentinel"));
@@ -2000,9 +2003,10 @@ async fn ordinary_auto_tag_can_estimate_a_video_program_year_without_mapping_a_c
     }).collect::<Vec<_>>();
     assert_eq!(paths, [format!("/search/?query={BARCODE}"), format!("/search/{BARCODE}/"),
         format!("/release/{RELEASE}/"), format!("/release/north-quartet-harbour-theatre-2-cd-dvd-{RELEASE}/")]);
-    let receipt = result.field_review.iter().find(|row| row.field == Field::Year && row.status == "applied").unwrap();
-    let receipt = json!(receipt);
-    assert_eq!(receipt["origin"], "modelEstimate");
+    let receipt = result.field_review.iter().map(|row| json!(row))
+        .find(|row| row["field"] == "year" && row["fileName"].as_str().unwrap().starts_with("B ")).unwrap();
+    assert_eq!(receipt["status"], "held");
+    assert_eq!(receipt["suggestion"]["value"], YEAR);
     assert_eq!(receipt["research"]["source"]["kind"], "video-program");
     assert_eq!(receipt["research"]["source"]["releaseId"], RELEASE);
     assert_eq!(receipt["research"]["interpretation"], "program");
@@ -2167,8 +2171,9 @@ async fn ordinary_live_distributor_program(missing_album_artist: bool) {
     let calls = server.join().unwrap();
     for (i, path) in copies.iter().enumerate() {
         let tags = read_track_metadata_without_lyrics(path).unwrap();
-        // Track 1 takes its own programme year and style. The remaining blank takes
-        // the year the other local songs agree on; their genres disagree, so none is shared.
+        // Track 1 takes its own programme style; its programme year is only offered,
+        // so it and the remaining blank take the year the other local songs agree on.
+        // Their genres disagree, so none is shared.
         assert_eq!(tags.year.as_deref(), Some(YEAR),
             "the isolated distributor row and independent programme evidence must support the exact local live track: {:?}", result.diagnostics);
         assert_eq!(tags.genre.as_deref(), [Some("Existing genre"),Some(STYLE),None,Some("Existing genre")][i]);
@@ -2189,9 +2194,12 @@ async fn ordinary_live_distributor_program(missing_album_artist: bool) {
     let decisions = diagnostic["estimateDecisions"].as_array().unwrap();
     for field in ["year", "genre"] {
         assert!(decisions.iter().any(|r| r["track"] == 2 && r["field"] == field && r["reason"] == "wrong_track_reference"));
-        assert!(result.field_review.iter().map(|r| json!(r)).any(|r| r["fileName"] == "B River Medley (live).wav"
-            && r["field"] == field && r["origin"] == "modelEstimate" && r["status"] == "applied"));
     }
+    assert!(result.field_review.iter().map(|r| json!(r)).any(|r| r["fileName"] == "B River Medley (live).wav"
+        && r["field"] == "genre" && r["origin"] == "modelEstimate" && r["status"] == "applied"));
+    assert!(result.field_review.iter().map(|r| json!(r)).any(|r| r["fileName"] == "B River Medley (live).wav"
+        && r["field"] == "year" && r["origin"] == "libraryInference" && r["status"] == "applied"
+        && r["suggestion"]["value"] == YEAR), "the programme year is offered alongside the agreed album year");
     let mut proof = json!({"model":diagnostic,"fieldReview":result.field_review});
     if missing_album_artist {
         let tag_proof = |tags: &TrackData| json!({"albumArtist":tags.album_artist,"albumArtists":tags.album_artists,
@@ -2506,7 +2514,13 @@ async fn year_context_replayed_publishers_reach_ordinary_guarded_field_write() {
     let requests = server.join().unwrap();
     assert_eq!(requests.iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).count(), 2);
     let tags = read_track_metadata_without_lyrics(&path).unwrap();
-    assert_eq!(tags.year.as_deref(), Some("2014"));
+    // A circulation report dates the recording, not the owned edition, so the
+    // model's referenced year is offered for review and never written.
+    assert_eq!(tags.year, None);
+    let year = result.field_review.iter().find(|row| row.field == Field::Year).unwrap();
+    assert_eq!(year.status, "held");
+    assert_eq!(year.reason, "unsupported_year_source");
+    assert_eq!(json!(year)["suggestion"]["value"], "2014");
     assert_eq!(tags.title, before.title);
     assert_eq!(tags.artist, before.artist);
     assert_eq!(tags.artists, before.artists);
@@ -2545,8 +2559,6 @@ async fn year_context_replayed_publishers_reach_ordinary_guarded_field_write() {
             println!("Retained publisher document {} {} {}", doc["finalUrl"], doc["bodySha256"], key);
         }
     }
-    assert!(result.field_review.iter().any(|r| r.field == Field::Year && r.status == "applied"
-        && json!(r)["origin"] == "modelEstimate" && json!(r)["sources"][0] == year_context::SOURCE));
 }
 
 #[tokio::test]
@@ -2813,7 +2825,8 @@ async fn year_context_album_only_remix_reaches_ordinary_fallback_with_both_credi
     assert_eq!(server.join().unwrap().iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).count(),
         2, "named album context for the exact base recording should get one discovery and one recommendation");
     let after = read_track_metadata_without_lyrics(&path).unwrap();
-    assert_eq!(after.year.as_deref(), Some("2016"));
+    assert_eq!(after.year, None);
+    assert_year_offered(&result, "", "2016");
     assert_eq!(after.artist, before.artist);
     assert_eq!(after.artists, before.artists);
     assert_eq!(after.genre, before.genre);
@@ -2824,9 +2837,6 @@ async fn year_context_album_only_remix_reaches_ordinary_fallback_with_both_credi
     assert!(result.field_review.iter().any(|row| row.field == Field::AlbumArtist
         && row.status == "applied" && json!(row)["origin"] == "libraryInference"));
     assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(), audio);
-    assert!(result.field_review.iter().any(|row| row.field == Field::Year && row.status == "applied"
-        && json!(row)["origin"] == "modelEstimate"
-        && json!(row)["sources"][0] == year_context::SOURCE));
 }
 
 #[tokio::test]
@@ -3255,8 +3265,11 @@ async fn terminal_failure_repair_field_case(case: &str) {
             llm_provider:Some("openai".into()),llm_model:Some("scripted/album-first".into()),..Default::default()},
         AutoTagServices{providers:&providers,cache:&cache,queue:&queue,alias_file:&root.join("aliases.json")},&AtomicBool::new(false),None,starting).await.unwrap();
     drop(stop);server.join().unwrap();let after=read_track_metadata_without_lyrics(&path).unwrap();
-    assert_eq!(after.year.as_deref(),if matches!(case,"actual"|"unknown-genre"|"genre-year-ref"|"genre-unknown-ref"){Some("2016")}else{None},
-        "valid independently referenced year survives only unrelated row quarantine; invalid/duplicate/unrequested year rows may not fall through shared2016: {case} {:?}",result.diagnostics);
+    assert_eq!(after.year,None,"a referenced year is never written: {case} {:?}",result.diagnostics);
+    if matches!(case,"actual"|"unknown-genre"|"genre-year-ref"|"genre-unknown-ref") {
+        // A valid referenced year survives unrelated row quarantine as a review suggestion.
+        assert_year_offered(&result,"","2016");
+    }
     assert_eq!(after.genre, None);
     if case == "bad-year" {
         assert!(result.field_review.iter().any(|row| row.field == Field::Genre
@@ -3388,12 +3401,13 @@ async fn ordinary_year_recording_program_reference_gates_the_native_write_and_re
         for private in ["inputSource","nativeYearReceipt","releaseDetail",root.to_str().unwrap()] {
             assert!(!packet.to_string().contains(private),"native proof cannot leave the process: {private}");
         }
-        let after=read_track_metadata_without_lyrics(&path).unwrap();assert_eq!(after.year.as_deref(),if valid{Some("2009")}else{None},"{:?}",result.diagnostics);
+        let after=read_track_metadata_without_lyrics(&path).unwrap();assert_eq!(after.year,None,"{:?}",result.diagnostics);
+        if valid { assert_year_offered(&result,"","2009"); }
         assert_eq!(after.artist,before.artist);assert_eq!(after.artists,before.artists);assert_eq!(after.genre,before.genre);
         assert_eq!(after.album_artist,before.album_artist);assert_eq!(after.track_number,before.track_number);assert_eq!(after.disc_number,before.disc_number);
         assert_eq!(after.comment,before.comment);assert_eq!(after.musicbrainz_track_id,before.musicbrainz_track_id);
         assert_eq!(crate::commands::mutations::track_payload_digest(&path).unwrap(),payload);
-        assert_eq!(result.field_review.iter().filter(|row|row.field==Field::Year&&row.status=="applied").count(),usize::from(valid));
+        assert_eq!(result.field_review.iter().filter(|row|row.field==Field::Year&&row.status=="applied").count(),0);
     }
 }
 
@@ -4581,4 +4595,14 @@ async fn album_conventions_party_does_not_count_two_versions_as_two_genre_donors
             "only agreement across distinct songs establishes the folder genre convention"
         );
     }
+}
+
+/// A model-chosen, referenced year dates a recording or circulation rather
+/// than the owned edition, so it must reach review as a suggestion only.
+fn assert_year_offered(result: &AutoTagRunResult, file_prefix: &str, year: &str) {
+    let row = result.field_review.iter().map(|r| json!(r))
+        .find(|r| r["field"] == "year" && r["fileName"].as_str().is_some_and(|n| n.starts_with(file_prefix)))
+        .unwrap_or_else(|| panic!("no year review row for {file_prefix}: {:?}", result.field_review.iter().map(|r| json!(r)).collect::<Vec<_>>()));
+    assert_eq!((row["status"].as_str(), row["suggestion"]["value"].as_str()), (Some("held"), Some(year)),
+        "a referenced year is offered for review, not written: {row}");
 }
