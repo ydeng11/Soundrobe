@@ -754,7 +754,7 @@ mod tests {
         let err = run_all(&entry, dir.path(), &tools()).unwrap_err();
         assert!(err.to_string().contains("symbolic link"), "{err}");
         assert!(
-            list_files(&dir.join("work/item")).unwrap().len() >= 1,
+            !list_files(&dir.join("work/item")).unwrap().is_empty(),
             "listing a tree with links terminates"
         );
     }

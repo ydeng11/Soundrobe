@@ -156,7 +156,8 @@ fn volume_of(file: &Path) -> Option<Volume> {
 /// One extract step per archive, however many volumes it spans. Volumes after
 /// the first are not archives of their own, so they never get a step.
 fn extract_steps(files: &[PathBuf]) -> Vec<Step> {
-    let mut sets: BTreeMap<(PathBuf, String), Vec<(u32, &PathBuf, ArchiveKind)>> = BTreeMap::new();
+    type Set<'a> = Vec<(u32, &'a PathBuf, ArchiveKind)>;
+    let mut sets: BTreeMap<(PathBuf, String), Set> = BTreeMap::new();
     for file in files {
         if let Some(volume) = volume_of(file) {
             sets.entry(volume.set)
