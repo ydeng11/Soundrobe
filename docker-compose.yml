@@ -10,11 +10,19 @@ services:
       SOUNDROBE_PUBLIC_URL: "${SOUNDROBE_PUBLIC_URL:?Set SOUNDROBE_PUBLIC_URL}"
       SOUNDROBE_DATA_DIR: /config
       SOUNDROBE_LIBRARY_ROOT_DIR: /libraries
+      # Staging area, off while unset. Needs the /staging bind mount above.
+      # SOUNDROBE_STAGING_DIR: /staging
+      # SOUNDROBE_STAGING_TARGET: music
+      # SOUNDROBE_ARCHIVE_PASSWORDS: "one password per line"
     volumes:
       - "${SOUNDROBE_CONFIG_DIR:-./data/soundrobe}:/config"
       - "${SOUNDROBE_LIBRARY_1_PATH:?Set SOUNDROBE_LIBRARY_1_PATH}:/libraries/${SOUNDROBE_LIBRARY_1_NAME:-music}:rw"
       # Add one direct bind mount per additional library root, for example:
       # - "/volume1/audiobooks:/libraries/audiobooks:rw"
+      # Optional staging area: a folder OUTSIDE /libraries where raw downloads
+      # are dropped. Also set SOUNDROBE_STAGING_DIR: /staging (see
+      # docs/web-service.md#staging-area).
+      # - "/volume1/downloads/soundrobe-staging:/staging:rw"
     read_only: true
     tmpfs:
       - "/tmp:rw,noexec,nosuid,size=128m"

@@ -124,6 +124,72 @@ app with `npm run build:e2e`, run `npm run test:e2e:authority`. On headless
 Linux, run it under `xvfb-run`. Both checks use temporary profiles, copied media,
 and seeded interruption checkpoints followed by real app restarts.
 
+## Staging area
+
+The staging area turns raw downloads into library releases without shell
+access. Drop an album folder, an archive (zip, tar, tar.gz, rar, 7z), an SACD
+ISO or a single-file album image with its CUE or EAC track list into the
+staging folder. The service prepares each entry in the background, moves clean
+releases into the music library, and queues them for background tagging.
+Anything it would have to guess waits on the **Staging** page for approval.
+
+It is off until `SOUNDROBE_STAGING_DIR` is set.
+
+| Variable | Meaning |
+| --- | --- |
+| `SOUNDROBE_STAGING_DIR` | Absolute path of the staging folder. Unset leaves the feature off, and every `staging:*` command answers "staging is not configured". It must not sit under, or contain, `SOUNDROBE_LIBRARY_ROOT_DIR`, or the service refuses to start: a folder under the library base would be mounted as a library. |
+| `SOUNDROBE_STAGING_TARGET` | Id (directory name) of the library root releases import into, as `<root>/<Artist>/<release folder>`. Defaults to the only root. With several roots and no target the service refuses to start. |
+| `SOUNDROBE_ARCHIVE_PASSWORDS` | Passwords to try on encrypted archives, one per line. Each is tried in order after the empty password. They are never logged and never sent to the browser. They do appear in the extractor's command line while it runs, so treat the host as trusted. |
+
+What is in the staging folder:
+
+```text
+<entry>                   the inbox: whatever you drop
+.work/<id>/               an entry being prepared
+_review/<id>/<release>    prepared, waiting for approval
+_duplicates/<id>/<release> the losing edition of a duplicate pair, parked and never deleted
+_originals/<id>/          archives, ISOs, images and CUE files consumed, plus files left behind
+```
+
+An entry is picked up once its total size and newest file time are unchanged
+across two 20 second polls, so a download still being written is left alone.
+**Prepare now** on the Staging page scans straight away, after a two second
+settle. Per entry the service:
+
+- extracts archives, trying the empty password and then each configured one. An
+  archive no password opens waits for review as *password required*; add the
+  password to `SOUNDROBE_ARCHIVE_PASSWORDS`, restart, and press **Retry**;
+- converts SACD ISOs to 24-bit FLAC and splits single-file album images by CUE
+  or EAC track list;
+- imports audio, images, `.log` files and a CUE that matches imported audio.
+  Everything else (`.url`, `.docx`, text files, uploader notices such as
+  `必读`, `免责声明`, `分享群`, `资源列表`, `更多下载`) stays in `_originals`;
+- keeps the better of two editions of one album with the same track count (more
+  bits, then a higher sample rate, then a rip log) and parks the other in
+  `_duplicates`;
+- sends to review anything it will not guess: editions with different track
+  counts, an album the library already holds, no artist, or a track list it
+  cannot read. **Approve** imports a release unless its destination folder
+  already exists; the service never merges into existing folders.
+
+A failed entry keeps its files in `.work/<id>` and shows the reason; **Retry**
+runs it again. The ledger of statuses is `staging.json` in `/config`; the files
+are the rest of the state, so a restart resumes where it stopped.
+
+The server host or container needs `ffmpeg`, `7z` (p7zip) and `unar`. The
+Dockerfile installs them from Debian bookworm (`ffmpeg`, `p7zip-full`, `unar`;
+the package names were not build-verified here). SACD ISO conversion also
+needs `sacd_extract`, which Debian does not package: install it in the image or
+mount it, and point `SOUNDROBE_SACD_EXTRACT_PATH` at it. `SOUNDROBE_7Z_PATH`
+and `SOUNDROBE_UNAR_PATH` override those lookups too. Debian's p7zip cannot
+read RAR5; `unar` opens those, including encrypted ones. A missing tool fails
+the entry with a message naming it, never silently.
+
+In Compose, bind-mount the staging folder outside `/libraries`, for example
+`/volume1/downloads/soundrobe-staging:/staging:rw`, and set
+`SOUNDROBE_STAGING_DIR=/staging`. The container user needs write permission on
+it, and it should share a filesystem with the library so imports are renames.
+
 ## Background tagging
 
 The service tags unattended as well as on demand. An operator configures it from

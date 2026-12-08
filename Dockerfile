@@ -20,6 +20,7 @@ FROM debian:bookworm-slim
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ca-certificates curl libchromaprint-tools \
+       ffmpeg p7zip-full unar \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/dist /config /libraries /tmp \
     && chown -R 65532:65532 /app /config /libraries \
