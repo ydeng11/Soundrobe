@@ -132,7 +132,7 @@ pub fn scan_dir(root: &Path) -> Result<Vec<ScannedFile>> {
 /// leaves the entry in exactly one place. After a cross-device copy the inbox
 /// original is removed only once the copy is complete, so seeing both means the
 /// copy finished and the original is the leftover.
-fn adopt(entry: &Path, work_dir: &Path) -> Result<()> {
+pub(crate) fn adopt(entry: &Path, work_dir: &Path) -> Result<()> {
     let name = entry
         .file_name()
         .ok_or_else(|| StagingError::Unsupported(format!("bad entry {}", entry.display())))?;

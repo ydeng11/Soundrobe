@@ -18,7 +18,7 @@
 //! ```
 
 use crate::staging::import::{import_dir, index_library};
-use crate::staging::pipeline::prepare_entry;
+use crate::staging::pipeline::{adopt, prepare_entry};
 use crate::staging::plan::{plan, Decision, ItemStatus, Quality, ReviewReason};
 use crate::staging::{move_path, sanitize_component, Passwords, StagingError, Tools};
 use crate::state::events::EventBus;
@@ -149,6 +149,11 @@ struct Item {
     detail: Option<String>,
     #[serde(default)]
     releases: Vec<ReleaseRecord>,
+    /// Set once the inbox entry has moved into the work dir. From then on the
+    /// inbox is never read for this item: a same-named file there is a
+    /// different download.
+    #[serde(default)]
+    adopted: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -444,10 +449,15 @@ impl StagingService {
         };
         // A restart interrupts preparing; the work dir holds the state, so the
         // item simply runs again.
-        for item in ledger.items.values_mut() {
+        for (id, item) in ledger.items.iter_mut() {
             if item.status == ItemStatus::Preparing {
                 item.status = ItemStatus::Queued;
             }
+            // Ledgers from before the flag: whatever has produced anything or
+            // has a work dir already took its entry.
+            item.adopted |= !item.releases.is_empty()
+                || !matches!(item.status, ItemStatus::Queued | ItemStatus::Failed(_))
+                || config.dir.join(WORK).join(id).exists();
         }
         Self {
             config,
@@ -639,11 +649,14 @@ impl StagingService {
     fn admit(&self, name: &str, host: &StagingHost<'_>) {
         let id = {
             let mut inner = self.inner.lock().expect("staging ledger lock");
+            // An item that has not taken its entry yet (queued, preparing, or
+            // failed before adoption) already owns it. Without this an entry
+            // that cannot be adopted would get a new item every poll.
             if inner
                 .ledger
                 .items
                 .values()
-                .any(|item| item.entry == name && item.status == ItemStatus::Queued)
+                .any(|item| item.entry == name && !item.adopted)
             {
                 return;
             }
@@ -656,6 +669,7 @@ impl StagingService {
                     updated_at: now(),
                     detail: None,
                     releases: Vec::new(),
+                    adopted: false,
                 },
             );
             self.persist(&inner);
@@ -673,22 +687,44 @@ impl StagingService {
     }
 
     async fn process(&self, id: &str, host: &StagingHost<'_>) {
-        let Some(entry) = self.update(id, host, |item| {
+        let Some((entry, adopted)) = self.update(id, host, |item| {
             item.status = ItemStatus::Preparing;
             item.detail = None;
-            item.entry.clone()
+            (item.entry.clone(), item.adopted)
         }) else {
             return;
         };
         let work = self.dir(WORK, id);
         let originals = self.dir(ORIGINALS, id);
-        // Once adopted, the entry lives in the work dir. A same-named download
-        // in the inbox is a different download and must not be adopted into it.
-        let entry_path = if work.join(&entry).exists() {
-            work.join(".resume").join(&entry)
-        } else {
-            self.config.dir.join(&entry)
-        };
+        if adopted && !work.exists() {
+            // A crash after the sweep emptied the work dir but before the
+            // status was saved: the recorded outcomes are the whole result.
+            return self.finish(id, host, &work, &originals).await;
+        }
+        if !adopted {
+            let (inbox, into) = (self.config.dir.join(&entry), work.clone());
+            // Present already means a crash after the move and before the flag
+            // below; never delete from the inbox on a guess.
+            let taken = work.join(&entry).exists();
+            let moved = Self::blocking(move || {
+                if taken {
+                    Ok(())
+                } else {
+                    adopt(&inbox, &into)
+                }
+            })
+            .await;
+            match moved {
+                Ok(Ok(())) => {
+                    self.update(id, host, |item| item.adopted = true);
+                }
+                Ok(Err(error)) => return self.fail(id, host, error.to_string()),
+                Err(message) => return self.fail(id, host, message),
+            }
+        }
+        // Adopted: the entry lives in the work dir. This path does not exist,
+        // so preparing never looks at the inbox again.
+        let entry_path = work.join(".resume").join(&entry);
         let tools = self.tools.clone();
         let (prepare_work, prepare_originals) = (work.clone(), originals.clone());
         let prepared = Self::blocking(move || {
@@ -862,11 +898,29 @@ impl StagingService {
             REVIEW
         };
         let group = self.dir(kind, id);
-        let name = unique_name(
-            &sanitize_component(&wanted),
-            &self.taken_names(id),
-            Some(&group),
-        );
+        // A record whose folder was never moved is what a crash between the
+        // record and the move leaves; this run takes it over instead of
+        // adding a second row for the same release.
+        let unmoved = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            inner.ledger.items.get(id).and_then(|item| {
+                item.releases
+                    .iter()
+                    .find(|r| {
+                        r.folder == wanted
+                            && matches!(r.status, ItemStatus::Review(_) | ItemStatus::Duplicate { .. })
+                            && !group.join(&r.name).exists()
+                    })
+                    .map(|r| r.name.clone())
+            })
+        };
+        let name = unmoved.unwrap_or_else(|| {
+            unique_name(
+                &sanitize_component(&wanted),
+                &self.taken_names(id),
+                Some(&group),
+            )
+        });
         let target = group.join(&name);
         self.update(id, host, |item| {
             Self::record_release(
@@ -1262,6 +1316,169 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             statuses.contains(&serde_json::json!("review")),
             "the library already holds it, so the second drop waits: {statuses:?}"
         );
+    }
+
+    fn zip_of(path: &Path, entries: &[(&str, &str)]) {
+        use std::io::Write;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, body) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn status_of(item: &ItemView) -> String {
+        serde_json::to_value(item).unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_same_named_download_that_arrives_before_a_retry_is_not_swallowed_by_the_old_item() {
+        // After an archive's first step the work dir no longer holds the file
+        // by its name, so the retry used to look for it in the inbox and adopt
+        // whatever was there, including a download that was still growing.
+        let rig = rig();
+        zip_of(
+            &rig.staging.join("Faith.zip"),
+            &[("George Michael/1987 - Faith/01.flac", "a")],
+        );
+        set_mode(&rig.music, 0o555);
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let failed = service.list().remove(0);
+        assert_eq!(status_of(&failed), "failed", "the library is read-only");
+        set_mode(&rig.music, 0o755);
+
+        zip_of(
+            &rig.staging.join("Faith.zip"),
+            &[("Someone Else/Other/01.flac", "b")],
+        );
+        let new_download = std::fs::read(rig.staging.join("Faith.zip")).unwrap();
+        let id = serde_json::to_value(&failed).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        host_for(|host| service.retry(&id, host)).unwrap();
+        scan(&service, &imported).await;
+
+        let items = service.list();
+        let old = items
+            .iter()
+            .find(|item| serde_json::to_value(item).unwrap()["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(status_of(old), "imported", "the retry finishes its own archive");
+        assert!(rig.music.join("George Michael/1987 - Faith/01.flac").exists());
+        assert_eq!(
+            std::fs::read(rig.staging.join("Faith.zip")).unwrap(),
+            new_download,
+            "the new download is still in the inbox, untouched"
+        );
+        assert!(!rig.music.join("Someone Else").exists());
+
+        scan(&service, &imported).await;
+        assert_eq!(service.list().len(), 2, "it becomes an item of its own");
+        assert!(rig.music.join("Someone Else/Other/01.flac").exists());
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_the_work_dir_was_swept_but_before_the_status_was_saved_converges() {
+        let rig = rig();
+        single_image_entry(&rig.staging.join("George Michael"));
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        assert_eq!(status_of(&service.list()[0]), "imported");
+        drop(service);
+
+        // The state a crash between the sweep and the final ledger write leaves.
+        let ledger_path = rig.data.join("staging.json");
+        let mut ledger: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ledger_path).unwrap()).unwrap();
+        let (id, item) = ledger["items"].as_object_mut().unwrap().iter_mut().next().unwrap();
+        assert!(!rig.staging.join(".work").join(id).exists());
+        item["status"] = "Preparing".into();
+        std::fs::write(&ledger_path, ledger.to_string()).unwrap();
+
+        let service = rig.service("", tools());
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["status"], "imported", "not 'is gone': {item}");
+        assert_eq!(service.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_entry_that_cannot_be_adopted_stays_one_failed_item_instead_of_one_per_poll() {
+        let rig = rig();
+        single_image_entry(&rig.staging.join("George Michael"));
+        // The work area is not writable, so adoption fails every time.
+        std::fs::create_dir_all(rig.staging.join(".work")).unwrap();
+        set_mode(&rig.staging.join(".work"), 0o555);
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        for _ in 0..5 {
+            scan(&service, &imported).await;
+        }
+        let items = service.list();
+        assert_eq!(items.len(), 1, "one item per entry, not one per poll");
+        assert_eq!(status_of(&items[0]), "failed");
+        assert!(rig.staging.join("George Michael").exists());
+        set_mode(&rig.staging.join(".work"), 0o755);
+    }
+
+    #[tokio::test]
+    async fn a_crash_between_recording_a_parked_release_and_moving_it_leaves_one_row_not_two() {
+        let rig = rig();
+        let work = rig.staging.join(".work/abc123abc123/George Michael");
+        crate::staging::test_support::track_folder(&work.join("1987 - Faith"), 2, 16);
+        crate::staging::test_support::track_folder(&work.join("1987 - Faith [SACD]"), 3, 16);
+        // The record was saved, the move never happened.
+        std::fs::write(
+            rig.data.join("staging.json"),
+            serde_json::json!({"items": {"abc123abc123": {
+                "entry": "George Michael", "status": "Preparing", "adopted": true,
+                "updatedAt": "2026-12-08T00:00:00Z", "detail": null,
+                "releases": [{
+                    "name": "1987 - Faith", "artist": "George Michael",
+                    "folder": "1987 - Faith", "tracks": 2, "quality": null,
+                    "status": {"Review": "DuplicateTracklistsDiffer"}
+                }]
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        scan(&service, &imported).await;
+
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        let rows: Vec<_> = item["releases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(rows.len(), 2, "a ghost row would point at nothing: {rows:?}");
+        for name in &rows {
+            assert!(
+                rig.staging.join("_review/abc123abc123").join(name).is_dir(),
+                "{name} has its files"
+            );
+        }
+        assert!(rows.contains(&"1987 - Faith".to_string()));
     }
 
     #[cfg(unix)]
