@@ -42,6 +42,8 @@ pub enum StagingError {
     UnsafeArchivePath(String),
     #[error("archive error: {0}")]
     Archive(String),
+    #[error("{0} is password protected and none of the configured passwords opens it")]
+    PasswordRequired(String),
     #[error("track list error: {0}")]
     Sheet(String),
     #[error("{0}")]
@@ -55,9 +57,48 @@ pub(crate) fn io_err(op: &'static str, path: &Path) -> impl FnOnce(std::io::Erro
     move |source| StagingError::Io { op, path, source }
 }
 
+/// Archive passwords to try, in order. Never printed: `Debug` hides them and
+/// no error carries them.
+#[derive(Clone, Default)]
+pub struct Passwords(Vec<String>);
+
+impl Passwords {
+    /// Blank entries are dropped (the empty password is always tried first)
+    /// and repeats are tried once.
+    pub fn new(list: Vec<String>) -> Self {
+        let mut kept: Vec<String> = Vec::new();
+        for password in list {
+            if !password.is_empty() && !kept.contains(&password) {
+                kept.push(password);
+            }
+        }
+        Self(kept)
+    }
+
+    /// One password per line, as `SOUNDROBE_ARCHIVE_PASSWORDS` is written.
+    pub fn from_lines(text: &str) -> Self {
+        Self::new(
+            text.lines()
+                .map(|line| line.trim_end_matches('\r').to_string())
+                .collect(),
+        )
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+}
+
+impl std::fmt::Debug for Passwords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Passwords(<{} hidden>)", self.0.len())
+    }
+}
+
 /// Paths of the external programs the executors shell out to.
 #[derive(Debug, Clone)]
 pub struct Tools {
+    pub passwords: Passwords,
     pub ffmpeg: PathBuf,
     pub seven_zip: Option<PathBuf>,
     pub unar: Option<PathBuf>,
@@ -90,6 +131,7 @@ impl Tools {
             })
         };
         Self {
+            passwords: Passwords::default(),
             ffmpeg: crate::infra::acoustid::ffmpeg_executable(),
             seven_zip: resolve("SOUNDROBE_7Z_PATH", &["7z", "7zz", "7za"]),
             unar: resolve("SOUNDROBE_UNAR_PATH", &["unar"]),
@@ -125,11 +167,18 @@ pub(crate) fn run_tool(name: &str, program: &Path, args: &[&std::ffi::OsStr]) ->
             }
         })?;
     if !output.status.success() {
+        // Some tools (7z, unar) report the reason on stdout, so keep both.
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut message = tail(&stderr, 1500);
+        if !stdout.trim().is_empty() {
+            message.push('\n');
+            message.push_str(&tail(stdout.trim_end(), 500));
+        }
         return Err(StagingError::ToolFailed {
             tool: name.to_string(),
             status: output.status.to_string(),
-            stderr: tail(&stderr, 2000),
+            stderr: message,
         });
     }
     Ok(output)

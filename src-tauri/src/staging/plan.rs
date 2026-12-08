@@ -287,6 +287,8 @@ pub enum ReviewReason {
     DestinationExists,
     NoArtist,
     UnparseableTrackList,
+    /// An archive none of the configured passwords opens.
+    PasswordRequired,
     UnsupportedInput(String),
 }
 

@@ -184,50 +184,113 @@ fn reject_symlinks(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A failure that names a password or encryption can be fixed by another
+/// password; anything else (an unsupported method, a corrupt volume) cannot.
+fn failure_mentions_password(error: &StagingError) -> bool {
+    let StagingError::ToolFailed { stderr, .. } = error else {
+        return false;
+    };
+    let text = stderr.to_ascii_lowercase();
+    text.contains("password") || text.contains("encrypted")
+}
+
+fn reset_dir(dir: &Path) -> Result<()> {
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).map_err(io_err("create", dir))
+}
+
+/// Runs one extractor with the empty password first, then each configured one.
+/// The empty password is passed explicitly so the tool never prompts for one
+/// (stdin is null as well). Returns `Ok(true)` once an attempt succeeds.
+fn extract_with_passwords(
+    into: &Path,
+    tools: &Tools,
+    failures: &mut Vec<String>,
+    password_needed: &mut bool,
+    run: impl Fn(&str) -> Result<std::process::Output>,
+) -> Result<bool> {
+    for password in std::iter::once("").chain(tools.passwords.iter()) {
+        reset_dir(into)?;
+        match run(password) {
+            Ok(_) => return Ok(true),
+            Err(error) => {
+                let retryable = failure_mentions_password(&error);
+                *password_needed |= retryable;
+                let message = error.to_string();
+                if !failures.contains(&message) {
+                    failures.push(message);
+                }
+                if !retryable {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn extract_external(archive: &Path, into: &Path, tools: &Tools) -> Result<()> {
     let mut failures = Vec::new();
+    let mut password_needed = false;
     match &tools.seven_zip {
         Some(seven_zip) => {
-            let mut out_arg = std::ffi::OsString::from("-o");
-            out_arg.push(into);
-            match run_tool(
-                "7z",
-                seven_zip,
-                &[
-                    "x".as_ref(),
-                    "-y".as_ref(),
-                    out_arg.as_os_str(),
-                    archive.as_os_str(),
-                ],
-            ) {
-                Ok(_) => return reject_symlinks(into),
-                Err(error) => failures.push(error.to_string()),
+            let done =
+                extract_with_passwords(into, tools, &mut failures, &mut password_needed, |pw| {
+                    let mut out_arg = std::ffi::OsString::from("-o");
+                    out_arg.push(into);
+                    let mut password_arg = std::ffi::OsString::from("-p");
+                    password_arg.push(pw);
+                    run_tool(
+                        "7z",
+                        seven_zip,
+                        &[
+                            "x".as_ref(),
+                            "-y".as_ref(),
+                            out_arg.as_os_str(),
+                            password_arg.as_os_str(),
+                            archive.as_os_str(),
+                        ],
+                    )
+                })?;
+            if done {
+                return reject_symlinks(into);
             }
         }
         None => failures.push("7z not found (set SOUNDROBE_7Z_PATH or install 7z)".to_string()),
     }
-    // A failed first tool may leave partial output; unar starts clean.
-    let _ = fs::remove_dir_all(into);
-    fs::create_dir_all(into).map_err(io_err("create", into))?;
     match &tools.unar {
-        Some(unar) => match run_tool(
-            "unar",
-            unar,
-            &[
-                "-q".as_ref(),
-                "-f".as_ref(),
-                "-D".as_ref(),
-                "-o".as_ref(),
-                into.as_os_str(),
-                archive.as_os_str(),
-            ],
-        ) {
-            Ok(_) => return reject_symlinks(into),
-            Err(error) => failures.push(error.to_string()),
-        },
+        Some(unar) => {
+            let done =
+                extract_with_passwords(into, tools, &mut failures, &mut password_needed, |pw| {
+                    run_tool(
+                        "unar",
+                        unar,
+                        &[
+                            "-q".as_ref(),
+                            "-f".as_ref(),
+                            "-D".as_ref(),
+                            "-p".as_ref(),
+                            pw.as_ref(),
+                            "-o".as_ref(),
+                            into.as_os_str(),
+                            archive.as_os_str(),
+                        ],
+                    )
+                })?;
+            if done {
+                return reject_symlinks(into);
+            }
+        }
         None => {
             failures.push("unar not found (set SOUNDROBE_UNAR_PATH or install unar)".to_string())
         }
+    }
+    if password_needed {
+        let name = archive
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        return Err(StagingError::PasswordRequired(name.to_string()));
     }
     Err(StagingError::Archive(failures.join("; ")))
 }
@@ -283,6 +346,7 @@ pub fn extract_archive(archive: &Path, kind: ArchiveKind, tools: &Tools) -> Resu
 #[cfg(test)]
 mod tests {
     use super::super::test_support::*;
+    use super::super::Passwords;
     use super::*;
     use std::io::Write;
 
@@ -500,6 +564,112 @@ mod tests {
             err.contains("7z not found") && err.contains("unar not found"),
             "{err}"
         );
+    }
+
+    /// A 7z/unar stand-in that extracts only when handed `secret`, and says
+    /// the way the real tools do that a password is the problem otherwise.
+    fn password_gated(path: &Path, flag: &str, secret: &str, log: &Path) {
+        write_script(
+            path,
+            &format!(
+                "out=\npw=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift;; -o*) out=\"${{1#-o}}\";; {flag}) pw=\"$2\"; shift;; esac; shift; done\n\
+echo \"[$pw]\" >> '{log}'\n\
+if [ \"$pw\" = '{secret}' ]; then mkdir -p \"$out\"; echo ok > \"$out/x.flac\"; exit 0; fi\n\
+echo 'ERROR: Wrong password' >&2\nexit 2\n",
+                log = log.display()
+            ),
+        );
+    }
+
+    #[test]
+    fn the_configured_password_that_opens_the_archive_is_found() {
+        let dir = TempDir::new();
+        let log = dir.join("seven.log");
+        let seven = dir.join("fake7z");
+        // 7z takes the password glued on (`-pSECRET`); the script splits it.
+        write_script(
+            &seven,
+            &format!(
+                "out=\npw=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${{1#-o}}\";; -p*) pw=\"${{1#-p}}\";; esac; shift; done\necho \"[$pw]\" >> '{log}'\nif [ \"$pw\" = 'hunter2' ]; then mkdir -p \"$out\"; echo ok > \"$out/x.flac\"; exit 0; fi\necho 'ERROR: Wrong password' >&2\nexit 2\n",
+                log = log.display()
+            ),
+        );
+        let archive = dir.join("Album.rar");
+        fs::write(&archive, "Rar!").unwrap();
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.passwords = Passwords::new(vec!["nope".into(), "hunter2".into()]);
+        let out = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap();
+        assert!(out.join("x.flac").is_file());
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "[]\n[nope]\n[hunter2]\n",
+            "an explicit empty password goes first so the tool never prompts, then each configured one in order"
+        );
+    }
+
+    #[test]
+    fn rar5_that_p7zip_cannot_read_falls_to_unar_with_the_password() {
+        let dir = TempDir::new();
+        let seven = dir.join("fake7z");
+        let seven_calls = dir.join("seven.log");
+        write_script(
+            &seven,
+            &format!("echo call >> '{}'\necho 'ERROR: Unsupported Method' >&2\nexit 2\n", seven_calls.display()),
+        );
+        let unar_log = dir.join("unar.log");
+        let unar = dir.join("fakeunar");
+        password_gated(&unar, "-p", "hunter2", &unar_log);
+        let archive = dir.join("Album.rar");
+        fs::write(&archive, "Rar!").unwrap();
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.unar = Some(unar);
+        tools.passwords = Passwords::new(vec!["hunter2".into()]);
+        let out = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap();
+        assert!(out.join("x.flac").is_file());
+        assert_eq!(
+            fs::read_to_string(&seven_calls).unwrap().lines().count(),
+            1,
+            "a failure that does not name a password cannot be fixed by one, so 7z is not retried"
+        );
+        assert_eq!(fs::read_to_string(&unar_log).unwrap(), "[]\n[hunter2]\n");
+    }
+
+    #[test]
+    fn no_working_password_is_a_distinct_error_and_leaves_nothing_behind() {
+        let dir = TempDir::new();
+        let unar = dir.join("fakeunar");
+        password_gated(&unar, "-p", "hunter2", &dir.join("unar.log"));
+        let archive = dir.join("Album.rar");
+        fs::write(&archive, "Rar!").unwrap();
+        let mut tools = tools();
+        tools.seven_zip = None;
+        tools.unar = Some(unar);
+        tools.passwords = Passwords::new(vec!["wrong".into()]);
+        let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
+        assert!(
+            matches!(&err, StagingError::PasswordRequired(name) if name == "Album.rar"),
+            "{err}"
+        );
+        assert!(
+            !err.to_string().contains("wrong"),
+            "configured passwords never reach error text: {err}"
+        );
+        assert_eq!(tree(dir.path()), ["Album.rar", "fakeunar", "unar.log"]);
+
+        tools.passwords = Passwords::default();
+        let err = extract_archive(&archive, ArchiveKind::Rar, &tools).unwrap_err();
+        assert!(matches!(err, StagingError::PasswordRequired(_)), "{err}");
+    }
+
+    #[test]
+    fn passwords_are_redacted_from_debug_output() {
+        let tools = Tools {
+            passwords: Passwords::new(vec!["hunter2".into()]),
+            ..tools()
+        };
+        assert!(!format!("{tools:?}").contains("hunter2"));
     }
 
     #[test]
