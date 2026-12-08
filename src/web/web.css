@@ -2458,6 +2458,14 @@
   }
 }
 
+/* Five tabs share a phone-width row, so the labels step down once to stay whole words. */
+@media (max-width: 480px) {
+  .sr-nav__item {
+    font-size: var(--sr-fs-2xs);
+    line-height: var(--sr-lh-tight);
+  }
+}
+
 
 /* Diagnostic prose wraps inside the existing dense run tables. */
 .sr-run-evidence,
