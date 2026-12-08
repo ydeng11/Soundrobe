@@ -86,6 +86,7 @@ use crate::state::{
     operation::{OperationCoordinator, OperationKind},
     paths::AppDataPaths,
     sqlite::CacheState,
+    staging::{StagingConfig, StagingHost, StagingService},
     tasks::{TaskProgress, TaskRegistry, TaskStatus},
     worker::WorkerStore,
     write_queue::WriteQueue,
@@ -98,6 +99,8 @@ pub struct ServerConfig {
     library_root_dir: PathBuf,
     web_root: PathBuf,
     web: WebConfig,
+    /// `None` leaves the staging area off.
+    staging: Option<StagingConfig>,
 }
 
 impl ServerConfig {
@@ -121,12 +124,20 @@ impl ServerConfig {
                 .as_deref(),
         )?;
 
+        let staging = StagingConfig::from_sources(
+            std::env::var_os("SOUNDROBE_STAGING_DIR").map(PathBuf::from),
+            std::env::var("SOUNDROBE_STAGING_TARGET").ok().as_deref(),
+            std::env::var("SOUNDROBE_ARCHIVE_PASSWORDS").ok().as_deref(),
+            &library_root_dir,
+        )?;
+
         Ok(Self {
             listen_addr,
             data_dir,
             library_root_dir,
             web_root,
             web,
+            staging,
         })
     }
 
@@ -138,6 +149,7 @@ impl ServerConfig {
             library_root_dir: PathBuf::from("/tmp/soundrobe-test-libraries"),
             web_root: PathBuf::from("/tmp/soundrobe-test-web"),
             web: WebConfig::from_sources(Some(public_url), None).unwrap(),
+            staging: None,
         }
     }
 }
@@ -236,6 +248,7 @@ struct ServerState {
     background: BackgroundState,
     worker: Arc<WorkerStore>,
     worker_error: Option<String>,
+    staging: Option<Arc<StagingService>>,
 }
 
 fn release_is_healthy(path: &Path) -> Result<bool, String> {
@@ -1075,6 +1088,7 @@ fn start_background_library_tagging(state: ServerState) {
         loop {
             tokio::time::sleep(BACKGROUND_POLL).await;
             let now = wall_clock(local_now());
+            spawn_staging_pass(&state, None);
 
             if state.background.settings().enabled
                 && state
@@ -1127,6 +1141,137 @@ fn start_background_library_tagging(state: ServerState) {
             }
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Staging area: raw downloads prepared and imported in the background
+// ---------------------------------------------------------------------------
+
+/// Queue an imported release for tagging. It does not check the background
+/// settings itself, so this does. A busy tag operation leaves the release
+/// durably pending for the scheduler's next pass.
+fn queue_staged_release(state: &ServerState, dest: &Path) {
+    if !state.background.settings().enabled {
+        tracing::info!(dest = %dest.display(), "staged release imported; background tagging is disabled");
+        return;
+    }
+    match start_background_run_for(state, RunTrigger::Watch, vec![dest.to_path_buf()]) {
+        Ok(task_id) => {
+            tracing::info!(%task_id, dest = %dest.display(), "staged release queued for tagging")
+        }
+        Err(error) => {
+            tracing::debug!(%error, dest = %dest.display(), "staged release waits for the next tagging pass")
+        }
+    }
+}
+
+/// One scan of the staging folder; `false` when a scan is already running.
+async fn run_staging_pass(
+    state: &ServerState,
+    staging: &StagingService,
+    settle: Option<Duration>,
+) -> bool {
+    let on_imported = |dest: &Path| queue_staged_release(state, dest);
+    let host = StagingHost {
+        write_queue: &state.write_queue,
+        events: &state.events,
+        on_imported: &on_imported,
+    };
+    staging.scan(&host, settle).await
+}
+
+/// Start a scan in the background, so a long preparation (an SACD ISO) never
+/// holds up the poll loop or a command. `false` when none was started.
+fn spawn_staging_pass(state: &ServerState, settle: Option<Duration>) -> bool {
+    let Some(staging) = state.staging.clone() else {
+        return false;
+    };
+    if staging.is_scanning() || state.lifecycle.is_shutting_down() {
+        return false;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        run_staging_pass(&state, &staging, settle).await;
+    });
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StagingApproveRequest {
+    id: String,
+    folder: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StagingRetryRequest {
+    id: String,
+}
+
+/// How long `staging:prepare-now` waits before its second look at entries it
+/// has just seen, so a download still being written is not picked up.
+const STAGING_SETTLE: Duration = Duration::from_secs(2);
+
+async fn staging_command(
+    state: &ServerState,
+    command: &str,
+    payload: serde_json::Value,
+) -> Response {
+    let Some(staging) = state.staging.clone() else {
+        return error_response(StatusCode::CONFLICT, "staging is not configured");
+    };
+    let bad_request = || error_response(StatusCode::BAD_REQUEST, "invalid command request");
+    let on_imported = |dest: &Path| queue_staged_release(state, dest);
+    let host = StagingHost {
+        write_queue: &state.write_queue,
+        events: &state.events,
+        on_imported: &on_imported,
+    };
+    match command {
+        "staging:list" => {
+            if decode_command_payload::<EmptyCommandRequest>(payload).is_err() {
+                return bad_request();
+            }
+            Json(serde_json::json!({
+                "items": staging.list(),
+                "scanning": staging.is_scanning(),
+            }))
+            .into_response()
+        }
+        "staging:prepare-now" => {
+            if decode_command_payload::<EmptyCommandRequest>(payload).is_err() {
+                return bad_request();
+            }
+            let started = spawn_staging_pass(state, Some(STAGING_SETTLE));
+            Json(serde_json::json!({ "started": started })).into_response()
+        }
+        "staging:approve" => {
+            let Ok(request) = decode_command_payload::<StagingApproveRequest>(payload) else {
+                return bad_request();
+            };
+            match staging
+                .approve(&request.id, request.folder.as_deref(), &host)
+                .await
+            {
+                Ok(dest) => Json(serde_json::json!({ "destination": dest })).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, error),
+            }
+        }
+        "staging:retry" => {
+            let Ok(request) = decode_command_payload::<StagingRetryRequest>(payload) else {
+                return bad_request();
+            };
+            match staging.retry(&request.id, &host) {
+                Ok(()) => {
+                    let started = spawn_staging_pass(state, None);
+                    Json(serde_json::json!({ "queued": true, "started": started })).into_response()
+                }
+                Err(error) => error_response(StatusCode::CONFLICT, error),
+            }
+        }
+        _ => error_response(StatusCode::NOT_FOUND, "unsupported command"),
+    }
 }
 
 async fn list_tasks(State(state): State<ServerState>) -> Json<Vec<TaskProgress>> {
@@ -1850,6 +1995,10 @@ fn supported_web_command(command: &str) -> bool {
             | "background:list-runs"
             | "background:run-now"
             | "background:retry-failed"
+            | "staging:list"
+            | "staging:prepare-now"
+            | "staging:approve"
+            | "staging:retry"
             | "monitoring:status"
             | "monitoring:releases"
             | "monitoring:mark-reviewed"
@@ -3168,6 +3317,9 @@ async fn command(
                 Err(error) => error_response(StatusCode::CONFLICT, &error),
             }
         }
+        "staging:list" | "staging:prepare-now" | "staging:approve" | "staging:retry" => {
+            staging_command(&state, &command, payload).await
+        }
         "monitoring:status" => Json(background_status(&state).await).into_response(),
         "monitoring:releases" => match monitoring_releases(&state).await {
             Ok(releases) => Json(releases).into_response(),
@@ -3917,6 +4069,17 @@ fn router_with_runtime_and_events(
     write_queue: WriteQueue,
     event_bus: EventBus,
 ) -> Router {
+    let state = build_server_state(&config, lifecycle, write_queue, event_bus);
+    start_background_library_tagging(state.clone());
+    router_for_state(state, &config)
+}
+
+fn build_server_state(
+    config: &ServerConfig,
+    lifecycle: ServerLifecycle,
+    write_queue: WriteQueue,
+    event_bus: EventBus,
+) -> ServerState {
     let config_state = ConfigState::init_in(config.data_dir.clone());
     let cache = Arc::new(CacheState::new_in(config.data_dir.clone()));
     let _ = cache.initialize(config_state.raw().cache_path.as_deref());
@@ -3943,9 +4106,7 @@ fn router_with_runtime_and_events(
     let tasks = Arc::new(TaskRegistry::default());
     let conversations = Arc::new(ConversationState::new_in(config.data_dir.clone()));
     let _ = conversations.initialize(config_state.raw().cache_path.as_deref());
-    let web_root = safe_web_root(&config.web_root);
-    let spa = ServeDir::new(&web_root).fallback(ServeFile::new(web_root.join("index.html")));
-    let state = ServerState {
+    ServerState {
         web: config.web.clone(),
         debug: WebDebugState::new(config_state.raw().debug.unwrap_or(false)),
         config: config_state,
@@ -3964,8 +4125,19 @@ fn router_with_runtime_and_events(
         background,
         worker,
         worker_error,
-    };
-    start_background_library_tagging(state.clone());
+        staging: config.staging.clone().map(|staging| {
+            Arc::new(StagingService::new(
+                staging,
+                &config.data_dir,
+                crate::staging::Tools::from_env(),
+            ))
+        }),
+    }
+}
+
+fn router_for_state(state: ServerState, config: &ServerConfig) -> Router {
+    let web_root = safe_web_root(&config.web_root);
+    let spa = ServeDir::new(&web_root).fallback(ServeFile::new(web_root.join("index.html")));
     let cover_upload_route = Router::new().route("/api/v1/covers", post(upload_cover));
 
     Router::new()
@@ -4062,6 +4234,9 @@ async fn shutdown_signal(lifecycle: ServerLifecycle) {
 }
 
 #[cfg(test)]
+mod staging_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::auto_tag::LookupRequest;
@@ -4111,6 +4286,7 @@ mod tests {
                 worker
             },
             worker_error: None,
+            staging: None,
         }
     }
 

@@ -1,0 +1,1240 @@
+//! Server staging service: turns raw downloads dropped in a staging folder into
+//! imported library releases, in the background.
+//!
+//! The pure planning and the idempotent executors live in `crate::staging`.
+//! This module owns what is specific to the server: the inbox scan, the
+//! ledger of item statuses, the moves into `_review` and `_duplicates`, and
+//! the import through the shared `WriteQueue`. The ledger holds statuses only;
+//! the files themselves are the state, so a restart re-derives the rest.
+//!
+//! Layout under `<staging>`:
+//!
+//! ```text
+//! <entry>                  inbox: anything dropped (folder, archive, iso, image)
+//! .work/<id>/              preparation in progress
+//! _review/<id>/<name>      prepared releases waiting for approval
+//! _duplicates/<id>/<name>  losing editions, parked and never deleted
+//! _originals/<id>/         consumed inputs and left-behind files
+//! ```
+
+use crate::staging::import::{import_dir, index_library};
+use crate::staging::pipeline::prepare_entry;
+use crate::staging::plan::{plan, Decision, ItemStatus, Quality, ReviewReason};
+use crate::staging::{move_path, sanitize_component, Passwords, StagingError, Tools};
+use crate::state::events::EventBus;
+use crate::state::library::discover_library_roots;
+use crate::state::write_queue::{spawn_write_blocking, WriteQueue};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+use time::format_description::well_known::Rfc3339;
+
+pub const EVENT_CHANNEL: &str = "staging:event";
+
+const WORK: &str = ".work";
+const REVIEW: &str = "_review";
+const DUPLICATES: &str = "_duplicates";
+const ORIGINALS: &str = "_originals";
+/// Top-level names the scan never treats as inbox entries.
+const RESERVED: [&str; 4] = [WORK, REVIEW, DUPLICATES, ORIGINALS];
+
+/// What the operator configured; `None` of this means the feature is off.
+#[derive(Clone)]
+pub struct StagingConfig {
+    pub dir: PathBuf,
+    /// Library root releases import into, as a canonical path.
+    pub target: PathBuf,
+    pub passwords: Passwords,
+}
+
+impl std::fmt::Debug for StagingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagingConfig")
+            .field("dir", &self.dir)
+            .field("target", &self.target)
+            .field("passwords", &self.passwords)
+            .finish()
+    }
+}
+
+impl StagingConfig {
+    /// Validates the three `SOUNDROBE_STAGING_*` / `SOUNDROBE_ARCHIVE_PASSWORDS`
+    /// settings against the library base. Every failure is a startup error:
+    /// a staging folder under the library base would become a library root,
+    /// and an ambiguous target would import into a guess.
+    pub fn from_sources(
+        dir: Option<PathBuf>,
+        target: Option<&str>,
+        passwords: Option<&str>,
+        library_root_dir: &Path,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some(dir) = dir.filter(|dir| !dir.as_os_str().is_empty()) else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            dir.is_absolute(),
+            "SOUNDROBE_STAGING_DIR must be an absolute path"
+        );
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| anyhow::anyhow!("SOUNDROBE_STAGING_DIR is unusable: {error}"))?;
+        let dir = dir.canonicalize()?;
+        let libraries = discover_library_roots(library_root_dir).map_err(|error| {
+            anyhow::anyhow!("SOUNDROBE_LIBRARY_ROOT_DIR is unusable for staging: {error}")
+        })?;
+        let base = library_root_dir.canonicalize()?;
+        anyhow::ensure!(
+            !dir.starts_with(&base) && !base.starts_with(&dir),
+            "SOUNDROBE_STAGING_DIR must not overlap SOUNDROBE_LIBRARY_ROOT_DIR, \
+             or the staging folder would be mounted as a library"
+        );
+
+        let roots = libraries.roots();
+        let target_id = target.map(str::trim).filter(|id| !id.is_empty());
+        let root = match (target_id, roots.as_slice()) {
+            (Some(id), roots) => roots.iter().find(|root| root.id == id).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "SOUNDROBE_STAGING_TARGET {id:?} is not a library root ({})",
+                    root_ids(roots)
+                )
+            })?,
+            (None, [only]) => only,
+            (None, []) => anyhow::bail!(
+                "staging needs a library root to import into, but SOUNDROBE_LIBRARY_ROOT_DIR has none"
+            ),
+            (None, roots) => anyhow::bail!(
+                "SOUNDROBE_STAGING_TARGET is required when several library roots are mounted ({})",
+                root_ids(roots)
+            ),
+        };
+        Ok(Some(Self {
+            dir,
+            target: PathBuf::from(&root.path),
+            passwords: Passwords::from_lines(passwords.unwrap_or_default()),
+        }))
+    }
+}
+
+fn root_ids(roots: &[crate::state::library::LibraryRoot]) -> String {
+    roots
+        .iter()
+        .map(|root| root.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What one release of an entry came to. Only statuses are kept; the release
+/// itself is re-found on disk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseRecord {
+    /// Unique within the item; also the folder name under `_review/<id>` or
+    /// `_duplicates/<id>` the release was parked in.
+    name: String,
+    artist: Option<String>,
+    folder: String,
+    tracks: u32,
+    quality: Option<Quality>,
+    status: ItemStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    entry: String,
+    status: ItemStatus,
+    updated_at: String,
+    detail: Option<String>,
+    #[serde(default)]
+    releases: Vec<ReleaseRecord>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Ledger {
+    items: BTreeMap<String, Item>,
+}
+
+/// Size and newest modification time of an entry's whole tree. A download is
+/// finished once this stops changing between two polls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fingerprint {
+    bytes: u64,
+    newest: Option<SystemTime>,
+}
+
+fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
+    fn walk(path: &Path, bytes: &mut u64, newest: &mut Option<SystemTime>) -> std::io::Result<()> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if let Ok(modified) = meta.modified() {
+            *newest = (*newest).max(Some(modified));
+        }
+        if meta.is_dir() {
+            for child in std::fs::read_dir(path)? {
+                walk(&child?.path(), bytes, newest)?;
+            }
+        } else {
+            *bytes += meta.len();
+        }
+        Ok(())
+    }
+    let (mut bytes, mut newest) = (0, None);
+    walk(path, &mut bytes, &mut newest)?;
+    Ok(Fingerprint { bytes, newest })
+}
+
+fn list_entries(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            tracing::warn!(dir = %dir.display(), "staging entry with a non-UTF-8 name is ignored");
+            continue;
+        };
+        if !name.starts_with('.') && !RESERVED.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn now() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+/// Moves every file under `from` into `to`, mirroring relative paths, then
+/// removes `from`. Safe to repeat: a file moves once and leaves nothing behind.
+fn merge_move(from: &Path, to: &Path) -> crate::staging::Result<()> {
+    fn walk(dir: &Path, root: &Path, to: &Path) -> crate::staging::Result<()> {
+        let io = |source| StagingError::Io {
+            op: "read",
+            path: dir.to_path_buf(),
+            source,
+        };
+        for entry in std::fs::read_dir(dir).map_err(io)? {
+            let path = entry.map_err(io)?.path();
+            if std::fs::symlink_metadata(&path)
+                .map_err(io)?
+                .file_type()
+                .is_dir()
+            {
+                walk(&path, root, to)?;
+            } else {
+                let rel = path.strip_prefix(root).expect("under root");
+                move_path(&path, &to.join(rel))?;
+            }
+        }
+        Ok(())
+    }
+    if !from.exists() {
+        return Ok(());
+    }
+    walk(from, from, to)?;
+    std::fs::remove_dir_all(from).map_err(|source| StagingError::Io {
+        op: "remove",
+        path: from.to_path_buf(),
+        source,
+    })
+}
+
+/// A name not yet used by `taken` and not yet present in `dir`.
+fn unique_name(wanted: &str, taken: &HashSet<String>, dir: &Path) -> String {
+    let mut candidate = wanted.to_string();
+    let mut attempt = 1;
+    while taken.contains(&candidate) || dir.join(&candidate).exists() {
+        attempt += 1;
+        candidate = format!("{wanted} ({attempt})");
+    }
+    candidate
+}
+
+fn reason_code(reason: &ReviewReason) -> (&'static str, Option<String>) {
+    match reason {
+        ReviewReason::DuplicateTracklistsDiffer => ("duplicate-tracklists-differ", None),
+        ReviewReason::DestinationExists => ("destination-exists", None),
+        ReviewReason::NoArtist => ("no-artist", None),
+        ReviewReason::UnparseableTrackList => ("unparseable-track-list", None),
+        ReviewReason::PasswordRequired => ("password-required", None),
+        ReviewReason::UnsupportedInput(detail) => ("unsupported-input", Some(detail.clone())),
+    }
+}
+
+/// An item or release status flattened for the renderer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusParts {
+    status: &'static str,
+    reason: Option<&'static str>,
+    detail: Option<String>,
+    destination: Option<String>,
+    kept: Option<String>,
+}
+
+fn status_parts(status: &ItemStatus) -> StatusParts {
+    let mut parts = StatusParts {
+        status: "queued",
+        reason: None,
+        detail: None,
+        destination: None,
+        kept: None,
+    };
+    match status {
+        ItemStatus::Queued => {}
+        ItemStatus::Preparing => parts.status = "preparing",
+        ItemStatus::Review(reason) => {
+            let (code, detail) = reason_code(reason);
+            parts.status = "review";
+            parts.reason = Some(code);
+            parts.detail = detail;
+        }
+        ItemStatus::Failed(message) => {
+            parts.status = "failed";
+            parts.detail = Some(message.clone());
+        }
+        ItemStatus::Imported { dest } => {
+            parts.status = "imported";
+            parts.destination = Some(dest.to_string_lossy().into_owned());
+        }
+        ItemStatus::Duplicate { kept } => {
+            parts.status = "duplicate";
+            parts.kept = Some(kept.to_string_lossy().into_owned());
+        }
+    }
+    parts
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseView {
+    name: String,
+    artist: Option<String>,
+    folder: String,
+    tracks: u32,
+    bits: Option<u16>,
+    sample_rate: Option<u32>,
+    #[serde(flatten)]
+    status: StatusParts,
+    can_approve: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemView {
+    id: String,
+    entry: String,
+    #[serde(flatten)]
+    status: StatusParts,
+    updated_at: String,
+    can_retry: bool,
+    releases: Vec<ReleaseView>,
+}
+
+fn release_can_approve(record: &ReleaseRecord) -> bool {
+    matches!(record.status, ItemStatus::Review(_)) && record.artist.is_some()
+}
+
+fn item_can_retry(item: &Item) -> bool {
+    matches!(
+        item.status,
+        ItemStatus::Failed(_) | ItemStatus::Review(ReviewReason::PasswordRequired)
+    )
+}
+
+fn view_of(id: &str, item: &Item) -> ItemView {
+    let mut status = status_parts(&item.status);
+    if status.detail.is_none() {
+        status.detail = item.detail.clone();
+    }
+    ItemView {
+        id: id.to_string(),
+        entry: item.entry.clone(),
+        status,
+        updated_at: item.updated_at.clone(),
+        can_retry: item_can_retry(item),
+        releases: item
+            .releases
+            .iter()
+            .map(|record| ReleaseView {
+                name: record.name.clone(),
+                artist: record.artist.clone(),
+                folder: record.folder.clone(),
+                tracks: record.tracks,
+                bits: record.quality.map(|q| q.bits).filter(|bits| *bits > 0),
+                sample_rate: record
+                    .quality
+                    .map(|q| q.sample_rate)
+                    .filter(|rate| *rate > 0),
+                status: status_parts(&record.status),
+                can_approve: release_can_approve(record),
+            })
+            .collect(),
+    }
+}
+
+/// The status an item shows once every release has an outcome: anything that
+/// failed first, then anything waiting for a person, then what was done.
+fn aggregate(releases: &[ReleaseRecord]) -> Option<ItemStatus> {
+    let pick = |matches: fn(&ItemStatus) -> bool| {
+        releases
+            .iter()
+            .map(|record| &record.status)
+            .find(|status| matches(status))
+            .cloned()
+    };
+    pick(|s| matches!(s, ItemStatus::Failed(_)))
+        .or_else(|| pick(|s| matches!(s, ItemStatus::Review(_))))
+        .or_else(|| pick(|s| matches!(s, ItemStatus::Imported { .. })))
+        .or_else(|| pick(|s| matches!(s, ItemStatus::Duplicate { .. })))
+}
+
+/// What the service needs from the process that hosts it.
+pub struct StagingHost<'a> {
+    pub write_queue: &'a WriteQueue,
+    pub events: &'a EventBus,
+    /// Called with the destination of every release imported into the library.
+    pub on_imported: &'a (dyn Fn(&Path) + Send + Sync),
+}
+
+enum ImportFailure {
+    /// The destination folder already holds something; never merged into.
+    Exists,
+    Other(String),
+}
+
+struct Inner {
+    ledger: Ledger,
+    seen: HashMap<String, Fingerprint>,
+}
+
+pub struct StagingService {
+    config: StagingConfig,
+    ledger_path: PathBuf,
+    tools: Tools,
+    inner: Mutex<Inner>,
+    /// Held for the length of one scan, so passes never overlap.
+    pass: tokio::sync::Mutex<()>,
+}
+
+impl StagingService {
+    pub fn new(config: StagingConfig, data_dir: &Path, mut tools: Tools) -> Self {
+        tools.passwords = config.passwords.clone();
+        let ledger_path = data_dir.join("staging.json");
+        let mut ledger = match std::fs::read(&ledger_path) {
+            Ok(bytes) => serde_json::from_slice::<Ledger>(&bytes).unwrap_or_else(|error| {
+                let aside = ledger_path.with_extension(format!("corrupt-{}", now()));
+                tracing::error!(%error, aside = %aside.display(), "staging ledger is unreadable and was set aside");
+                let _ = std::fs::rename(&ledger_path, aside);
+                Ledger::default()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
+            Err(error) => {
+                tracing::error!(%error, "staging ledger could not be read");
+                Ledger::default()
+            }
+        };
+        // A restart interrupts preparing; the work dir holds the state, so the
+        // item simply runs again.
+        for item in ledger.items.values_mut() {
+            if item.status == ItemStatus::Preparing {
+                item.status = ItemStatus::Queued;
+            }
+        }
+        Self {
+            config,
+            ledger_path,
+            tools,
+            inner: Mutex::new(Inner {
+                ledger,
+                seen: HashMap::new(),
+            }),
+            pass: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn config(&self) -> &StagingConfig {
+        &self.config
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.pass.try_lock().is_err()
+    }
+
+    pub fn list(&self) -> Vec<ItemView> {
+        let inner = self.inner.lock().expect("staging ledger lock");
+        let mut items: Vec<_> = inner.ledger.items.iter().collect();
+        items.sort_by(|(_, a), (_, b)| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.entry.cmp(&b.entry))
+        });
+        items
+            .into_iter()
+            .map(|(id, item)| view_of(id, item))
+            .collect()
+    }
+
+    fn dir(&self, kind: &str, id: &str) -> PathBuf {
+        self.config.dir.join(kind).join(id)
+    }
+
+    fn persist(&self, inner: &Inner) {
+        let result = serde_json::to_vec_pretty(&inner.ledger)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                let temp = self.ledger_path.with_extension("json.tmp");
+                std::fs::write(&temp, bytes)?;
+                std::fs::rename(&temp, &self.ledger_path)
+            });
+        if let Err(error) = result {
+            tracing::error!(%error, path = %self.ledger_path.display(), "staging ledger could not be saved");
+        }
+    }
+
+    /// Changes one item, saves the ledger and tells the browser.
+    fn update<R>(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        change: impl FnOnce(&mut Item) -> R,
+    ) -> Option<R> {
+        let (result, view) = {
+            let mut inner = self.inner.lock().expect("staging ledger lock");
+            let item = inner.ledger.items.get_mut(id)?;
+            let result = change(item);
+            item.updated_at = now();
+            self.redact(item);
+            let view = view_of(id, item);
+            self.persist(&inner);
+            (result, view)
+        };
+        let _ = host
+            .events
+            .publish(EVENT_CHANNEL, &serde_json::json!({ "item": view }));
+        Some(result)
+    }
+
+    /// A configured password never reaches the ledger or the browser, even if
+    /// a tool echoes it back in an error.
+    fn redact(&self, item: &mut Item) {
+        let scrub = |text: &mut String| {
+            for password in self.config.passwords.iter() {
+                *text = text.replace(password, "***");
+            }
+        };
+        if let Some(detail) = &mut item.detail {
+            scrub(detail);
+        }
+        for status in std::iter::once(&mut item.status)
+            .chain(item.releases.iter_mut().map(|record| &mut record.status))
+        {
+            if let ItemStatus::Failed(message) = status {
+                scrub(message);
+            }
+        }
+    }
+
+    fn record_release(item: &mut Item, record: ReleaseRecord) {
+        match item.releases.iter_mut().find(|r| r.name == record.name) {
+            Some(existing) => *existing = record,
+            None => item.releases.push(record),
+        }
+    }
+
+    fn taken_names(&self, id: &str) -> HashSet<String> {
+        let inner = self.inner.lock().expect("staging ledger lock");
+        inner
+            .ledger
+            .items
+            .get(id)
+            .map(|item| item.releases.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Looks at the inbox once. An entry is ready when its fingerprint matches
+    /// the previous look, so a download still growing is left alone.
+    async fn observe(&self, names: Vec<String>) -> HashSet<String> {
+        let dir = self.config.dir.clone();
+        let looked = tokio::task::spawn_blocking(move || {
+            names
+                .into_iter()
+                .map(|name| {
+                    let print = fingerprint(&dir.join(&name)).ok();
+                    (name, print)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut inner = self.inner.lock().expect("staging ledger lock");
+        let present: HashSet<_> = looked.iter().map(|(name, _)| name.clone()).collect();
+        inner.seen.retain(|name, _| present.contains(name));
+        let mut ready = HashSet::new();
+        for (name, print) in looked {
+            let Some(print) = print else { continue };
+            if inner.seen.get(&name) == Some(&print) {
+                ready.insert(name);
+            } else {
+                inner.seen.insert(name, print);
+            }
+        }
+        ready
+    }
+
+    /// One pass: find finished downloads, then prepare every queued item.
+    /// Returns `false` when another pass is already running. `settle` waits
+    /// that long and looks again, for an operator who does not want to wait a
+    /// poll for entries seen for the first time.
+    pub async fn scan(&self, host: &StagingHost<'_>, settle: Option<Duration>) -> bool {
+        let Ok(_pass) = self.pass.try_lock() else {
+            return false;
+        };
+        let dir = self.config.dir.clone();
+        let names = match tokio::task::spawn_blocking(move || list_entries(&dir)).await {
+            Ok(Ok(names)) => names,
+            Ok(Err(error)) => {
+                tracing::error!(%error, dir = %self.config.dir.display(), "staging folder cannot be read");
+                return true;
+            }
+            Err(_) => return true,
+        };
+        let mut ready = self.observe(names.clone()).await;
+        if let Some(settle) = settle {
+            if names.iter().any(|name| !ready.contains(name)) {
+                tokio::time::sleep(settle).await;
+                ready = self.observe(names.clone()).await;
+            }
+        }
+        for name in names.iter().filter(|name| ready.contains(*name)) {
+            self.admit(name, host);
+        }
+        let queued: Vec<String> = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            let mut queued: Vec<_> = inner
+                .ledger
+                .items
+                .iter()
+                .filter(|(_, item)| item.status == ItemStatus::Queued)
+                .map(|(id, item)| (item.updated_at.clone(), id.clone()))
+                .collect();
+            queued.sort();
+            queued.into_iter().map(|(_, id)| id).collect()
+        };
+        for id in queued {
+            self.process(&id, host).await;
+        }
+        true
+    }
+
+    /// Gives a finished inbox entry a queued item, unless it already has one.
+    fn admit(&self, name: &str, host: &StagingHost<'_>) {
+        let id = {
+            let mut inner = self.inner.lock().expect("staging ledger lock");
+            if inner
+                .ledger
+                .items
+                .values()
+                .any(|item| item.entry == name && item.status == ItemStatus::Queued)
+            {
+                return;
+            }
+            let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            inner.ledger.items.insert(
+                id.clone(),
+                Item {
+                    entry: name.to_string(),
+                    status: ItemStatus::Queued,
+                    updated_at: now(),
+                    detail: None,
+                    releases: Vec::new(),
+                },
+            );
+            self.persist(&inner);
+            id
+        };
+        self.update(&id, host, |_| ());
+    }
+
+    async fn blocking<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn process(&self, id: &str, host: &StagingHost<'_>) {
+        let Some(entry) = self.update(id, host, |item| {
+            item.status = ItemStatus::Preparing;
+            item.detail = None;
+            item.entry.clone()
+        }) else {
+            return;
+        };
+        let work = self.dir(WORK, id);
+        let originals = self.dir(ORIGINALS, id);
+        // Once adopted, the entry lives in the work dir. A same-named download
+        // in the inbox is a different download and must not be adopted into it.
+        let entry_path = if work.join(&entry).exists() {
+            work.join(".resume").join(&entry)
+        } else {
+            self.config.dir.join(&entry)
+        };
+        let tools = self.tools.clone();
+        let (prepare_work, prepare_originals) = (work.clone(), originals.clone());
+        let prepared = Self::blocking(move || {
+            prepare_entry(&entry_path, &prepare_work, &prepare_originals, &tools)
+        })
+        .await;
+        let prepared = match prepared {
+            Ok(Ok(prepared)) => prepared,
+            // The archive is fine; it waits for a password the operator adds.
+            Ok(Err(error @ StagingError::PasswordRequired(_))) => {
+                self.update(id, host, |item| {
+                    item.status = ItemStatus::Review(ReviewReason::PasswordRequired);
+                    item.detail = Some(error.to_string());
+                });
+                return;
+            }
+            Ok(Err(error)) => return self.fail(id, host, error.to_string()),
+            Err(message) => return self.fail(id, host, message),
+        };
+
+        let target = self.config.target.clone();
+        let index = Self::blocking(move || index_library(&target)).await;
+        let index = match index {
+            Ok(Ok(index)) => index,
+            Ok(Err(error)) => return self.fail(id, host, error.to_string()),
+            Err(error) => return self.fail(id, host, error),
+        };
+        let decisions = plan(prepared.releases, &index, &self.config.target);
+
+        // Imports and reviews first: a duplicate points at the release that
+        // won, which must be settled before the loser is parked.
+        let mut settled: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut duplicates = Vec::new();
+        for decision in decisions {
+            match decision {
+                Decision::Import { release, dest } => {
+                    match self.import(host, &release.dir, &dest).await {
+                        Ok(()) => {
+                            self.record_outcome(
+                                id,
+                                host,
+                                &release,
+                                ItemStatus::Imported { dest: dest.clone() },
+                            );
+                            settled.insert(release.dir.clone(), dest.clone());
+                            (host.on_imported)(&dest);
+                        }
+                        Err(ImportFailure::Exists) => {
+                            let parked = self
+                                .park_release(
+                                    id,
+                                    host,
+                                    &release,
+                                    ItemStatus::Review(ReviewReason::DestinationExists),
+                                )
+                                .await;
+                            if let Some(path) = parked {
+                                settled.insert(release.dir.clone(), path);
+                            }
+                        }
+                        Err(ImportFailure::Other(message)) => {
+                            self.record_outcome(id, host, &release, ItemStatus::Failed(message));
+                        }
+                    }
+                }
+                Decision::Review { release, reason } => {
+                    let parked = self
+                        .park_release(id, host, &release, ItemStatus::Review(reason))
+                        .await;
+                    if let Some(path) = parked {
+                        settled.insert(release.dir.clone(), path);
+                    }
+                }
+                Decision::Duplicate { release, kept } => duplicates.push((release, kept)),
+            }
+        }
+        for (release, kept) in duplicates {
+            // A winner that failed to import stays put, and so does its loser,
+            // so a retry plans the pair again.
+            let Some(kept) = settled.get(&kept).cloned() else {
+                continue;
+            };
+            self.park_release(id, host, &release, ItemStatus::Duplicate { kept })
+                .await;
+        }
+        for (path, reason) in prepared.review {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "unknown".into());
+            self.park_dir(
+                id,
+                host,
+                path,
+                name,
+                None,
+                0,
+                None,
+                ItemStatus::Review(reason),
+            )
+            .await;
+        }
+        self.finish(id, host, &work, &originals).await;
+    }
+
+    fn fail(&self, id: &str, host: &StagingHost<'_>, message: String) {
+        self.update(id, host, |item| item.status = ItemStatus::Failed(message));
+    }
+
+    fn record_outcome(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        release: &crate::staging::plan::Release,
+        status: ItemStatus,
+    ) {
+        let name = unique_name(&release.folder, &self.taken_names(id), Path::new(""));
+        self.update(id, host, |item| {
+            Self::record_release(
+                item,
+                ReleaseRecord {
+                    name,
+                    artist: release.artist.clone(),
+                    folder: release.folder.clone(),
+                    tracks: release.tracks,
+                    quality: Some(release.quality),
+                    status,
+                },
+            )
+        });
+    }
+
+    async fn park_release(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        release: &crate::staging::plan::Release,
+        status: ItemStatus,
+    ) -> Option<PathBuf> {
+        self.park_dir(
+            id,
+            host,
+            release.dir.clone(),
+            release.folder.clone(),
+            release.artist.clone(),
+            release.tracks,
+            Some(release.quality),
+            status,
+        )
+        .await
+    }
+
+    /// Records the outcome, then moves the folder into `_review/<id>` or
+    /// `_duplicates/<id>` by the status. The record comes first so a crash
+    /// between the two leaves a release the next pass finds and parks again.
+    #[allow(clippy::too_many_arguments)]
+    async fn park_dir(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        source: PathBuf,
+        wanted: String,
+        artist: Option<String>,
+        tracks: u32,
+        quality: Option<Quality>,
+        status: ItemStatus,
+    ) -> Option<PathBuf> {
+        let kind = if matches!(status, ItemStatus::Duplicate { .. }) {
+            DUPLICATES
+        } else {
+            REVIEW
+        };
+        let group = self.dir(kind, id);
+        let name = unique_name(&sanitize_component(&wanted), &self.taken_names(id), &group);
+        let target = group.join(&name);
+        self.update(id, host, |item| {
+            Self::record_release(
+                item,
+                ReleaseRecord {
+                    name: name.clone(),
+                    artist: artist.clone(),
+                    folder: wanted.clone(),
+                    tracks,
+                    quality,
+                    status: status.clone(),
+                },
+            )
+        });
+        let (from, to) = (source, target.clone());
+        let moved = Self::blocking(move || move_path(&from, &to))
+            .await
+            .and_then(|result| result.map_err(|error| error.to_string()));
+        match moved {
+            Ok(()) => Some(target),
+            Err(message) => {
+                self.update(id, host, |item| {
+                    if let Some(record) = item.releases.iter_mut().find(|r| r.name == name) {
+                        record.status = ItemStatus::Failed(format!("could not park: {message}"));
+                    }
+                });
+                None
+            }
+        }
+    }
+
+    /// Settles the item once every release has an outcome. With no failure the
+    /// work dir holds only what the import left behind, which moves to
+    /// `_originals`; a failure keeps the work dir for a retry.
+    async fn finish(&self, id: &str, host: &StagingHost<'_>, work: &Path, originals: &Path) {
+        let status = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            inner
+                .ledger
+                .items
+                .get(id)
+                .and_then(|item| aggregate(&item.releases))
+        };
+        let status = status.unwrap_or_else(|| {
+            ItemStatus::Failed("no importable release was found in this entry".into())
+        });
+        if !matches!(status, ItemStatus::Failed(_)) {
+            let (from, to) = (work.to_path_buf(), originals.to_path_buf());
+            let swept = Self::blocking(move || merge_move(&from, &to))
+                .await
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            if let Err(message) = swept {
+                tracing::warn!(%message, id, "leftover files could not be moved to _originals");
+            }
+        }
+        self.update(id, host, |item| {
+            item.detail = match &status {
+                ItemStatus::Failed(message) => Some(message.clone()),
+                _ => None,
+            };
+            item.status = status;
+        });
+    }
+
+    async fn import(
+        &self,
+        host: &StagingHost<'_>,
+        source: &Path,
+        dest: &Path,
+    ) -> Result<(), ImportFailure> {
+        let _lease = host
+            .write_queue
+            .admit_write_target(dest, true)
+            .map_err(|error| ImportFailure::Other(format!("library is not writable: {error}")))?;
+        let (source, target) = (source.to_path_buf(), dest.to_path_buf());
+        let result = host
+            .write_queue
+            .run_for_folder_checked(dest, async move {
+                spawn_write_blocking(move || import_dir(&source, &target)).await
+            })
+            .await;
+        match result {
+            Err(error) => Err(ImportFailure::Other(format!(
+                "write queue unavailable: {error}"
+            ))),
+            Ok(Err(error)) => Err(ImportFailure::Other(error.to_string())),
+            Ok(Ok(Err(StagingError::DestinationExists(_)))) => Err(ImportFailure::Exists),
+            Ok(Ok(Err(error))) => Err(ImportFailure::Other(error.to_string())),
+            Ok(Ok(Ok(_))) => Ok(()),
+        }
+    }
+
+    /// Imports a release that waits in `_review`. `folder` names it when the
+    /// item holds several. A destination that already exists is refused and
+    /// the release stays where it is.
+    pub async fn approve(
+        &self,
+        id: &str,
+        folder: Option<&str>,
+        host: &StagingHost<'_>,
+    ) -> Result<PathBuf, String> {
+        let (name, dest) = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            let item = inner
+                .ledger
+                .items
+                .get(id)
+                .ok_or_else(|| format!("unknown staging item {id}"))?;
+            if item.status == ItemStatus::Preparing {
+                return Err("this item is still being prepared".into());
+            }
+            let waiting: Vec<_> = item
+                .releases
+                .iter()
+                .filter(|record| release_can_approve(record))
+                .collect();
+            let record = match (folder, waiting.as_slice()) {
+                (Some(folder), waiting) => waiting
+                    .iter()
+                    .find(|record| record.name == folder)
+                    .ok_or_else(|| format!("no release {folder:?} is waiting for approval"))?,
+                (None, [only]) => only,
+                (None, []) => return Err("nothing in this item can be approved".into()),
+                (None, _) => {
+                    return Err("this item holds several releases; say which with `folder`".into())
+                }
+            };
+            let artist = record.artist.as_deref().expect("approvable has an artist");
+            (
+                record.name.clone(),
+                self.config
+                    .target
+                    .join(sanitize_component(artist))
+                    .join(sanitize_component(&record.folder)),
+            )
+        };
+        let parked = self.dir(REVIEW, id).join(&name);
+        if !parked.is_dir() {
+            return Err(format!(
+                "the parked release is missing on disk: {}",
+                parked.display()
+            ));
+        }
+        match self.import(host, &parked, &dest).await {
+            Ok(()) => {}
+            Err(ImportFailure::Exists) => {
+                return Err(format!("destination already exists: {}", dest.display()))
+            }
+            Err(ImportFailure::Other(message)) => return Err(message),
+        }
+        self.update(id, host, |item| {
+            if let Some(record) = item.releases.iter_mut().find(|r| r.name == name) {
+                record.status = ItemStatus::Imported { dest: dest.clone() };
+            }
+            if let Some(status) = aggregate(&item.releases) {
+                item.status = status;
+            }
+        });
+        let leftover = self.dir(ORIGINALS, id).join(REVIEW).join(&name);
+        let swept = Self::blocking(move || merge_move(&parked, &leftover))
+            .await
+            .and_then(|result| result.map_err(|error| error.to_string()));
+        if let Err(message) = swept {
+            tracing::warn!(%message, id, "left-behind files could not be moved to _originals");
+        }
+        (host.on_imported)(&dest);
+        Ok(dest)
+    }
+
+    /// Queues a failed item (or one waiting for a password) to be prepared
+    /// again on the next pass. What it already imported or parked is kept.
+    pub fn retry(&self, id: &str, host: &StagingHost<'_>) -> Result<(), String> {
+        {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            let item = inner
+                .ledger
+                .items
+                .get(id)
+                .ok_or_else(|| format!("unknown staging item {id}"))?;
+            if !item_can_retry(item) {
+                return Err(
+                    "only a failed item or one waiting for a password can be retried".into(),
+                );
+            }
+        }
+        self.update(id, host, |item| {
+            item.status = ItemStatus::Queued;
+            item.detail = None;
+            item.releases
+                .retain(|record| !matches!(record.status, ItemStatus::Failed(_)));
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::staging::test_support::{
+        single_image_entry, tools, touch, tree, write_script, TempDir,
+    };
+    use std::sync::Mutex as StdMutex;
+
+    struct Rig {
+        dir: TempDir,
+        staging: PathBuf,
+        data: PathBuf,
+        music: PathBuf,
+        library: PathBuf,
+    }
+
+    fn rig() -> Rig {
+        let dir = TempDir::new();
+        let library = dir.join("libraries");
+        let music = library.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        Rig {
+            staging: dir.join("staging"),
+            data: dir.join("data"),
+            music: music.canonicalize().unwrap(),
+            library,
+            dir,
+        }
+    }
+
+    impl Rig {
+        fn service(&self, passwords: &str, tools: Tools) -> StagingService {
+            let config = StagingConfig::from_sources(
+                Some(self.staging.clone()),
+                None,
+                Some(passwords),
+                &self.library,
+            )
+            .unwrap()
+            .unwrap();
+            StagingService::new(config, &self.data, tools)
+        }
+    }
+
+    /// Runs `pass` with a host that records what was imported.
+    async fn scan(service: &StagingService, imported: &StdMutex<Vec<PathBuf>>) {
+        let record = |dest: &Path| imported.lock().unwrap().push(dest.to_path_buf());
+        let queue = WriteQueue::default();
+        let events = EventBus::default();
+        let host = StagingHost {
+            write_queue: &queue,
+            events: &events,
+            on_imported: &record,
+        };
+        assert!(service.scan(&host, None).await);
+    }
+
+    fn host_for<R>(use_host: impl FnOnce(&StagingHost<'_>) -> R) -> R {
+        let queue = WriteQueue::default();
+        let events = EventBus::default();
+        let noop = |_: &Path| {};
+        use_host(&StagingHost {
+            write_queue: &queue,
+            events: &events,
+            on_imported: &noop,
+        })
+    }
+
+    /// A `7z` that cannot read RAR5 and a `unar` that opens the archive only
+    /// with `hunter2`, as the real tools behave on the operator's downloads.
+    fn rar5_tools(dir: &TempDir) -> Tools {
+        let seven = dir.join("fake7z");
+        write_script(
+            &seven,
+            "echo \"ERROR: Unsupported Method $*\" >&2\nexit 2\n",
+        );
+        let unar = dir.join("fakeunar");
+        write_script(
+            &unar,
+            "out=\npw=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift;; -p) pw=\"$2\"; shift;; esac; shift; done\n\
+if [ \"$pw\" = hunter2 ]; then mkdir -p \"$out/George Michael/1987 - Faith\"; echo a > \"$out/George Michael/1987 - Faith/01.flac\"; echo b > \"$out/George Michael/1987 - Faith/02.flac\"; exit 0; fi\n\
+echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
+        );
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.unar = Some(unar);
+        tools
+    }
+
+    #[tokio::test]
+    async fn an_archive_no_configured_password_opens_waits_for_review_and_a_restart_with_the_right_one_imports_it(
+    ) {
+        let rig = rig();
+        touch(&rig.staging.join("Faith.rar"), "Rar!");
+        let imported = StdMutex::new(Vec::new());
+
+        let service = rig.service("wrong-one", rar5_tools(&rig.dir));
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let items = service.list();
+        assert_eq!(items.len(), 1);
+        let item = serde_json::to_value(&items[0]).unwrap();
+        assert_eq!(item["status"], "review");
+        assert_eq!(item["reason"], "password-required");
+        assert_eq!(item["canRetry"], true);
+        let text = item.to_string();
+        assert!(
+            !text.contains("wrong-one"),
+            "the tool echoed the password but the renderer must not see it: {text}"
+        );
+        let id = item["id"].as_str().unwrap().to_string();
+        assert!(
+            rig.staging
+                .join(".work")
+                .join(&id)
+                .join("Faith.rar")
+                .exists(),
+            "the archive waits in the work dir"
+        );
+        drop(service);
+
+        // The operator adds the password and restarts; the ledger survives.
+        let service = rig.service("hunter2", rar5_tools(&rig.dir));
+        assert_eq!(service.list().len(), 1, "statuses survive a restart");
+        host_for(|host| service.retry(&id, host)).unwrap();
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["status"], "imported", "{item}");
+        assert!(rig
+            .music
+            .join("George Michael/1987 - Faith/01.flac")
+            .exists());
+        assert_eq!(imported.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_item_resumes_from_its_work_dir_after_a_restart() {
+        let rig = rig();
+        // A previous run adopted the entry, then died while preparing.
+        let work = rig.staging.join(".work/abc123abc123");
+        single_image_entry(&work.join("George Michael"));
+        std::fs::write(
+            rig.data.join("staging.json"),
+            serde_json::json!({"items": {"abc123abc123": {
+                "entry": "George Michael", "status": "Preparing",
+                "updatedAt": "2026-12-08T00:00:00Z", "detail": null, "releases": []
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        // One pass is enough: the item is already past its two-poll wait.
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["status"], "imported", "{item}");
+        assert!(
+            tree(&rig.music).contains(&"George Michael/1987 - Faith/01 - Song 1.flac".to_string())
+        );
+        assert!(!work.exists());
+        assert_eq!(service.list().len(), 1, "no second item for the same entry");
+    }
+
+    #[tokio::test]
+    async fn a_release_with_the_same_name_dropped_again_is_a_new_item() {
+        let rig = rig();
+        let service = rig.service("", tools());
+        let imported = StdMutex::new(Vec::new());
+        single_image_entry(&rig.staging.join("George Michael"));
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        single_image_entry(&rig.staging.join("George Michael"));
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let items = service.list();
+        assert_eq!(items.len(), 2);
+        let statuses: Vec<_> = items
+            .iter()
+            .map(|item| serde_json::to_value(item).unwrap()["status"].clone())
+            .collect();
+        assert!(statuses.contains(&serde_json::json!("imported")));
+        assert!(
+            statuses.contains(&serde_json::json!("review")),
+            "the library already holds it, so the second drop waits: {statuses:?}"
+        );
+    }
+}

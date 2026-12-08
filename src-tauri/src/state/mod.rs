@@ -44,6 +44,9 @@ pub mod providers;
 pub mod quit_guard;
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod sqlite;
+/// Server staging area: prepares dropped downloads and imports them.
+#[cfg(feature = "server")]
+pub mod staging;
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod tag_source;
 #[cfg(any(feature = "desktop", feature = "server"))]
