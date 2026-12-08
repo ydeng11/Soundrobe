@@ -153,6 +153,13 @@ _originals/<id>/          archives, ISOs, images and CUE files consumed, plus fi
 
 An entry is picked up once its total size and newest file time are unchanged
 across two 20 second polls, so a download still being written is left alone.
+That check cannot tell a finished download from one that has stalled (paused,
+or pre-allocated and waiting), so an entry that holds a download client's
+temporary file (`.part`, `.!qB`, `.crdownload`, `.aria2`, `.tmp`, `.download`,
+`.opdownload`) is never picked up until those files are gone. A client that
+writes under the final name gives no such signal, so point it at a separate
+folder and move completed downloads into the staging folder (a rename on the
+same filesystem is instant and atomic) rather than downloading into it.
 **Prepare now** on the Staging page scans straight away, after a two second
 settle. Per entry the service:
 

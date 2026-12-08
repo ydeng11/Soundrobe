@@ -161,32 +161,60 @@ struct Ledger {
     items: BTreeMap<String, Item>,
 }
 
+/// Extensions download clients give a file until it is complete. A paused or
+/// pre-allocated download stops changing yet is not finished, so the size and
+/// time check alone cannot tell it from a finished one.
+const IN_PROGRESS_EXTENSIONS: [&str; 7] = [
+    "part",
+    "!qb",
+    "crdownload",
+    "aria2",
+    "tmp",
+    "download",
+    "opdownload",
+];
+
+fn is_in_progress_file(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| IN_PROGRESS_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 /// Size and newest modification time of an entry's whole tree. A download is
-/// finished once this stops changing between two polls.
+/// finished once this stops changing between two polls and no file in it still
+/// carries a download client's temporary name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Fingerprint {
     bytes: u64,
     newest: Option<SystemTime>,
+    in_progress: bool,
 }
 
 fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
-    fn walk(path: &Path, bytes: &mut u64, newest: &mut Option<SystemTime>) -> std::io::Result<()> {
+    fn walk(path: &Path, print: &mut Fingerprint) -> std::io::Result<()> {
         let meta = std::fs::symlink_metadata(path)?;
         if let Ok(modified) = meta.modified() {
-            *newest = (*newest).max(Some(modified));
+            print.newest = print.newest.max(Some(modified));
         }
         if meta.is_dir() {
             for child in std::fs::read_dir(path)? {
-                walk(&child?.path(), bytes, newest)?;
+                walk(&child?.path(), print)?;
             }
         } else {
-            *bytes += meta.len();
+            print.bytes += meta.len();
+            print.in_progress |= path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_in_progress_file);
         }
         Ok(())
     }
-    let (mut bytes, mut newest) = (0, None);
-    walk(path, &mut bytes, &mut newest)?;
-    Ok(Fingerprint { bytes, newest })
+    let mut print = Fingerprint {
+        bytes: 0,
+        newest: None,
+        in_progress: false,
+    };
+    walk(path, &mut print)?;
+    Ok(print)
 }
 
 fn list_entries(dir: &Path) -> std::io::Result<Vec<String>> {
@@ -591,7 +619,7 @@ impl StagingService {
         let mut ready = HashSet::new();
         for (name, print) in looked {
             let Some(print) = print else { continue };
-            if inner.seen.get(&name) == Some(&print) {
+            if !print.in_progress && inner.seen.get(&name) == Some(&print) {
                 ready.insert(name);
             } else {
                 inner.seen.insert(name, print);

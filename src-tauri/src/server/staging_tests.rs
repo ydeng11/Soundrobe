@@ -277,6 +277,45 @@ async fn an_entry_that_changes_between_polls_is_left_alone_until_it_settles() {
 }
 
 #[tokio::test]
+async fn a_download_that_stalls_with_a_client_temp_file_is_never_taken_as_finished() {
+    // A paused or pre-allocated download stops changing, so size and time alone
+    // would call it done and import half an album.
+    for temp in [
+        "02.flac.part",
+        "02.flac.!qB",
+        "02.flac.crdownload",
+        "02.flac.aria2",
+        "02.flac.TMP",
+        "02.flac.download",
+        "02.flac.opdownload",
+    ] {
+        let f = fixture();
+        let entry = f.staging.join("George Michael/1987 - Faith");
+        track_folder(&entry, 1, 16);
+        touch(&entry.join(temp), "half");
+        for _ in 0..4 {
+            f.pass().await;
+        }
+        assert!(f.items().await.is_empty(), "{temp} is still downloading");
+        assert!(entry.exists(), "{temp}");
+
+        std::fs::remove_file(entry.join(temp)).unwrap();
+        f.two_polls().await;
+        assert_eq!(f.items().await.len(), 1, "{temp} done, so it is picked up");
+    }
+}
+
+#[tokio::test]
+async fn a_single_file_download_still_carrying_its_temp_name_is_left_alone() {
+    let f = fixture();
+    touch(&f.staging.join("Album.zip.part"), "half");
+    for _ in 0..4 {
+        f.pass().await;
+    }
+    assert!(f.items().await.is_empty());
+}
+
+#[tokio::test]
 async fn the_better_of_two_editions_imports_and_the_other_is_parked_never_deleted() {
     let f = fixture();
     let entry = f.staging.join("George Michael");
