@@ -112,6 +112,20 @@ fn write_member(reader: &mut impl Read, target: &Path) -> Result<()> {
     Ok(())
 }
 
+fn zip_is_encrypted(archive: &Path) -> Result<bool> {
+    let file = File::open(archive).map_err(io_err("open", archive))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| StagingError::Archive(e.to_string()))?;
+    for index in 0..zip.len() {
+        let entry = zip
+            .by_index_raw(index)
+            .map_err(|e| StagingError::Archive(e.to_string()))?;
+        if entry.encrypted() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn extract_zip(archive: &Path, into: &Path) -> Result<()> {
     let file = File::open(archive).map_err(io_err("open", archive))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| StagingError::Archive(e.to_string()))?;
@@ -491,6 +505,11 @@ pub fn extract_archive(archive: &Path, kind: ArchiveKind, tools: &Tools) -> Resu
     let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).map_err(io_err("create", &partial))?;
     let result = match kind {
+        // The built-in reader cannot decrypt, so a protected zip goes through
+        // the external tools and the configured passwords like a RAR.
+        ArchiveKind::Zip if zip_is_encrypted(archive)? => {
+            extract_external(archive, &partial, tools)
+        }
         ArchiveKind::Zip => extract_zip(archive, &partial),
         ArchiveKind::Tar => File::open(archive)
             .map_err(io_err("open", archive))
@@ -775,6 +794,69 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
             "[]\n[nope]\n[hunter2]\n",
             "an explicit empty password goes first so the tool never prompts, then each configured one in order"
         );
+    }
+
+    /// A zip whose entries carry the encryption flag, as `zip -P` writes them.
+    /// The built-in reader cannot decrypt, so only the flag matters here.
+    fn encrypted_zip(path: &Path) {
+        zip_with(path, &[("Album/01.flac", "audio")]);
+        let mut bytes = fs::read(path).unwrap();
+        for (signature, flags_at) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] {
+            let starts: Vec<_> = bytes
+                .windows(4)
+                .enumerate()
+                .filter(|(_, w)| w == signature)
+                .map(|(i, _)| i)
+                .collect();
+            for start in starts {
+                bytes[start + flags_at] |= 1;
+            }
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn glued_password_7z(path: &Path, secret: &str, log: &Path) {
+        write_script(
+            path,
+            &format!(
+                "[ \"$1\" = l ] && exit 0\nout=\npw=\nwhile [ $# -gt 0 ]; do case \"$1\" in -o*) out=\"${{1#-o}}\";; -p*) pw=\"${{1#-p}}\";; esac; shift; done\necho \"[$pw]\" >> '{log}'\nif [ \"$pw\" = '{secret}' ]; then mkdir -p \"$out\"; echo ok > \"$out/x.flac\"; exit 0; fi\necho 'ERROR: Wrong password' >&2\nexit 2\n",
+                log = log.display()
+            ),
+        );
+    }
+
+    #[test]
+    fn a_password_protected_zip_is_opened_with_the_configured_password() {
+        let dir = TempDir::new();
+        let archive = dir.join("Album.zip");
+        encrypted_zip(&archive);
+        let log = dir.join("seven.log");
+        let seven = dir.join("fake7z");
+        glued_password_7z(&seven, "hunter2", &log);
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.passwords = Passwords::new(vec!["nope".into(), "hunter2".into()]);
+        let out = extract_archive(&archive, ArchiveKind::Zip, &tools).unwrap();
+        assert!(out.join("x.flac").is_file());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "[]\n[nope]\n[hunter2]\n");
+    }
+
+    #[test]
+    fn a_password_protected_zip_no_configured_password_opens_waits_for_one() {
+        let dir = TempDir::new();
+        let archive = dir.join("Album.zip");
+        encrypted_zip(&archive);
+        let seven = dir.join("fake7z");
+        glued_password_7z(&seven, "hunter2", &dir.join("seven.log"));
+        let mut tools = tools();
+        tools.seven_zip = Some(seven);
+        tools.passwords = Passwords::new(vec!["nope".into()]);
+        let error = extract_archive(&archive, ArchiveKind::Zip, &tools).unwrap_err();
+        assert!(
+            matches!(error, StagingError::PasswordRequired(_)),
+            "{error}"
+        );
+        assert!(!dir.join("Album").exists());
     }
 
     #[test]

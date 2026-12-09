@@ -164,6 +164,7 @@ same filesystem is instant and atomic) rather than downloading into it.
 settle. Per entry the service:
 
 - extracts archives, trying the empty password and then each configured one.
+  A password-protected zip is opened with `7z`, so `7z` must be installed for it.
   Split archives (`.part1.rar`, `.rar` with `.r00`, `.7z.001`, `.zip.001`) are
   one archive: the first volume is extracted and every volume moves to
   `_originals` together afterwards. Keep the volumes of one archive in one
