@@ -64,6 +64,9 @@ function detailText(row: StagingRow): string {
 
 const SCANNING_POLL_MS = 2_000;
 
+/** Imported and parked releases need nothing more, so they live under History. */
+const SETTLED: ReadonlySet<StagingRow["status"]> = new Set(["imported", "duplicate"]);
+
 // Module-level so their identity is stable: the load and subscribe effects depend on them.
 const defaultLoad = () => listStaging();
 const defaultPrepareNow = () => prepareStagingNow();
@@ -88,6 +91,7 @@ export function StagingView({
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = React.useState<Date | null>(null);
   const [passwords, setPasswords] = React.useState<Record<string, string>>({});
+  const [showHistory, setShowHistory] = React.useState(false);
 
   const refresh = React.useCallback(async () => {
     try {
@@ -136,6 +140,9 @@ export function StagingView({
   }, [refresh, pollMs, notConfigured]);
 
   const rows = React.useMemo(() => stagingRows(items ?? []), [items]);
+  const activeRows = rows.filter((row) => !SETTLED.has(row.status));
+  const historyRows = rows.filter((row) => SETTLED.has(row.status));
+  const shownRows = showHistory ? historyRows : activeRows;
   const waiting = rows.filter((row) => row.canApprove).length;
 
   const act = async (key: string, work: () => Promise<string>) => {
@@ -252,103 +259,126 @@ export function StagingView({
           </p>
         </div>
       ) : (
-        <div className="sr-table-wrap">
-          <table className="sr-table sr-table--log sr-table--releases">
-            <thead>
-              <tr>
-                <th scope="col">Release</th>
-                <th scope="col">Status</th>
-                <th scope="col">Details</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.key} data-testid="staging-row">
-                  <td className="sr-release-identity">
-                    <span className="sr-release-name-wrap">
-                      <span className="sr-cell--primary">{row.title}</span>
-                      <span className="sr-cell--muted sr-release-path" title={row.entry}>
-                        {[
-                          row.entry,
-                          row.tracks > 0 ? `${row.tracks} tracks` : null,
-                          row.quality,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    </span>
-                  </td>
-                  <td className="sr-release-state">
-                    <span className={`sr-badge ${STAGING_STATUS_CLASS[row.status]}`}>
-                      {STAGING_STATUS_LABEL[row.status]}
-                    </span>
-                  </td>
-                  <td className="sr-cell--muted sr-run-summary" title={detailText(row)}>
-                    {detailText(row) || "—"}
-                  </td>
-                  <td className="sr-release-actions">
-                    <div>
-                      {row.canApprove && (
-                        <button
-                          type="button"
-                          className="sr-btn sr-btn--primary"
-                          disabled={busyKey !== null}
-                          aria-label={`Approve ${row.title}`}
-                          data-testid={`staging-approve-${row.key}`}
-                          onClick={() => void handleApprove(row)}
-                        >
-                          Approve
-                        </button>
-                      )}
-                      {row.canRetry && row.reason === "password-required" ? (
-                        <form
-                          className="sr-staging-unlock"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void handleUnlock(row);
-                          }}
-                        >
-                          <input
-                            className="sr-input"
-                            type="password"
-                            autoComplete="off"
-                            aria-label={`Password for ${row.entry}`}
-                            placeholder="Archive password"
-                            value={passwords[row.key] ?? ""}
-                            disabled={busyKey !== null}
-                            onChange={(event) =>
-                              setPasswords((current) => ({ ...current, [row.key]: event.target.value }))
-                            }
-                          />
-                          <button
-                            type="submit"
-                            className="sr-btn sr-btn--primary"
-                            disabled={busyKey !== null || !passwords[row.key]}
-                            aria-label={`Unlock ${row.entry}`}
-                          >
-                            Unlock
-                          </button>
-                        </form>
-                      ) : row.canRetry && (
-                        <button
-                          type="button"
-                          className="sr-btn"
-                          disabled={busyKey !== null}
-                          aria-label={`Retry ${row.entry}`}
-                          data-testid={`staging-retry-${row.key}`}
-                          onClick={() => void handleRetry(row)}
-                        >
-                          Retry
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="sr-staging__filters" role="group" aria-label="Staging view">
+            <button type="button" className="sr-btn" aria-pressed={!showHistory} onClick={() => setShowHistory(false)}>
+              Active ({activeRows.length})
+            </button>
+            <button type="button" className="sr-btn" aria-pressed={showHistory} onClick={() => setShowHistory(true)}>
+              History ({historyRows.length})
+            </button>
+          </div>
+          {shownRows.length === 0 ? (
+            <div className="sr-empty" data-testid={showHistory ? "staging-history-empty" : "staging-settled"}>
+              <p className="sr-empty__title">
+                {showHistory ? "Nothing imported yet" : "Nothing needs your attention"}
+              </p>
+              <p className="sr-empty__body">
+                {showHistory
+                  ? "Imported and parked releases are listed here once they settle."
+                  : "Imported and parked releases are under History."}
+              </p>
+            </div>
+          ) : (
+            <div className="sr-table-wrap">
+              <table className="sr-table sr-table--log sr-table--releases">
+                <thead>
+                  <tr>
+                    <th scope="col">Release</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Details</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownRows.map((row) => (
+                    <tr key={row.key} data-testid="staging-row">
+                      <td className="sr-release-identity">
+                        <span className="sr-release-name-wrap">
+                          <span className="sr-cell--primary">{row.title}</span>
+                          <span className="sr-cell--muted sr-release-path" title={row.entry}>
+                            {[
+                              row.entry,
+                              row.tracks > 0 ? `${row.tracks} tracks` : null,
+                              row.quality,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
+                      </td>
+                      <td className="sr-release-state">
+                        <span className={`sr-badge ${STAGING_STATUS_CLASS[row.status]}`}>
+                          {STAGING_STATUS_LABEL[row.status]}
+                        </span>
+                      </td>
+                      <td className="sr-cell--muted sr-run-summary" title={detailText(row)}>
+                        {detailText(row) || "—"}
+                      </td>
+                      <td className="sr-release-actions">
+                        <div>
+                          {row.canApprove && (
+                            <button
+                              type="button"
+                              className="sr-btn sr-btn--primary"
+                              disabled={busyKey !== null}
+                              aria-label={`Approve ${row.title}`}
+                              data-testid={`staging-approve-${row.key}`}
+                              onClick={() => void handleApprove(row)}
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {row.canRetry && row.reason === "password-required" ? (
+                            <form
+                              className="sr-staging-unlock"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void handleUnlock(row);
+                              }}
+                            >
+                              <input
+                                className="sr-input"
+                                type="password"
+                                autoComplete="off"
+                                aria-label={`Password for ${row.entry}`}
+                                placeholder="Archive password"
+                                value={passwords[row.key] ?? ""}
+                                disabled={busyKey !== null}
+                                onChange={(event) =>
+                                  setPasswords((current) => ({ ...current, [row.key]: event.target.value }))
+                                }
+                              />
+                              <button
+                                type="submit"
+                                className="sr-btn sr-btn--primary"
+                                disabled={busyKey !== null || !passwords[row.key]}
+                                aria-label={`Unlock ${row.entry}`}
+                              >
+                                Unlock
+                              </button>
+                            </form>
+                          ) : row.canRetry && (
+                            <button
+                              type="button"
+                              className="sr-btn"
+                              disabled={busyKey !== null}
+                              aria-label={`Retry ${row.entry}`}
+                              data-testid={`staging-retry-${row.key}`}
+                              onClick={() => void handleRetry(row)}
+                            >
+                              Retry
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

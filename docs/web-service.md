@@ -186,8 +186,13 @@ settle. Per entry the service:
   it is the better edition;
 - sends to review anything it will not guess: editions with different track
   counts, a better edition than the library copy, no artist, or a track list
-  it cannot read. **Approve** imports a release unless its destination folder
-  already exists; the service never merges into existing folders.
+  it cannot read. Each waiting release says what it was compared with: the
+  library copy and both editions' quality, or the other editions' track counts.
+  **Approve** imports a release unless its destination folder already exists;
+  the service never merges into existing folders.
+
+The **Staging** page opens on **Active**: everything still waiting, failing or
+in progress. Imported releases and parked duplicates move to **History**.
 
 Importing writes to the library, so the target root must be nominated like any
 other library the web service edits (`soundrobe-server --nominate-library

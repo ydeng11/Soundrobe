@@ -345,6 +345,25 @@ pub struct Quality {
     pub has_rip_log: bool,
 }
 
+impl Quality {
+    /// As an operator compares editions: `16-bit/44.1 kHz with a rip log`.
+    pub fn describe(&self) -> String {
+        let format = if !self.lossless {
+            "lossy".to_string()
+        } else if self.bits == 0 || self.sample_rate == 0 {
+            "lossless".to_string()
+        } else {
+            format!(
+                "{}-bit/{} kHz",
+                self.bits,
+                f64::from(self.sample_rate) / 1000.0
+            )
+        };
+        let log = if self.has_rip_log { "with" } else { "without" };
+        format!("{format} {log} a rip log")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub dir: PathBuf,
@@ -393,6 +412,8 @@ pub enum Decision {
     Review {
         release: Release,
         reason: ReviewReason,
+        /// What the release was compared with, for the operator deciding.
+        detail: String,
     },
 }
 
@@ -578,9 +599,10 @@ pub fn plan(
                 .join(sanitize_component(&release.folder))
         })
     };
-    let review = |release: &Release, reason| Decision::Review {
+    let review = |release: &Release, reason, detail| Decision::Review {
         release: release.clone(),
         reason,
+        detail,
     };
 
     let mut decisions: Vec<Option<Decision>> = vec![None; releases.len()];
@@ -589,10 +611,26 @@ pub fn plan(
         if let (false, Some(held)) = (group[0].key.artist.is_empty(), library.get(&group[0].key)) {
             for &i in indexes {
                 let release = &releases[i];
+                let held_at = held.dir.display();
                 decisions[i] = Some(if release.tracks != held.tracks {
-                    review(release, ReviewReason::DuplicateTracklistsDiffer)
+                    review(
+                        release,
+                        ReviewReason::DuplicateTracklistsDiffer,
+                        format!(
+                            "The library copy at {held_at} has {} tracks; this one has {}.",
+                            held.tracks, release.tracks
+                        ),
+                    )
                 } else if release.quality > held.quality {
-                    review(release, ReviewReason::UpgradesLibrary)
+                    review(
+                        release,
+                        ReviewReason::UpgradesLibrary,
+                        format!(
+                            "The library copy at {held_at} is {}; this one is {}.",
+                            held.quality.describe(),
+                            release.quality.describe()
+                        ),
+                    )
                 } else {
                     Decision::Duplicate {
                         release: release.clone(),
@@ -611,7 +649,30 @@ pub fn plan(
         };
         if let Some(reason) = reason {
             for &i in indexes {
-                decisions[i] = Some(review(&releases[i], reason.clone()));
+                let release = &releases[i];
+                let detail = if reason == ReviewReason::NoArtist {
+                    format!(
+                        "No artist tag, and the folder \"{}\" does not name one.",
+                        release.folder
+                    )
+                } else {
+                    let others: Vec<String> = indexes
+                        .iter()
+                        .filter(|&&other| other != i)
+                        .map(|&other| {
+                            format!(
+                                "{} ({} tracks)",
+                                releases[other].folder, releases[other].tracks
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "Other editions: {}; this one has {} tracks.",
+                        others.join(", "),
+                        release.tracks
+                    )
+                };
+                decisions[i] = Some(review(release, reason.clone(), detail));
             }
             continue;
         }
@@ -1185,6 +1246,89 @@ mod tests {
             )),
             Decision::Import { .. }
         ));
+    }
+
+    #[test]
+    fn a_release_that_waits_says_what_it_was_compared_with() {
+        let library = HashMap::from([(
+            release_key("George Michael", "Faith"),
+            LibraryRelease {
+                dir: p("/lib/George Michael/1987 - Faith"),
+                tracks: 11,
+                quality: q(true, 16, 44_100, false),
+            },
+        )]);
+        let detail_of = |decision: Decision| match decision {
+            Decision::Review { detail, .. } => detail,
+            other => panic!("{other:?}"),
+        };
+        let gm = |dir: &str, tracks, quality| {
+            release(dir, Some("George Michael"), "Faith", tracks, quality)
+        };
+
+        let upgrade = detail_of(
+            plan(
+                vec![gm("/w/a/Faith [EAC]", 11, q(true, 16, 44_100, true))],
+                &library,
+                Path::new("/lib"),
+            )
+            .remove(0),
+        );
+        assert!(
+            upgrade.contains("/lib/George Michael/1987 - Faith"),
+            "{upgrade}"
+        );
+        assert!(
+            upgrade.contains("16-bit/44.1 kHz without a rip log"),
+            "{upgrade}"
+        );
+        assert!(
+            upgrade.contains("16-bit/44.1 kHz with a rip log"),
+            "{upgrade}"
+        );
+
+        let longer = detail_of(
+            plan(
+                vec![gm("/w/b/Faith (Deluxe)", 14, q(true, 24, 96_000, false))],
+                &library,
+                Path::new("/lib"),
+            )
+            .remove(0),
+        );
+        assert!(
+            longer.contains("has 11 tracks") && longer.contains("this one has 14"),
+            "{longer}"
+        );
+
+        let pair = plan(
+            vec![
+                gm("/w/c/Faith", 10, q(true, 16, 44_100, false)),
+                gm("/w/d/Faith Deluxe", 12, q(true, 16, 44_100, false)),
+            ],
+            &HashMap::new(),
+            Path::new("/lib"),
+        );
+        let first = detail_of(pair[0].clone());
+        assert!(
+            first.contains("Faith Deluxe (12 tracks)") && first.contains("this one has 10"),
+            "{first}"
+        );
+
+        let nameless = detail_of(
+            plan(
+                vec![release(
+                    "/w/e/Track 01",
+                    None,
+                    "Track 01",
+                    3,
+                    q(true, 16, 44_100, false),
+                )],
+                &HashMap::new(),
+                Path::new("/lib"),
+            )
+            .remove(0),
+        );
+        assert!(nameless.contains("Track 01"), "{nameless}");
     }
 
     #[test]

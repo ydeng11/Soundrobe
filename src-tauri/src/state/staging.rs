@@ -133,6 +133,9 @@ struct ReleaseRecord {
     tracks: u32,
     quality: Option<Quality>,
     status: ItemStatus,
+    /// Why it waits, in the terms the operator decides by.
+    #[serde(default)]
+    detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -403,7 +406,13 @@ fn view_of(id: &str, item: &Item) -> ItemView {
                     .quality
                     .map(|q| q.sample_rate)
                     .filter(|rate| *rate > 0),
-                status: status_parts(&record.status),
+                status: {
+                    let mut status = status_parts(&record.status);
+                    if status.detail.is_none() {
+                        status.detail = record.detail.clone();
+                    }
+                    status
+                },
                 can_approve: release_can_approve(record),
             })
             .collect(),
@@ -826,12 +835,17 @@ impl StagingService {
                             (host.on_imported)(&dest);
                         }
                         Err(ImportFailure::Exists) => {
+                            let detail = format!(
+                                "{} already exists and holds a different album.",
+                                dest.display()
+                            );
                             let parked = self
                                 .park_release(
                                     id,
                                     host,
                                     &release,
                                     ItemStatus::Review(ReviewReason::DestinationExists),
+                                    Some(detail),
                                 )
                                 .await;
                             if let Some(path) = parked {
@@ -843,9 +857,13 @@ impl StagingService {
                         }
                     }
                 }
-                Decision::Review { release, reason } => {
+                Decision::Review {
+                    release,
+                    reason,
+                    detail,
+                } => {
                     let parked = self
-                        .park_release(id, host, &release, ItemStatus::Review(reason))
+                        .park_release(id, host, &release, ItemStatus::Review(reason), Some(detail))
                         .await;
                     if let Some(path) = parked {
                         settled.insert(release.dir.clone(), path);
@@ -865,7 +883,7 @@ impl StagingService {
             } else {
                 continue;
             };
-            self.park_release(id, host, &release, ItemStatus::Duplicate { kept })
+            self.park_release(id, host, &release, ItemStatus::Duplicate { kept }, None)
                 .await;
         }
         for (path, reason) in prepared.review {
@@ -882,6 +900,7 @@ impl StagingService {
                 0,
                 None,
                 ItemStatus::Review(reason),
+                None,
             )
             .await;
         }
@@ -910,6 +929,7 @@ impl StagingService {
                     tracks: release.tracks,
                     quality: Some(release.quality),
                     status,
+                    detail: None,
                 },
             )
         });
@@ -921,6 +941,7 @@ impl StagingService {
         host: &StagingHost<'_>,
         release: &crate::staging::plan::Release,
         status: ItemStatus,
+        detail: Option<String>,
     ) -> Option<PathBuf> {
         self.park_dir(
             id,
@@ -931,6 +952,7 @@ impl StagingService {
             release.tracks,
             Some(release.quality),
             status,
+            detail,
         )
         .await
     }
@@ -949,6 +971,7 @@ impl StagingService {
         tracks: u32,
         quality: Option<Quality>,
         status: ItemStatus,
+        detail: Option<String>,
     ) -> Option<PathBuf> {
         let kind = if matches!(status, ItemStatus::Duplicate { .. }) {
             DUPLICATES
@@ -993,6 +1016,7 @@ impl StagingService {
                     tracks,
                     quality,
                     status: status.clone(),
+                    detail: detail.clone(),
                 },
             )
         });
@@ -1378,6 +1402,31 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(artist_dirs, ["1987 - Faith"]);
+
+        // A better edition waits, and says which library copy it would replace.
+        let better = rig.staging.join("Faith (with rip log)");
+        single_image_entry(&better);
+        touch(
+            &better.join("1987 - Faith/Faith.log"),
+            "EAC extraction logfile",
+        );
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let items = serde_json::to_value(service.list()).unwrap();
+        let waiting = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["entry"] == "Faith (with rip log)")
+            .unwrap();
+        let release = &waiting["releases"][0];
+        assert_eq!(release["reason"], "upgrades-library", "{waiting}");
+        let detail = release["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(&kept.to_string_lossy().into_owned()),
+            "{detail}"
+        );
+        assert!(detail.contains("with a rip log"), "{detail}");
     }
 
     #[tokio::test]

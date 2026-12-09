@@ -102,13 +102,53 @@ describe("Staging view", () => {
   it("shows each release with its status, why it waits and where it went", async () => {
     view();
     const rows = await screen.findAllByTestId("staging-row");
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(2);
     const text = rows.map((row) => row.textContent ?? "");
-
-    expect(text.some((t) => t.includes("Imported") && t.includes("/libraries/music/George Michael/1987 - Faith"))).toBe(true);
     expect(text.some((t) => t.includes("Needs approval") && t.includes("different track counts"))).toBe(true);
     expect(text.some((t) => t.includes("Failed") && t.includes("archive error: not a rar"))).toBe(true);
-    expect(text.some((t) => t.includes("24-bit / 88.2 kHz") && t.includes("3 tracks"))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "History (1)" }));
+    const [done] = screen.getAllByTestId("staging-row");
+    expect(done.textContent).toContain("Imported");
+    expect(done.textContent).toContain("/libraries/music/George Michael/1987 - Faith");
+    expect(done.textContent).toContain("24-bit / 88.2 kHz");
+    expect(done.textContent).toContain("3 tracks");
+  });
+
+  it("keeps only what needs a person in view and files what is settled under History", async () => {
+    const parked = item({
+      id: "e5",
+      entry: "Faith (another web rip)",
+      status: "duplicate",
+      releases: [release({ status: "duplicate", destination: null, kept: "/libraries/music/George Michael/1987 - Faith" })],
+    });
+    const why = "The library copy at /libraries/music/George Michael/1987 - Faith is 16-bit/44.1 kHz without a rip log; this one is 16-bit/44.1 kHz with a rip log.";
+    const upgrade = item({
+      id: "f6",
+      entry: "Faith [EAC]",
+      status: "review",
+      reason: "upgrades-library",
+      releases: [release({ status: "review", reason: "upgrades-library", detail: why, destination: null, canApprove: true })],
+    });
+    view({ load: async () => ({ items: [item(), parked, upgrade], scanning: false }) });
+
+    const active = await screen.findByRole("button", { name: "Active (1)" });
+    const [row] = await screen.findAllByTestId("staging-row");
+    expect(active.getAttribute("aria-pressed")).toBe("true");
+    expect(row.textContent).toContain("better edition");
+    expect(row.textContent).toContain(why);
+
+    fireEvent.click(screen.getByRole("button", { name: "History (2)" }));
+    const settled = screen.getAllByTestId("staging-row").map((r) => r.textContent ?? "");
+    expect(settled).toHaveLength(2);
+    expect(settled.some((t) => t.includes("Imported"))).toBe(true);
+    expect(settled.some((t) => t.includes("Duplicate parked"))).toBe(true);
+  });
+
+  it("says nothing needs attention when everything has settled", async () => {
+    view({ load: async () => ({ items: [item()], scanning: false }) });
+    expect((await screen.findByTestId("staging-settled")).textContent).toContain("Nothing needs your attention");
+    expect(screen.getByRole("button", { name: "History (1)" })).toBeTruthy();
   });
 
   it("offers Approve only where a person can settle it and Retry only on what failed", async () => {
@@ -235,7 +275,7 @@ describe("Staging view", () => {
         return () => {};
       },
     });
-    await screen.findAllByTestId("staging-row");
+    await screen.findByRole("button", { name: "History (1)" });
     expect(screen.queryByText("Needs approval")).toBeNull();
 
     act(() => push({ item: waiting }));
@@ -245,7 +285,7 @@ describe("Staging view", () => {
     // The same item changing status replaces its row rather than adding one.
     act(() => push({ item: { ...waiting, status: "imported", releases: [release({ name: "1987 - Faith [SACD]" })] } }));
     await waitFor(() => expect(screen.queryByText("Needs approval")).toBeNull());
-    expect(screen.getAllByTestId("staging-row")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "History (2)" })).toBeTruthy();
   });
 
   it("explains an unconfigured server instead of showing an error", async () => {
@@ -273,7 +313,7 @@ describe("Staging view", () => {
     view({ load });
     expect((await screen.findByRole("alert")).textContent).toContain("Offline");
     fireEvent.click(screen.getByRole("button", { name: "Retry refresh" }));
-    expect(await screen.findAllByTestId("staging-row")).toHaveLength(1);
+    expect(await screen.findByRole("button", { name: "History (1)" })).toBeTruthy();
   });
 });
 
@@ -295,7 +335,7 @@ describe("Staging view wiring", () => {
       },
     );
     render(<StagingView refreshMs={0} />);
-    await screen.findAllByText(/George Michael/);
+    await screen.findByRole("button", { name: "History (1)" });
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(fetch).toHaveBeenCalledTimes(1);
   });
