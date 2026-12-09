@@ -118,7 +118,11 @@ fn volume_patterns() -> &'static [(Regex, ArchiveKind, u32); 3] {
             // `Album.part1.rar`, `Album.part01.rar`
             (re(r"^(.+)\.part(\d+)\.rar$"), ArchiveKind::Rar, 0),
             // `Album.7z.001`, `Album.zip.001`: 7z reads both, a zip crate cannot.
-            (re(r"^(.+\.(?:7z|zip))\.(\d{3,})$"), ArchiveKind::SevenZip, 0),
+            (
+                re(r"^(.+\.(?:7z|zip))\.(\d{3,})$"),
+                ArchiveKind::SevenZip,
+                0,
+            ),
             // `Album.r00`, `Album.r01` follow `Album.rar`.
             (re(r"^(.+)\.r(\d{2,})$"), ArchiveKind::Rar, 1),
         ]
@@ -354,6 +358,14 @@ pub struct Release {
     pub quality: Quality,
 }
 
+/// An album already in the library, as the planner compares against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryRelease {
+    pub dir: PathBuf,
+    pub tracks: u32,
+    pub quality: Quality,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewReason {
     DuplicateTracklistsDiffer,
@@ -362,6 +374,9 @@ pub enum ReviewReason {
     UnparseableTrackList,
     /// An archive none of the configured passwords opens.
     PasswordRequired,
+    /// Better than the edition the library already holds; replacing it is the
+    /// operator's call.
+    UpgradesLibrary,
     UnsupportedInput(String),
 }
 
@@ -400,6 +415,8 @@ pub struct AudioInfo {
     pub album_artist: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The `DATE`/year tag as written; only a leading four-digit year is used.
+    pub year: Option<String>,
 }
 
 /// A file found in a work dir; `audio` is set for audio files.
@@ -414,6 +431,11 @@ pub struct ReleaseScan {
     pub releases: Vec<Release>,
     /// Folders the planner refuses to guess about, with the reason.
     pub review: Vec<(PathBuf, ReviewReason)>,
+}
+
+fn leading_year(date: &str) -> Option<&str> {
+    let year = date.trim().get(..4)?;
+    year.bytes().all(|b| b.is_ascii_digit()).then_some(year)
 }
 
 fn artist_title_split(folder: &str) -> Option<(String, String)> {
@@ -502,12 +524,23 @@ pub fn detect_releases(root: &Path, files: &[ScannedFile]) -> ReleaseScan {
         let artist = tag_artist
             .or(parent_artist)
             .or_else(|| folder_split.as_ref().map(|(a, _)| a.clone()));
-        let album = infos
-            .iter()
-            .find_map(|a| a.album.clone())
+        let tag_album = infos.iter().find_map(|a| a.album.clone());
+        let album = tag_album
+            .clone()
             .or_else(|| folder_split.map(|(_, album)| album))
             .unwrap_or_else(|| folder.clone());
         let key = release_key(artist.as_deref().unwrap_or(""), &album);
+        // A tagged release is filed by what it is, not by what the download was called.
+        let folder = match tag_album {
+            Some(album) => match infos
+                .iter()
+                .find_map(|a| a.year.as_deref().and_then(leading_year))
+            {
+                Some(year) => format!("{year} - {album}"),
+                None => album,
+            },
+            None => folder,
+        };
 
         scan.releases.push(Release {
             dir,
@@ -526,9 +559,14 @@ pub fn detect_releases(root: &Path, files: &[ScannedFile]) -> ReleaseScan {
 ///
 /// Same key and same track count: the better [`Quality`] imports and the rest
 /// are parked as duplicates (ties keep the first path). Same key with
-/// differing track counts is a judgment call, so it waits for review, as does
-/// a key the library already holds.
-pub fn plan(releases: Vec<Release>, library: &HashSet<ReleaseKey>, target: &Path) -> Vec<Decision> {
+/// differing track counts is a judgment call, so it waits for review. Against
+/// an album the library holds, an edition no better is parked and a better one
+/// waits for review, since replacing the library copy is the operator's call.
+pub fn plan(
+    releases: Vec<Release>,
+    library: &HashMap<ReleaseKey, LibraryRelease>,
+    target: &Path,
+) -> Vec<Decision> {
     let mut by_key: HashMap<&ReleaseKey, Vec<usize>> = HashMap::new();
     for (index, release) in releases.iter().enumerate() {
         by_key.entry(&release.key).or_default().push(index);
@@ -548,10 +586,24 @@ pub fn plan(releases: Vec<Release>, library: &HashSet<ReleaseKey>, target: &Path
     let mut decisions: Vec<Option<Decision>> = vec![None; releases.len()];
     for indexes in by_key.values() {
         let group: Vec<&Release> = indexes.iter().map(|&i| &releases[i]).collect();
+        if let (false, Some(held)) = (group[0].key.artist.is_empty(), library.get(&group[0].key)) {
+            for &i in indexes {
+                let release = &releases[i];
+                decisions[i] = Some(if release.tracks != held.tracks {
+                    review(release, ReviewReason::DuplicateTracklistsDiffer)
+                } else if release.quality > held.quality {
+                    review(release, ReviewReason::UpgradesLibrary)
+                } else {
+                    Decision::Duplicate {
+                        release: release.clone(),
+                        kept: held.dir.clone(),
+                    }
+                });
+            }
+            continue;
+        }
         let reason = if group[0].artist.is_none() || group[0].key.artist.is_empty() {
             Some(ReviewReason::NoArtist)
-        } else if library.contains(&group[0].key) {
-            Some(ReviewReason::DestinationExists)
         } else if group.iter().any(|r| r.tracks != group[0].tracks) {
             Some(ReviewReason::DuplicateTracklistsDiffer)
         } else {
@@ -1004,7 +1056,7 @@ mod tests {
                 q(false, 16, 44_100, false),
             ),
         ];
-        let decisions = plan(releases, &HashSet::new(), Path::new("/lib"));
+        let decisions = plan(releases, &HashMap::new(), Path::new("/lib"));
         assert!(
             matches!(&decisions[1], Decision::Import { dest, .. } if dest == &p("/lib/George Michael/Faith SACD"))
         );
@@ -1034,7 +1086,7 @@ mod tests {
                 q(true, 16, 44_100, true),
             ),
         ];
-        let decisions = plan(releases, &HashSet::new(), Path::new("/lib"));
+        let decisions = plan(releases, &HashMap::new(), Path::new("/lib"));
         assert!(matches!(&decisions[1], Decision::Import { .. }));
         assert!(
             matches!(&decisions[0], Decision::Duplicate { kept, .. } if kept == &p("/w/a/Faith"))
@@ -1059,7 +1111,7 @@ mod tests {
                 q(true, 16, 44_100, false),
             ),
         ];
-        let decisions = plan(releases, &HashSet::new(), Path::new("/lib"));
+        let decisions = plan(releases, &HashMap::new(), Path::new("/lib"));
         assert!(decisions.iter().all(|d| matches!(
             d,
             Decision::Review {
@@ -1070,47 +1122,93 @@ mod tests {
     }
 
     #[test]
-    fn a_key_already_in_the_library_or_without_an_artist_is_reviewed() {
-        let library: HashSet<_> = [release_key("George Michael", "Faith")].into();
-        let releases = vec![
-            release(
-                "/w/a/1987 - Faith",
-                Some("George Michael"),
-                "Faith",
-                10,
-                q(true, 16, 44_100, false),
-            ),
-            release(
-                "/w/b/Unknown",
-                None,
-                "Unknown",
-                3,
-                q(true, 16, 44_100, false),
-            ),
-            release(
-                "/w/c/Other",
-                Some("Someone"),
-                "Other",
-                3,
-                q(true, 16, 44_100, false),
-            ),
-        ];
-        let decisions = plan(releases, &library, Path::new("/lib"));
+    fn an_edition_the_library_already_holds_is_parked_unless_it_is_an_upgrade() {
+        let kept = p("/lib/George Michael/1987 - Faith");
+        let library = HashMap::from([(
+            release_key("George Michael", "Faith"),
+            LibraryRelease {
+                dir: kept.clone(),
+                tracks: 10,
+                quality: q(true, 16, 44_100, true),
+            },
+        )]);
+        let faith = |dir: &str, tracks, quality| {
+            release(dir, Some("George Michael"), "Faith", tracks, quality)
+        };
+        let decide = |r: Release| plan(vec![r], &library, Path::new("/lib")).remove(0);
+
+        // A second download of what the library holds never imports beside it.
+        for same_or_worse in [
+            q(true, 16, 44_100, true),
+            q(true, 16, 44_100, false),
+            q(false, 0, 44_100, false),
+        ] {
+            assert!(
+                matches!(decide(faith("/w/a/Faith (web rip)", 10, same_or_worse)), Decision::Duplicate { kept: k, .. } if k == kept)
+            );
+        }
+        // A better edition may replace the library copy, which only a person decides.
         assert!(matches!(
-            &decisions[0],
+            decide(faith("/w/b/Faith [SACD]", 10, q(true, 24, 88_200, false))),
             Decision::Review {
-                reason: ReviewReason::DestinationExists,
+                reason: ReviewReason::UpgradesLibrary,
                 ..
             }
         ));
         assert!(matches!(
-            &decisions[1],
+            decide(faith("/w/c/Faith (Deluxe)", 14, q(true, 16, 44_100, false))),
+            Decision::Review {
+                reason: ReviewReason::DuplicateTracklistsDiffer,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decide(release(
+                "/w/d/Unknown",
+                None,
+                "Unknown",
+                3,
+                q(true, 16, 44_100, false)
+            )),
             Decision::Review {
                 reason: ReviewReason::NoArtist,
                 ..
             }
         ));
-        assert!(matches!(&decisions[2], Decision::Import { .. }));
+        assert!(matches!(
+            decide(release(
+                "/w/e/Other",
+                Some("Someone"),
+                "Other",
+                3,
+                q(true, 16, 44_100, false)
+            )),
+            Decision::Import { .. }
+        ));
+    }
+
+    #[test]
+    fn a_tagged_release_is_filed_under_its_year_and_album_not_the_download_name() {
+        let tagged = AudioInfo {
+            album_artist: Some("George Michael".into()),
+            album: Some("Faith".into()),
+            year: Some("1987-10-30".into()),
+            ..lossless(16, 44_100)
+        };
+        let scan = detect_releases(
+            Path::new("/w"),
+            &[audio("/w/Faith (web rip)/01.flac", tagged.clone())],
+        );
+        assert_eq!(scan.releases[0].folder, "1987 - Faith");
+        let undated = AudioInfo {
+            year: None,
+            ..tagged
+        };
+        let scan = detect_releases(
+            Path::new("/w"),
+            &[audio("/w/George Michael - Faith [EAC]/01.flac", undated)],
+        );
+        assert_eq!(scan.releases[0].folder, "Faith");
     }
 
     #[test]
@@ -1122,7 +1220,7 @@ mod tests {
             10,
             q(true, 16, 44_100, false),
         )];
-        let decisions = plan(releases, &HashSet::new(), Path::new("/lib"));
+        let decisions = plan(releases, &HashMap::new(), Path::new("/lib"));
         assert!(
             matches!(&decisions[0], Decision::Import { dest, .. } if dest == &p("/lib/AC_DC/Back In Black"))
         );

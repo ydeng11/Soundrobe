@@ -55,9 +55,8 @@ fn archive_stem(path: &Path) -> String {
             .unwrap_or("archive")
             .to_string()
     };
-    let marker = VOLUME_MARKER.get_or_init(|| {
-        regex::Regex::new(r"(?i)\.(?:part\d+|7z|zip)$").expect("static regex")
-    });
+    let marker = VOLUME_MARKER
+        .get_or_init(|| regex::Regex::new(r"(?i)\.(?:part\d+|7z|zip)$").expect("static regex"));
     let trimmed = marker.replace(&stem, "");
     if trimmed.is_empty() {
         stem
@@ -410,12 +409,15 @@ fn extract_external(archive: &Path, into: &Path, tools: &Tools) -> Result<()> {
         Some(unar) => {
             let done =
                 extract_with_passwords(into, tools, &mut failures, &mut password_needed, |pw| {
-                    let lsar = tools.lsar.as_ref().ok_or_else(|| StagingError::ToolMissing {
-                        tool: "lsar".into(),
-                        hint: "the archive cannot be inspected before unar extracts it; \
+                    let lsar = tools
+                        .lsar
+                        .as_ref()
+                        .ok_or_else(|| StagingError::ToolMissing {
+                            tool: "lsar".into(),
+                            hint: "the archive cannot be inspected before unar extracts it; \
                                set SOUNDROBE_LSAR_PATH or install unar with lsar"
-                            .into(),
-                    })?;
+                                .into(),
+                        })?;
                     let listing = run_tool(
                         "lsar",
                         lsar,
@@ -782,7 +784,10 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         let seven_calls = dir.join("seven.log");
         write_script(
             &seven,
-            &format!("echo call >> '{}'\necho 'ERROR: Unsupported Method' >&2\nexit 2\n", seven_calls.display()),
+            &format!(
+                "echo call >> '{}'\necho 'ERROR: Unsupported Method' >&2\nexit 2\n",
+                seven_calls.display()
+            ),
         );
         let unar_log = dir.join("unar.log");
         let unar = dir.join("fakeunar");
@@ -935,7 +940,10 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
             tools.seven_zip = Some(seven);
             tools.unar = None;
             let err = extract_archive(&archive, ArchiveKind::SevenZip, &tools).unwrap_err();
-            assert!(matches!(err, StagingError::UnsafeArchivePath(_)), "{name}: {err}");
+            assert!(
+                matches!(err, StagingError::UnsafeArchivePath(_)),
+                "{name}: {err}"
+            );
             assert!(!log.exists(), "{name}: nothing may be extracted");
         }
     }

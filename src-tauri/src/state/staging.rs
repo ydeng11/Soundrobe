@@ -298,6 +298,7 @@ fn reason_code(reason: &ReviewReason) -> (&'static str, Option<String>) {
         ReviewReason::NoArtist => ("no-artist", None),
         ReviewReason::UnparseableTrackList => ("unparseable-track-list", None),
         ReviewReason::PasswordRequired => ("password-required", None),
+        ReviewReason::UpgradesLibrary => ("upgrades-library", None),
         ReviewReason::UnsupportedInput(detail) => ("unsupported-input", Some(detail.clone())),
     }
 }
@@ -734,14 +735,8 @@ impl StagingService {
             // Present already means a crash after the move and before the flag
             // below; never delete from the inbox on a guess.
             let taken = work.join(&entry).exists();
-            let moved = Self::blocking(move || {
-                if taken {
-                    Ok(())
-                } else {
-                    adopt(&inbox, &into)
-                }
-            })
-            .await;
+            let moved =
+                Self::blocking(move || if taken { Ok(()) } else { adopt(&inbox, &into) }).await;
             match moved {
                 Ok(Ok(())) => {
                     self.update(id, host, |item| item.adopted = true);
@@ -762,10 +757,9 @@ impl StagingService {
         let prepared = match prepared {
             Ok(Ok(prepared)) => prepared,
             // The archive is fine; it waits for a password the operator adds.
-            Ok(Err(error @ StagingError::PasswordRequired(_))) => {
+            Ok(Err(StagingError::PasswordRequired(_))) => {
                 self.update(id, host, |item| {
                     item.status = ItemStatus::Review(ReviewReason::PasswordRequired);
-                    item.detail = Some(error.to_string());
                 });
                 return;
             }
@@ -774,7 +768,12 @@ impl StagingService {
         };
 
         let target = self.config.target.clone();
-        let index = Self::blocking(move || index_library(&target)).await;
+        let artists = prepared
+            .releases
+            .iter()
+            .map(|release| release.key.artist.clone())
+            .collect();
+        let index = Self::blocking(move || index_library(&target, &artists)).await;
         let index = match index {
             Ok(Ok(index)) => index,
             Ok(Err(error)) => return self.fail(id, host, error.to_string()),
@@ -830,9 +829,14 @@ impl StagingService {
             }
         }
         for (release, kept) in duplicates {
-            // A winner that failed to import stays put, and so does its loser,
-            // so a retry plans the pair again.
-            let Some(kept) = settled.get(&kept).cloned() else {
+            // A library copy is already settled. A winner that failed to
+            // import stays put, and so does its loser, so a retry plans the
+            // pair again.
+            let kept = if kept.starts_with(&self.config.target) {
+                kept
+            } else if let Some(kept) = settled.get(&kept) {
+                kept.clone()
+            } else {
                 continue;
             };
             self.park_release(id, host, &release, ItemStatus::Duplicate { kept })
@@ -936,7 +940,10 @@ impl StagingService {
                     .iter()
                     .find(|r| {
                         r.folder == wanted
-                            && matches!(r.status, ItemStatus::Review(_) | ItemStatus::Duplicate { .. })
+                            && matches!(
+                                r.status,
+                                ItemStatus::Review(_) | ItemStatus::Duplicate { .. }
+                            )
                             && !group.join(&r.name).exists()
                     })
                     .map(|r| r.name.clone())
@@ -1025,17 +1032,17 @@ impl StagingService {
         if std::fs::symlink_metadata(dest).is_ok() {
             return Err(ImportFailure::Exists);
         }
-        let _lease = host
-            .write_queue
-            .admit_write_target(dest, true)
-            .map_err(|error| match error {
-                AuthorityError::NotEnrolled => ImportFailure::Other(format!(
-                    "the library is not nominated for writing; run \
+        let _lease =
+            host.write_queue
+                .admit_write_target(dest, true)
+                .map_err(|error| match error {
+                    AuthorityError::NotEnrolled => ImportFailure::Other(format!(
+                        "the library is not nominated for writing; run \
                      `soundrobe-server --nominate-library {}` on the server, then retry",
-                    self.config.target.display()
-                )),
-                error => ImportFailure::Other(format!("library is not writable: {error}")),
-            })?;
+                        self.config.target.display()
+                    )),
+                    error => ImportFailure::Other(format!("library is not writable: {error}")),
+                })?;
         let (source, target) = (source.to_path_buf(), dest.to_path_buf());
         let result = host
             .write_queue
@@ -1295,6 +1302,44 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
     }
 
     #[tokio::test]
+    async fn a_second_download_of_an_album_already_imported_is_parked_not_imported_again() {
+        let rig = rig();
+        let imported = StdMutex::new(Vec::new());
+        let service = rig.service("", tools());
+        single_image_entry(&rig.staging.join("Faith (web rip)"));
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let kept = rig.music.join("George Michael/1987 - Faith");
+        assert_eq!(
+            imported.lock().unwrap().as_slice(),
+            std::slice::from_ref(&kept)
+        );
+
+        single_image_entry(&rig.staging.join("George Michael - Faith [EAC]"));
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let items = serde_json::to_value(service.list()).unwrap();
+        let second = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["entry"] == "George Michael - Faith [EAC]")
+            .unwrap();
+        assert_eq!(second["status"], "duplicate", "{second}");
+        assert_eq!(second["kept"], kept.to_string_lossy().as_ref());
+        assert_eq!(
+            imported.lock().unwrap().len(),
+            1,
+            "the library holds one Faith"
+        );
+        let artist_dirs: Vec<_> = std::fs::read_dir(rig.music.join("George Michael"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(artist_dirs, ["1987 - Faith"]);
+    }
+
+    #[tokio::test]
     async fn an_interrupted_item_resumes_from_its_work_dir_after_a_restart() {
         let rig = rig();
         // A previous run adopted the entry, then died while preparing.
@@ -1341,8 +1386,8 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .collect();
         assert!(statuses.contains(&serde_json::json!("imported")));
         assert!(
-            statuses.contains(&serde_json::json!("review")),
-            "the library already holds it, so the second drop waits: {statuses:?}"
+            statuses.contains(&serde_json::json!("duplicate")),
+            "the library already holds it, so the second drop is parked: {statuses:?}"
         );
     }
 
@@ -1407,8 +1452,15 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .iter()
             .find(|item| serde_json::to_value(item).unwrap()["id"] == id.as_str())
             .unwrap();
-        assert_eq!(status_of(old), "imported", "the retry finishes its own archive");
-        assert!(rig.music.join("George Michael/1987 - Faith/01.flac").exists());
+        assert_eq!(
+            status_of(old),
+            "imported",
+            "the retry finishes its own archive"
+        );
+        assert!(rig
+            .music
+            .join("George Michael/1987 - Faith/01.flac")
+            .exists());
         assert_eq!(
             std::fs::read(rig.staging.join("Faith.zip")).unwrap(),
             new_download,
@@ -1436,7 +1488,12 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         let ledger_path = rig.data.join("staging.json");
         let mut ledger: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&ledger_path).unwrap()).unwrap();
-        let (id, item) = ledger["items"].as_object_mut().unwrap().iter_mut().next().unwrap();
+        let (id, item) = ledger["items"]
+            .as_object_mut()
+            .unwrap()
+            .iter_mut()
+            .next()
+            .unwrap();
         assert!(!rig.staging.join(".work").join(id).exists());
         item["status"] = "Preparing".into();
         std::fs::write(&ledger_path, ledger.to_string()).unwrap();
@@ -1499,7 +1556,11 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .iter()
             .map(|r| r["name"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(rows.len(), 2, "a ghost row would point at nothing: {rows:?}");
+        assert_eq!(
+            rows.len(),
+            2,
+            "a ghost row would point at nothing: {rows:?}"
+        );
         for name in &rows {
             assert!(
                 rig.staging.join("_review/abc123abc123").join(name).is_dir(),

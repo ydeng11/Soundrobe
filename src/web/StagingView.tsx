@@ -61,6 +61,8 @@ function detailText(row: StagingRow): string {
   return row.detail ?? "";
 }
 
+const SCANNING_POLL_MS = 2_000;
+
 // Module-level so their identity is stable: the load and subscribe effects depend on them.
 const defaultLoad = () => listStaging();
 const defaultPrepareNow = () => prepareStagingNow();
@@ -122,11 +124,14 @@ export function StagingView({
     return () => unsubscribe?.();
   }, [subscribe, notConfigured]);
 
+  // Events carry item changes but not the scan flag, so poll briskly while a
+  // scan runs to see it end.
+  const pollMs = scanning ? SCANNING_POLL_MS : refreshMs;
   React.useEffect(() => {
-    if (!refreshMs || notConfigured) return undefined;
-    const timer = window.setInterval(() => void refresh(), refreshMs);
+    if (!pollMs || notConfigured) return undefined;
+    const timer = window.setInterval(() => void refresh(), pollMs);
     return () => window.clearInterval(timer);
-  }, [refresh, refreshMs, notConfigured]);
+  }, [refresh, pollMs, notConfigured]);
 
   const rows = React.useMemo(() => stagingRows(items ?? []), [items]);
   const waiting = rows.filter((row) => row.canApprove).length;

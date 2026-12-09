@@ -175,12 +175,16 @@ settle. Per entry the service:
 - imports audio, images, `.log` files and a CUE that matches imported audio.
   Everything else (`.url`, `.docx`, text files, uploader notices such as
   `必读`, `免责声明`, `分享群`, `资源列表`, `更多下载`) stays in `_originals`;
+- files a tagged release as `<Artist>/<year> - <album>` from its tags, not
+  the download's folder name;
 - keeps the better of two editions of one album with the same track count (more
   bits, then a higher sample rate, then a rip log) and parks the other in
-  `_duplicates`;
+  `_duplicates`. An album is recognised by its artist and album tags, so a
+  later download of an album the library already holds is parked too, unless
+  it is the better edition;
 - sends to review anything it will not guess: editions with different track
-  counts, an album the library already holds, no artist, or a track list it
-  cannot read. **Approve** imports a release unless its destination folder
+  counts, a better edition than the library copy, no artist, or a track list
+  it cannot read. **Approve** imports a release unless its destination folder
   already exists; the service never merges into existing folders.
 
 Importing writes to the library, so the target root must be nominated like any

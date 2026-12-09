@@ -112,6 +112,9 @@ fn audio_info(path: &Path) -> AudioInfo {
         album_artist: tag.and_then(|t| tag_text(t, ItemKey::AlbumArtist)),
         artist: tag.and_then(|t| tag_text(t, ItemKey::TrackArtist)),
         album: tag.and_then(|t| tag_text(t, ItemKey::AlbumTitle)),
+        year: tag.and_then(|t| {
+            tag_text(t, ItemKey::RecordingDate).or_else(|| tag_text(t, ItemKey::Year))
+        }),
     }
 }
 
@@ -296,10 +299,11 @@ mod tests {
     use super::super::plan::{plan, Decision};
     use super::super::test_support::*;
     use super::*;
-    use std::collections::HashSet;
+    use std::collections::HashMap;
 
-    fn cue(album: &str, file: &str, offset: u32, starts: &[&str]) -> String {
-        let mut text = format!("REM DATE 1987\nPERFORMER \"George Michael\"\nTITLE \"{album}\"\n");
+    fn cue(album: &str, year: u32, file: &str, offset: u32, starts: &[&str]) -> String {
+        let mut text =
+            format!("REM DATE {year}\nPERFORMER \"George Michael\"\nTITLE \"{album}\"\n");
         text += &format!("FILE \"{file}\" WAVE\n");
         for (i, start) in starts.iter().enumerate() {
             text += &format!(
@@ -326,6 +330,7 @@ mod tests {
             &faith.join("Faith.cue"),
             &cue(
                 "Faith",
+                1987,
                 "Faith.flac",
                 1,
                 &["00:00:00", "00:02:00", "00:04:00"],
@@ -347,6 +352,7 @@ mod tests {
                 &dir.join("disc.cue"),
                 &cue(
                     "Ladies & Gentlemen",
+                    1998,
                     "disc.flac",
                     1 + (disc - 1) * 2,
                     &["00:00:00", "00:01:00"],
@@ -443,7 +449,7 @@ mod tests {
         let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
         let library = dir.join("library");
         fs::create_dir(&library).unwrap();
-        let decisions = plan(prepared.releases, &HashSet::new(), &library);
+        let decisions = plan(prepared.releases, &HashMap::new(), &library);
         for decision in &decisions {
             let Decision::Import { release, dest } = decision else {
                 panic!("{decision:?}")
@@ -696,7 +702,11 @@ mod tests {
             message.contains("symbolic link") && message.contains("Scans/link"),
             "the link is named so the operator can remove it: {message}"
         );
-        assert_eq!(tree(&dir.join("library")), before, "outside files untouched");
+        assert_eq!(
+            tree(&dir.join("library")),
+            before,
+            "outside files untouched"
+        );
         assert!(
             !dir.join("originals/item").exists(),
             "no step ran before the refusal"
@@ -865,7 +875,7 @@ mod tests {
         for (path, reason) in &prepared.review {
             println!("REVIEW {} {reason:?}", path.display());
         }
-        for decision in plan(prepared.releases, &HashSet::new(), &base.join("library")) {
+        for decision in plan(prepared.releases, &HashMap::new(), &base.join("library")) {
             match decision {
                 Decision::Import { release, dest } => {
                     let report = import_release(&release, &dest).expect("import");

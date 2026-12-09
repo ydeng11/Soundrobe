@@ -174,6 +174,33 @@ describe("Staging view", () => {
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("re-enables Prepare now soon after a scan ends, without waiting for the slow poll", async () => {
+    // Events carry item changes, not the scan flag, so only a reload can see the scan end.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const load = vi
+        .fn<() => Promise<{ items: StagingItem[]; scanning: boolean }>>()
+        .mockResolvedValueOnce({ items: [], scanning: true })
+        .mockResolvedValue({ items: [], scanning: false });
+      view({ load, refreshMs: 60_000 });
+      await screen.findByRole("button", { name: "Scanning…" });
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(await screen.findByRole("button", { name: "Prepare now" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("explains a better edition than the library copy without offering a silent replace", async () => {
+    const upgrade: StagingItem = {
+      ...waiting,
+      releases: waiting.releases.map((r) => ({ ...r, reason: "upgrades-library" as const })),
+    };
+    view({ load: async () => ({ items: [upgrade], scanning: false }) });
+    const [row] = await screen.findAllByTestId("staging-row");
+    expect(row.textContent).toContain("better edition");
+  });
+
   it("applies pushed staging events without reloading", async () => {
     let push: (event: StagingEvent) => void = () => {};
     const load = vi.fn(async () => ({ items: [item()], scanning: false }));

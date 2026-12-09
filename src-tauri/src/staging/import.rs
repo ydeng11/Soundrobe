@@ -1,10 +1,11 @@
 //! Moves a prepared release into the library. A plain function over paths: the
 //! server wraps it in the shared `WriteQueue`.
 
-use super::plan::{release_key, Release, ReleaseKey};
+use super::pipeline::scan_dir;
+use super::plan::{detect_releases, release_key, LibraryRelease, Release, ReleaseKey};
 use super::sheet::parse_cue;
 use super::{extension_lower, io_err, is_audio, is_image, move_path, Result, StagingError};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -172,10 +173,14 @@ pub fn import_dir(source: &Path, dest: &Path) -> Result<ImportReport> {
     })
 }
 
-/// Keys of the releases already in a library root laid out as
-/// `<root>/<Artist>/<Album>`.
-pub fn index_library(root: &Path) -> Result<HashSet<ReleaseKey>> {
-    let mut keys = HashSet::new();
+/// The albums of `artists` (folded artist keys) in a library root laid out as
+/// `<root>/<Artist>/<Album>`, keyed by their tags as staged releases are.
+/// Other artists' folders are not read.
+pub fn index_library(
+    root: &Path,
+    artists: &HashSet<String>,
+) -> Result<HashMap<ReleaseKey, LibraryRelease>> {
+    let mut index = HashMap::new();
     let dirs = |dir: &Path| -> Result<Vec<PathBuf>> {
         Ok(fs::read_dir(dir)
             .map_err(io_err("read", dir))?
@@ -189,22 +194,28 @@ pub fn index_library(root: &Path) -> Result<HashSet<ReleaseKey>> {
             .collect())
     };
     for artist in dirs(root)? {
-        let artist_name = artist
+        let name = artist
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string();
+            .unwrap_or_default();
+        if !artists.contains(&release_key(name, "").artist) {
+            continue;
+        }
         for album in dirs(&artist)? {
-            keys.insert(release_key(
-                &artist_name,
-                album
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default(),
-            ));
+            let files = scan_dir(&album)?;
+            for release in detect_releases(root, &files).releases {
+                index.insert(
+                    release.key,
+                    LibraryRelease {
+                        dir: release.dir,
+                        tracks: release.tracks,
+                        quality: release.quality,
+                    },
+                );
+            }
         }
     }
-    Ok(keys)
+    Ok(index)
 }
 
 #[cfg(test)]
@@ -393,15 +404,38 @@ mod tests {
     }
 
     #[test]
-    fn library_index_keys_are_edition_insensitive() {
+    fn the_library_index_knows_an_album_by_its_tags_whatever_its_folder_is_called() {
         let dir = TempDir::new();
-        fs::create_dir_all(dir.join("George Michael/1987 - Faith [SACD]")).unwrap();
+        let album = dir.join("George Michael/Faith (web rip)");
+        track_folder(&album, 2, 16);
+        for n in 1..=2 {
+            tag_flac(
+                &album.join(format!("{n:02}.flac")),
+                &[("ALBUMARTIST", "George Michael"), ("ALBUM", "Faith")],
+            );
+        }
+        touch(&album.join("Faith.log"), "EAC");
+        // An untagged folder is still known by its name.
+        track_folder(
+            &dir.join("George Michael/1990 - Listen Without Prejudice"),
+            1,
+            16,
+        );
+        // Other artists are not read: the index only needs the incoming ones.
+        track_folder(&dir.join("Someone Else/Faith"), 1, 16);
         fs::create_dir_all(dir.join(".hidden/x")).unwrap();
         touch(&dir.join("loose.flac"), "x");
-        let index = index_library(dir.path()).unwrap();
-        assert_eq!(
-            index,
-            HashSet::from([release_key("george michael", "Faith")])
-        );
+
+        let index = index_library(
+            dir.path(),
+            &HashSet::from([release_key("george michael", "").artist]),
+        )
+        .unwrap();
+        let faith = &index[&release_key("George Michael", "Faith")];
+        assert_eq!(faith.dir, album);
+        assert_eq!(faith.tracks, 2);
+        assert!(faith.quality.has_rip_log && faith.quality.lossless);
+        assert!(index.contains_key(&release_key("George Michael", "Listen Without Prejudice")));
+        assert_eq!(index.len(), 2, "{index:?}");
     }
 }

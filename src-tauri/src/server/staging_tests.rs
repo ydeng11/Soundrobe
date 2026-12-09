@@ -6,7 +6,7 @@
 //! 20 second poll.
 
 use super::*;
-use crate::staging::test_support::{single_image_entry, touch, track_folder, TempDir};
+use crate::staging::test_support::{single_image_entry, tag_flac, touch, track_folder, TempDir};
 use axum::body::Body;
 use axum::http::{header, Request};
 use serde_json::{json, Value};
@@ -412,10 +412,10 @@ async fn editions_with_different_track_counts_wait_for_approval_and_approving_im
 #[tokio::test]
 async fn approving_never_merges_into_a_destination_that_exists() {
     let f = fixture();
-    touch(
-        &f.music.join("George Michael/1987 - Faith/original.flac"),
-        "mine",
-    );
+    // The folder name is taken by a different album, so this is no duplicate.
+    let taken = f.music.join("George Michael/1987 - Faith");
+    track_folder(&taken, 1, 16);
+    tag_flac(&taken.join("01.flac"), &[("ALBUM", "Something Else")]);
     track_folder(&f.staging.join("George Michael/1987 - Faith"), 2, 16);
     f.two_polls().await;
 
@@ -431,7 +431,7 @@ async fn approving_never_merges_into_a_destination_that_exists() {
         .contains("destination already exists"));
     assert_eq!(
         tree(&f.music),
-        ["George Michael/1987 - Faith/original.flac"],
+        ["George Michael/1987 - Faith/01.flac"],
         "the library is untouched"
     );
     assert_eq!(

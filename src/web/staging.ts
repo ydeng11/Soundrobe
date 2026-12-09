@@ -32,12 +32,14 @@ export const STAGING_REASON_LABEL: Record<StagingReason, string> = {
   "duplicate-tracklists-differ":
     "Two editions of this album have different track counts, so the server will not guess which to keep.",
   "destination-exists":
-    "The library already holds this album. Approving imports it only if its folder is free.",
+    "A library folder with this name already holds something else. Approving imports it only if the folder is free.",
   "no-artist": "No artist could be read from tags or folder names.",
   "unparseable-track-list":
     "The album image has a track list the server could not read, so it was not split.",
   "password-required":
     "The archive is password protected and no configured password opens it. Add the password to the server and retry.",
+  "upgrades-library":
+    "A better edition of an album the library already holds. Move or remove the library copy, then approve.",
   "unsupported-input": "The server does not know how to prepare this input.",
 };
 

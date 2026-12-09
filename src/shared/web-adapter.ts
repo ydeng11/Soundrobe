@@ -626,6 +626,7 @@ export type StagingReason =
   | "no-artist"
   | "unparseable-track-list"
   | "password-required"
+  | "upgrades-library"
   | "unsupported-input";
 
 export interface StagingRelease {
