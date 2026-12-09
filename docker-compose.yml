@@ -13,7 +13,6 @@ services:
       # Staging area, off while unset. Needs the /staging bind mount above.
       # SOUNDROBE_STAGING_DIR: /staging
       # SOUNDROBE_STAGING_TARGET: music
-      # SOUNDROBE_ARCHIVE_PASSWORDS: "one password per line"
     volumes:
       - "${SOUNDROBE_CONFIG_DIR:-./data/soundrobe}:/config"
       - "${SOUNDROBE_LIBRARY_1_PATH:?Set SOUNDROBE_LIBRARY_1_PATH}:/libraries/${SOUNDROBE_LIBRARY_1_NAME:-music}:rw"

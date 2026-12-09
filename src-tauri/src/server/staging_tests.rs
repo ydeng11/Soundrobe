@@ -45,13 +45,8 @@ fn fixture_with(nominated: bool) -> Fixture {
     let mut config = ServerConfig::for_tests("https://soundrobe.test");
     config.data_dir = data.clone();
     config.library_root_dir = library.clone();
-    config.staging = StagingConfig::from_sources(
-        Some(dir.join("staging")),
-        None,
-        Some("hunter2\nsecond"),
-        &library,
-    )
-    .unwrap();
+    config.staging =
+        StagingConfig::from_sources(Some(dir.join("staging")), None, &library).unwrap();
     let queue = WriteQueue::for_profile(&data, None)
         .unwrap()
         .with_library_authority()
@@ -500,7 +495,11 @@ async fn retry_runs_a_failed_item_again_and_refuses_one_that_cannot_be_retried()
     let (status, body) = f
         .command("staging:retry", json!({"id": id, "password": "hunter2"}))
         .await;
-    assert_eq!(status, StatusCode::CONFLICT, "a password is for an archive waiting for one: {body}");
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a password is for an archive waiting for one: {body}"
+    );
     let (status, _) = f.command("staging:retry", json!({"id": "nope"})).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let imported = george_michael(&f);
@@ -516,12 +515,12 @@ fn a_staging_folder_inside_the_library_base_is_a_startup_error() {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
-    let inside = StagingConfig::from_sources(Some(library.join("staging")), None, None, &library)
+    let inside = StagingConfig::from_sources(Some(library.join("staging")), None, &library)
         .unwrap_err()
         .to_string();
     assert!(inside.contains("must not overlap"), "{inside}");
     // The library mounted under the staging folder would be scanned as inbox.
-    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, None, &library)
+    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, &library)
         .unwrap_err()
         .to_string();
     assert!(around.contains("must not overlap"), "{around}");
@@ -533,13 +532,13 @@ fn the_target_defaults_to_the_only_root_and_must_be_named_when_there_are_several
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
     let staging = dir.join("staging");
-    let only = StagingConfig::from_sources(Some(staging.clone()), None, None, &library)
+    let only = StagingConfig::from_sources(Some(staging.clone()), None, &library)
         .unwrap()
         .unwrap();
     assert!(only.target.ends_with("music"));
 
     std::fs::create_dir_all(library.join("classical")).unwrap();
-    let ambiguous = StagingConfig::from_sources(Some(staging.clone()), None, None, &library)
+    let ambiguous = StagingConfig::from_sources(Some(staging.clone()), None, &library)
         .unwrap_err()
         .to_string();
     assert!(
@@ -547,34 +546,18 @@ fn the_target_defaults_to_the_only_root_and_must_be_named_when_there_are_several
             && ambiguous.contains("classical, music"),
         "{ambiguous}"
     );
-    let named =
-        StagingConfig::from_sources(Some(staging.clone()), Some("classical"), None, &library)
-            .unwrap()
-            .unwrap();
+    let named = StagingConfig::from_sources(Some(staging.clone()), Some("classical"), &library)
+        .unwrap()
+        .unwrap();
     assert!(named.target.ends_with("classical"));
-    let unknown = StagingConfig::from_sources(Some(staging), Some("jazz"), None, &library)
+    let unknown = StagingConfig::from_sources(Some(staging), Some("jazz"), &library)
         .unwrap_err()
         .to_string();
     assert!(unknown.contains("is not a library root"), "{unknown}");
     assert!(
-        StagingConfig::from_sources(None, None, None, &library)
+        StagingConfig::from_sources(None, None, &library)
             .unwrap()
             .is_none(),
         "unset means the feature is off"
     );
-}
-
-#[tokio::test]
-async fn configured_passwords_never_reach_the_renderer_or_the_debug_output() {
-    let f = fixture();
-    touch(&f.staging.join("Locked.rar"), "Rar!");
-    f.two_polls().await;
-    let (_, body) = f.command("staging:list", json!({})).await;
-    let text = body.to_string();
-    assert!(
-        !text.contains("hunter2") && !text.contains("second"),
-        "{text}"
-    );
-    let debug = format!("{:?}", f.service.config());
-    assert!(!debug.contains("hunter2"), "{debug}");
 }

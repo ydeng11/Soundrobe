@@ -47,7 +47,6 @@ pub struct StagingConfig {
     pub dir: PathBuf,
     /// Library root releases import into, as a canonical path.
     pub target: PathBuf,
-    pub passwords: Passwords,
 }
 
 impl std::fmt::Debug for StagingConfig {
@@ -55,20 +54,17 @@ impl std::fmt::Debug for StagingConfig {
         f.debug_struct("StagingConfig")
             .field("dir", &self.dir)
             .field("target", &self.target)
-            .field("passwords", &self.passwords)
             .finish()
     }
 }
 
 impl StagingConfig {
-    /// Validates the three `SOUNDROBE_STAGING_*` / `SOUNDROBE_ARCHIVE_PASSWORDS`
-    /// settings against the library base. Every failure is a startup error:
+    /// Validates the `SOUNDROBE_STAGING_*` settings against the library base. Every failure is a startup error:
     /// a staging folder under the library base would become a library root,
     /// and an ambiguous target would import into a guess.
     pub fn from_sources(
         dir: Option<PathBuf>,
         target: Option<&str>,
-        passwords: Option<&str>,
         library_root_dir: &Path,
     ) -> anyhow::Result<Option<Self>> {
         let Some(dir) = dir.filter(|dir| !dir.as_os_str().is_empty()) else {
@@ -112,7 +108,6 @@ impl StagingConfig {
         Ok(Some(Self {
             dir,
             target: PathBuf::from(&root.path),
-            passwords: Passwords::from_lines(passwords.unwrap_or_default()),
         }))
     }
 }
@@ -477,8 +472,7 @@ pub struct StagingService {
 }
 
 impl StagingService {
-    pub fn new(config: StagingConfig, data_dir: &Path, mut tools: Tools) -> Self {
-        tools.passwords = config.passwords.clone();
+    pub fn new(config: StagingConfig, data_dir: &Path, tools: Tools) -> Self {
         let ledger_path = data_dir.join("staging.json");
         let mut ledger = match std::fs::read(&ledger_path) {
             Ok(bytes) => serde_json::from_slice::<Ledger>(&bytes).unwrap_or_else(|error| {
@@ -570,7 +564,7 @@ impl StagingService {
             let item = inner.ledger.items.get_mut(id)?;
             let result = change(item);
             item.updated_at = now();
-            self.redact(item, typed.as_deref());
+            Self::redact(item, typed.as_deref());
             let view = view_of(id, item);
             self.persist(&inner);
             (result, view)
@@ -581,14 +575,13 @@ impl StagingService {
         Some(result)
     }
 
-    /// A configured or typed password never reaches the ledger or the
-    /// browser, even if a tool echoes it back in an error.
-    fn redact(&self, item: &mut Item, typed: Option<&str>) {
-        let scrub = |text: &mut String| {
-            for password in self.config.passwords.iter().chain(typed) {
-                *text = text.replace(password, "***");
-            }
+    /// A typed password never reaches the ledger or the browser, even if a
+    /// tool echoes it back in an error.
+    fn redact(item: &mut Item, typed: Option<&str>) {
+        let Some(password) = typed.filter(|password| !password.is_empty()) else {
+            return;
         };
+        let scrub = |text: &mut String| *text = text.replace(password, "***");
         if let Some(detail) = &mut item.detail {
             scrub(detail);
         }
@@ -777,11 +770,7 @@ impl StagingService {
             .cloned();
         let mut tools = self.tools.clone();
         if let Some(password) = &typed {
-            tools.passwords = Passwords::new(
-                std::iter::once(password.clone())
-                    .chain(self.config.passwords.iter().map(str::to_string))
-                    .collect(),
-            );
+            tools.passwords = Passwords::new(vec![password.clone()]);
         }
         let (prepare_work, prepare_originals) = (work.clone(), originals.clone());
         let prepared = Self::blocking(move || {
@@ -1248,15 +1237,11 @@ mod tests {
     }
 
     impl Rig {
-        fn service(&self, passwords: &str, tools: Tools) -> StagingService {
-            let config = StagingConfig::from_sources(
-                Some(self.staging.clone()),
-                None,
-                Some(passwords),
-                &self.library,
-            )
-            .unwrap()
-            .unwrap();
+        fn service(&self, tools: Tools) -> StagingService {
+            let config =
+                StagingConfig::from_sources(Some(self.staging.clone()), None, &self.library)
+                    .unwrap()
+                    .unwrap();
             StagingService::new(config, &self.data, tools)
         }
     }
@@ -1308,14 +1293,19 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
     }
 
     #[tokio::test]
-    async fn an_archive_no_configured_password_opens_waits_for_review_and_a_restart_with_the_right_one_imports_it(
-    ) {
+    async fn a_locked_archive_waits_for_its_password_across_a_restart_and_opens_with_it() {
         let rig = rig();
         touch(&rig.staging.join("Faith.rar"), "Rar!");
         let imported = StdMutex::new(Vec::new());
 
-        let service = rig.service("wrong-one", rar5_tools(&rig.dir));
+        let service = rig.service(rar5_tools(&rig.dir));
         scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let id = serde_json::to_value(&service.list()[0]).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        host_for(|host| service.retry(&id, Some("wrong-one"), host)).unwrap();
         scan(&service, &imported).await;
         let items = service.list();
         assert_eq!(items.len(), 1);
@@ -1328,7 +1318,6 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             !text.contains("wrong-one"),
             "the tool echoed the password but the renderer must not see it: {text}"
         );
-        let id = item["id"].as_str().unwrap().to_string();
         assert!(
             rig.staging
                 .join(".work")
@@ -1339,10 +1328,10 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         );
         drop(service);
 
-        // The operator adds the password and restarts; the ledger survives.
-        let service = rig.service("hunter2", rar5_tools(&rig.dir));
+        // The server restarts; the item still waits, and the operator types it.
+        let service = rig.service(rar5_tools(&rig.dir));
         assert_eq!(service.list().len(), 1, "statuses survive a restart");
-        host_for(|host| service.retry(&id, None, host)).unwrap();
+        host_for(|host| service.retry(&id, Some("hunter2"), host)).unwrap();
         scan(&service, &imported).await;
         let item = serde_json::to_value(&service.list()[0]).unwrap();
         assert_eq!(item["status"], "imported", "{item}");
@@ -1357,7 +1346,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
     async fn a_second_download_of_an_album_already_imported_is_parked_not_imported_again() {
         let rig = rig();
         let imported = StdMutex::new(Vec::new());
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         single_image_entry(&rig.staging.join("Faith (web rip)"));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
@@ -1396,7 +1385,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         let rig = rig();
         touch(&rig.staging.join("Faith.rar"), "Rar!");
         let imported = StdMutex::new(Vec::new());
-        let service = rig.service("", rar5_tools(&rig.dir));
+        let service = rig.service(rar5_tools(&rig.dir));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
         let item = serde_json::to_value(&service.list()[0]).unwrap();
@@ -1434,7 +1423,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         let rig = rig();
         touch(&rig.staging.join("Broken.rar"), "not a rar");
         let imported = StdMutex::new(Vec::new());
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         scan(&service, &imported).await;
         scan(&service, &imported).await;
         let item = serde_json::to_value(&service.list()[0]).unwrap();
@@ -1460,7 +1449,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .to_string(),
         )
         .unwrap();
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         // One pass is enough: the item is already past its two-poll wait.
         scan(&service, &imported).await;
@@ -1476,7 +1465,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
     #[tokio::test]
     async fn a_release_with_the_same_name_dropped_again_is_a_new_item() {
         let rig = rig();
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         single_image_entry(&rig.staging.join("George Michael"));
         scan(&service, &imported).await;
@@ -1533,7 +1522,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             &[("George Michael/1987 - Faith/01.flac", "a")],
         );
         set_mode(&rig.music, 0o555);
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
         scan(&service, &imported).await;
@@ -1583,7 +1572,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
     async fn a_crash_after_the_work_dir_was_swept_but_before_the_status_was_saved_converges() {
         let rig = rig();
         single_image_entry(&rig.staging.join("George Michael"));
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
         scan(&service, &imported).await;
@@ -1604,7 +1593,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         item["status"] = "Preparing".into();
         std::fs::write(&ledger_path, ledger.to_string()).unwrap();
 
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         scan(&service, &imported).await;
         let item = serde_json::to_value(&service.list()[0]).unwrap();
         assert_eq!(item["status"], "imported", "not 'is gone': {item}");
@@ -1618,7 +1607,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         // The work area is not writable, so adoption fails every time.
         std::fs::create_dir_all(rig.staging.join(".work")).unwrap();
         set_mode(&rig.staging.join(".work"), 0o555);
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         for _ in 0..5 {
             scan(&service, &imported).await;
@@ -1651,7 +1640,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .to_string(),
         )
         .unwrap();
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
 
@@ -1685,7 +1674,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         let entry = rig.staging.join("George Michael");
         single_image_entry(&entry);
         std::os::unix::fs::symlink(&outside, entry.join("pointer")).unwrap();
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
         scan(&service, &imported).await;
@@ -1709,7 +1698,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         single_image_entry(&outside);
         std::fs::create_dir_all(&rig.staging).unwrap();
         std::os::unix::fs::symlink(&outside, rig.staging.join("George Michael")).unwrap();
-        let service = rig.service("", tools());
+        let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
         scan(&service, &imported).await;

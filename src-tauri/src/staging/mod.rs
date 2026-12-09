@@ -42,7 +42,7 @@ pub enum StagingError {
     UnsafeArchivePath(String),
     #[error("archive error: {0}")]
     Archive(String),
-    #[error("{0} is password protected and none of the configured passwords opens it")]
+    #[error("{0} is password protected and no password given opens it")]
     PasswordRequired(String),
     #[error("track list error: {0}")]
     Sheet(String),
@@ -73,15 +73,6 @@ impl Passwords {
             }
         }
         Self(kept)
-    }
-
-    /// One password per line, as `SOUNDROBE_ARCHIVE_PASSWORDS` is written.
-    pub fn from_lines(text: &str) -> Self {
-        Self::new(
-            text.lines()
-                .map(|line| line.trim_end_matches('\r').to_string())
-                .collect(),
-        )
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {

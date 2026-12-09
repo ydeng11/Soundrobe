@@ -506,7 +506,7 @@ pub fn extract_archive(archive: &Path, kind: ArchiveKind, tools: &Tools) -> Resu
     fs::create_dir_all(&partial).map_err(io_err("create", &partial))?;
     let result = match kind {
         // The built-in reader cannot decrypt, so a protected zip goes through
-        // the external tools and the configured passwords like a RAR.
+        // the external tools and the password loop like a RAR.
         ArchiveKind::Zip if zip_is_encrypted(archive)? => {
             extract_external(archive, &partial, tools)
         }
@@ -910,7 +910,7 @@ echo 'ERROR: Wrong password' >&2\nexit 2\n",
         );
         assert!(
             !err.to_string().contains("wrong"),
-            "configured passwords never reach error text: {err}"
+            "a tried password never reaches error text: {err}"
         );
         assert_eq!(
             tree(dir.path()),

@@ -127,7 +127,6 @@ impl ServerConfig {
         let staging = StagingConfig::from_sources(
             std::env::var_os("SOUNDROBE_STAGING_DIR").map(PathBuf::from),
             std::env::var("SOUNDROBE_STAGING_TARGET").ok().as_deref(),
-            std::env::var("SOUNDROBE_ARCHIVE_PASSWORDS").ok().as_deref(),
             &library_root_dir,
         )?;
 

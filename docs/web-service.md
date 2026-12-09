@@ -139,7 +139,6 @@ It is off until `SOUNDROBE_STAGING_DIR` is set.
 | --- | --- |
 | `SOUNDROBE_STAGING_DIR` | Absolute path of the staging folder. Unset leaves the feature off, and every `staging:*` command answers "staging is not configured". It must not sit under, or contain, `SOUNDROBE_LIBRARY_ROOT_DIR`, or the service refuses to start: a folder under the library base would be mounted as a library. |
 | `SOUNDROBE_STAGING_TARGET` | Id (directory name) of the library root releases import into, as `<root>/<Artist>/<release folder>`. Defaults to the only root. With several roots and no target the service refuses to start. |
-| `SOUNDROBE_ARCHIVE_PASSWORDS` | Optional. Passwords to try on every encrypted archive before asking for one, one per line. Each is tried in order after the empty password. They are never logged and never sent to the browser. They do appear in the extractor's command line while it runs, so treat the host as trusted. |
 
 What is in the staging folder:
 
@@ -163,13 +162,13 @@ same filesystem is instant and atomic) rather than downloading into it.
 **Prepare now** on the Staging page scans straight away, after a two second
 settle. Per entry the service:
 
-- extracts archives, trying the empty password and then each configured one.
+- extracts archives.
   A password-protected zip is opened with `7z`, so `7z` must be installed for it.
   Split archives (`.part1.rar`, `.rar` with `.r00`, `.7z.001`, `.zip.001`) are
   one archive: the first volume is extracted and every volume moves to
   `_originals` together afterwards. Keep the volumes of one archive in one
   folder: volumes dropped loose in the staging folder are separate entries and
-  cannot be joined. An archive no password opens waits for review as *password required*,
+  cannot be joined. A password-protected archive waits for review as *password required*,
   with a password field on the **Staging** page. The password you enter is tried
   on that archive only, held in memory for that one attempt, and never saved or
   logged. A wrong one sends the archive back to wait with a note saying so;

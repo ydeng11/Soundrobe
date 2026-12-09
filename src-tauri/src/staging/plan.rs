@@ -372,7 +372,7 @@ pub enum ReviewReason {
     DestinationExists,
     NoArtist,
     UnparseableTrackList,
-    /// An archive none of the configured passwords opens.
+    /// A locked archive waiting for the operator to type its password.
     PasswordRequired,
     /// Better than the edition the library already holds; replacing it is the
     /// operator's call.
