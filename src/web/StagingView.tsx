@@ -37,7 +37,8 @@ export interface StagingViewProps {
   load?: () => Promise<StagingList>;
   prepareNow?: () => Promise<{ started: boolean }>;
   approve?: (id: string, folder?: string) => Promise<unknown>;
-  retry?: (id: string) => Promise<unknown>;
+  /** `password` is typed for one locked archive and tried on it only. */
+  retry?: (id: string, password?: string) => Promise<unknown>;
   subscribe?: (callback: (event: StagingEvent) => void) => () => void;
   /** Poll interval; 0 disables polling (used by tests). */
   refreshMs?: number;
@@ -67,7 +68,7 @@ const SCANNING_POLL_MS = 2_000;
 const defaultLoad = () => listStaging();
 const defaultPrepareNow = () => prepareStagingNow();
 const defaultApprove = (id: string, folder?: string) => approveStaging(id, folder);
-const defaultRetry = (id: string) => retryStaging(id);
+const defaultRetry = (id: string, password?: string) => retryStaging(id, password);
 const defaultSubscribe = (callback: (event: StagingEvent) => void) =>
   subscribeStagingEvents(callback);
 
@@ -86,6 +87,7 @@ export function StagingView({
   const [notice, setNotice] = React.useState<Notice | null>(null);
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = React.useState<Date | null>(null);
+  const [passwords, setPasswords] = React.useState<Record<string, string>>({});
 
   const refresh = React.useCallback(async () => {
     try {
@@ -169,6 +171,16 @@ export function StagingView({
       await retry(row.itemId);
       return `Retrying ${row.entry}.`;
     });
+
+  const handleUnlock = (row: StagingRow) => {
+    const password = passwords[row.key] ?? "";
+    if (!password) return;
+    setPasswords((current) => ({ ...current, [row.key]: "" }));
+    return act(row.key, async () => {
+      await retry(row.itemId, password);
+      return `Trying the password on ${row.entry}.`;
+    });
+  };
 
   return (
     <div className="sr-pane sr-staging" data-testid="staging">
@@ -289,7 +301,36 @@ export function StagingView({
                           Approve
                         </button>
                       )}
-                      {row.canRetry && (
+                      {row.canRetry && row.reason === "password-required" ? (
+                        <form
+                          className="sr-staging-unlock"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void handleUnlock(row);
+                          }}
+                        >
+                          <input
+                            className="sr-input"
+                            type="password"
+                            autoComplete="off"
+                            aria-label={`Password for ${row.entry}`}
+                            placeholder="Archive password"
+                            value={passwords[row.key] ?? ""}
+                            disabled={busyKey !== null}
+                            onChange={(event) =>
+                              setPasswords((current) => ({ ...current, [row.key]: event.target.value }))
+                            }
+                          />
+                          <button
+                            type="submit"
+                            className="sr-btn sr-btn--primary"
+                            disabled={busyKey !== null || !passwords[row.key]}
+                            aria-label={`Unlock ${row.entry}`}
+                          >
+                            Unlock
+                          </button>
+                        </form>
+                      ) : row.canRetry && (
                         <button
                           type="button"
                           className="sr-btn"

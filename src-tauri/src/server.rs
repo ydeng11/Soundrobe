@@ -1207,6 +1207,9 @@ struct StagingApproveRequest {
 #[serde(deny_unknown_fields)]
 struct StagingRetryRequest {
     id: String,
+    /// Typed by the operator for this one archive; never stored or echoed.
+    #[serde(default)]
+    password: Option<String>,
 }
 
 /// How long `staging:prepare-now` waits before its second look at entries it
@@ -1262,7 +1265,7 @@ async fn staging_command(
             let Ok(request) = decode_command_payload::<StagingRetryRequest>(payload) else {
                 return bad_request();
             };
-            match staging.retry(&request.id, &host) {
+            match staging.retry(&request.id, request.password.as_deref(), &host) {
                 Ok(()) => {
                     let started = spawn_staging_pass(state, None);
                     Json(serde_json::json!({ "queued": true, "started": started })).into_response()

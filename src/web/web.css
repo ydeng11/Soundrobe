@@ -1116,6 +1116,13 @@
   gap: var(--sr-space-4);
 }
 .sr-table--releases .sr-release-actions .sr-btn { max-width: 100%; }
+.sr-staging-unlock {
+  display: flex;
+  align-items: center;
+  gap: var(--sr-space-4);
+  width: 100%;
+}
+.sr-staging-unlock .sr-input { flex: 1 1 8rem; min-width: 0; }
 
 /* ---------- Tag sources ---------- */
 

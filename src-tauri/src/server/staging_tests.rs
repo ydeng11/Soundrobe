@@ -497,6 +497,10 @@ async fn retry_runs_a_failed_item_again_and_refuses_one_that_cannot_be_retried()
     .await;
     assert_eq!(again["id"], failed["id"]);
 
+    let (status, body) = f
+        .command("staging:retry", json!({"id": id, "password": "hunter2"}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "a password is for an archive waiting for one: {body}");
     let (status, _) = f.command("staging:retry", json!({"id": "nope"})).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let imported = george_michael(&f);

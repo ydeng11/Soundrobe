@@ -153,6 +153,30 @@ describe("Staging view", () => {
     expect((await screen.findByTestId("staging-notice")).textContent).toContain("Retrying Broken.rar");
   });
 
+  it("asks for a locked archive's password and sends it for that archive only", async () => {
+    const locked = item({
+      id: "d4",
+      entry: "Locked.zip",
+      status: "review",
+      reason: "password-required",
+      canRetry: true,
+      releases: [],
+    });
+    const retry = vi.fn(async () => ({ queued: true }));
+    view({ retry, load: async () => ({ items: [locked], scanning: false }) });
+    const field = await screen.findByLabelText("Password for Locked.zip");
+    expect((field as HTMLInputElement).type).toBe("password");
+    const unlock = screen.getByRole("button", { name: "Unlock Locked.zip" });
+    expect((unlock as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Retry Locked.zip" })).toBeNull();
+
+    fireEvent.change(field, { target: { value: "hunter2" } });
+    fireEvent.submit(field.closest("form")!);
+    await waitFor(() => expect(retry).toHaveBeenCalledWith("d4", "hunter2"));
+    expect((field as HTMLInputElement).value).toBe("");
+    expect(screen.getByTestId("staging-notice").textContent).not.toContain("hunter2");
+  });
+
   it("scans on demand and says when a scan is already running", async () => {
     const prepareNow = vi.fn(async () => ({ started: true }));
     view({ prepareNow });
@@ -370,9 +394,13 @@ describe("Staging transport", () => {
 
   it("posts retry by id", async () => {
     const fetch = ok();
-    await retryStaging("c3", { fetch });
+    await retryStaging("c3", undefined, { fetch });
     expect(fetch.mock.calls[0][0]).toBe("/api/v1/commands/staging%3Aretry");
     expect((fetch.mock.calls[0][1] as RequestInit).body).toBe(JSON.stringify({ id: "c3" }));
+    await retryStaging("d4", "hunter2", { fetch });
+    expect((fetch.mock.calls[1][1] as RequestInit).body).toBe(
+      JSON.stringify({ id: "d4", password: "hunter2" }),
+    );
   });
 
   it("follows only the staging channel and stops when asked", () => {

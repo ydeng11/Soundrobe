@@ -37,7 +37,7 @@ export const STAGING_REASON_LABEL: Record<StagingReason, string> = {
   "unparseable-track-list":
     "The album image has a track list the server could not read, so it was not split.",
   "password-required":
-    "The archive is password protected and no configured password opens it. Add the password to the server and retry.",
+    "This archive is password protected. Enter its password to open it.",
   "upgrades-library":
     "A better edition of an album the library already holds. Move or remove the library copy, then approve.",
   "unsupported-input": "The server does not know how to prepare this input.",

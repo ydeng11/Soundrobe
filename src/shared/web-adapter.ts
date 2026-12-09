@@ -696,12 +696,19 @@ export function approveStaging(
   );
 }
 
+/** `password` is typed for one locked archive; the server tries it there only and keeps it nowhere. */
 export function retryStaging(
   id: string,
+  password?: string,
   options: WebRequestOptions = {},
 ): Promise<{ queued: boolean }> {
   const { fetchImpl, baseUrl } = webRequestOptions(options);
-  return requestCommand<{ queued: boolean }>(fetchImpl, baseUrl, "staging:retry", { id });
+  return requestCommand<{ queued: boolean }>(
+    fetchImpl,
+    baseUrl,
+    "staging:retry",
+    password ? { id, password } : { id },
+  );
 }
 
 export interface StagingEvent {

@@ -448,6 +448,23 @@ enum ImportFailure {
 struct Inner {
     ledger: Ledger,
     seen: HashMap<String, Fingerprint>,
+    /// Passwords typed for one waiting archive, by item id. Held in memory
+    /// only until that item's next pass ends; never saved.
+    typed: HashMap<String, String>,
+}
+
+/// Forgets a typed password when the pass that used it ends, however it ends.
+struct ForgetTyped<'a> {
+    service: &'a StagingService,
+    id: &'a str,
+}
+
+impl Drop for ForgetTyped<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.service.inner.lock() {
+            inner.typed.remove(self.id);
+        }
+    }
 }
 
 pub struct StagingService {
@@ -495,6 +512,7 @@ impl StagingService {
             inner: Mutex::new(Inner {
                 ledger,
                 seen: HashMap::new(),
+                typed: HashMap::new(),
             }),
             pass: tokio::sync::Mutex::new(()),
         }
@@ -548,10 +566,11 @@ impl StagingService {
     ) -> Option<R> {
         let (result, view) = {
             let mut inner = self.inner.lock().expect("staging ledger lock");
+            let typed = inner.typed.get(id).cloned();
             let item = inner.ledger.items.get_mut(id)?;
             let result = change(item);
             item.updated_at = now();
-            self.redact(item);
+            self.redact(item, typed.as_deref());
             let view = view_of(id, item);
             self.persist(&inner);
             (result, view)
@@ -562,11 +581,11 @@ impl StagingService {
         Some(result)
     }
 
-    /// A configured password never reaches the ledger or the browser, even if
-    /// a tool echoes it back in an error.
-    fn redact(&self, item: &mut Item) {
+    /// A configured or typed password never reaches the ledger or the
+    /// browser, even if a tool echoes it back in an error.
+    fn redact(&self, item: &mut Item, typed: Option<&str>) {
         let scrub = |text: &mut String| {
-            for password in self.config.passwords.iter() {
+            for password in self.config.passwords.iter().chain(typed) {
                 *text = text.replace(password, "***");
             }
         };
@@ -716,6 +735,7 @@ impl StagingService {
     }
 
     async fn process(&self, id: &str, host: &StagingHost<'_>) {
+        let _forget = ForgetTyped { service: self, id };
         let Some((entry, adopted)) = self.update(id, host, |item| {
             item.status = ItemStatus::Preparing;
             item.detail = None;
@@ -748,7 +768,21 @@ impl StagingService {
         // Adopted: the entry lives in the work dir. This path does not exist,
         // so preparing never looks at the inbox again.
         let entry_path = work.join(".resume").join(&entry);
-        let tools = self.tools.clone();
+        let typed = self
+            .inner
+            .lock()
+            .expect("staging ledger lock")
+            .typed
+            .get(id)
+            .cloned();
+        let mut tools = self.tools.clone();
+        if let Some(password) = &typed {
+            tools.passwords = Passwords::new(
+                std::iter::once(password.clone())
+                    .chain(self.config.passwords.iter().map(str::to_string))
+                    .collect(),
+            );
+        }
         let (prepare_work, prepare_originals) = (work.clone(), originals.clone());
         let prepared = Self::blocking(move || {
             prepare_entry(&entry_path, &prepare_work, &prepare_originals, &tools)
@@ -760,6 +794,9 @@ impl StagingService {
             Ok(Err(StagingError::PasswordRequired(_))) => {
                 self.update(id, host, |item| {
                     item.status = ItemStatus::Review(ReviewReason::PasswordRequired);
+                    item.detail = typed
+                        .is_some()
+                        .then(|| "The password you entered did not open it.".to_string());
                 });
                 return;
             }
@@ -1140,9 +1177,15 @@ impl StagingService {
 
     /// Queues a failed item (or one waiting for a password) to be prepared
     /// again on the next pass. What it already imported or parked is kept.
-    pub fn retry(&self, id: &str, host: &StagingHost<'_>) -> Result<(), String> {
+    /// A `password` is tried on that archive only, first, during that pass.
+    pub fn retry(
+        &self,
+        id: &str,
+        password: Option<&str>,
+        host: &StagingHost<'_>,
+    ) -> Result<(), String> {
         {
-            let inner = self.inner.lock().expect("staging ledger lock");
+            let mut inner = self.inner.lock().expect("staging ledger lock");
             let item = inner
                 .ledger
                 .items
@@ -1152,6 +1195,15 @@ impl StagingService {
                 return Err(
                     "only a failed item or one waiting for a password can be retried".into(),
                 );
+            }
+            if let Some(password) = password {
+                if item.status != ItemStatus::Review(ReviewReason::PasswordRequired) {
+                    return Err("a password can only be given to an archive waiting for one".into());
+                }
+                if password.is_empty() {
+                    return Err("enter the archive's password".into());
+                }
+                inner.typed.insert(id.to_string(), password.to_string());
             }
         }
         self.update(id, host, |item| {
@@ -1290,7 +1342,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
         // The operator adds the password and restarts; the ledger survives.
         let service = rig.service("hunter2", rar5_tools(&rig.dir));
         assert_eq!(service.list().len(), 1, "statuses survive a restart");
-        host_for(|host| service.retry(&id, host)).unwrap();
+        host_for(|host| service.retry(&id, None, host)).unwrap();
         scan(&service, &imported).await;
         let item = serde_json::to_value(&service.list()[0]).unwrap();
         assert_eq!(item["status"], "imported", "{item}");
@@ -1337,6 +1389,60 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(artist_dirs, ["1987 - Faith"]);
+    }
+
+    #[tokio::test]
+    async fn a_password_typed_for_one_archive_opens_it_and_is_never_written_down() {
+        let rig = rig();
+        touch(&rig.staging.join("Faith.rar"), "Rar!");
+        let imported = StdMutex::new(Vec::new());
+        let service = rig.service("", rar5_tools(&rig.dir));
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["reason"], "password-required");
+        let id = item["id"].as_str().unwrap().to_string();
+
+        // A wrong guess sends it back to wait, saying so without echoing it.
+        host_for(|host| service.retry(&id, Some("letmein"), host)).unwrap();
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["reason"], "password-required", "{item}");
+        assert!(
+            item["detail"].as_str().unwrap().contains("did not open"),
+            "{item}"
+        );
+
+        host_for(|host| service.retry(&id, Some("hunter2"), host)).unwrap();
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["status"], "imported", "{item}");
+        assert_eq!(imported.lock().unwrap().len(), 1);
+
+        let ledger = std::fs::read_to_string(rig.data.join("staging.json")).unwrap();
+        for typed in ["letmein", "hunter2"] {
+            assert!(
+                !ledger.contains(typed),
+                "typed passwords stay out of the ledger"
+            );
+            assert!(!item.to_string().contains(typed));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_is_only_taken_for_an_archive_waiting_for_one() {
+        let rig = rig();
+        touch(&rig.staging.join("Broken.rar"), "not a rar");
+        let imported = StdMutex::new(Vec::new());
+        let service = rig.service("", tools());
+        scan(&service, &imported).await;
+        scan(&service, &imported).await;
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["status"], "failed", "{item}");
+        let id = item["id"].as_str().unwrap().to_string();
+        let refused = host_for(|host| service.retry(&id, Some("hunter2"), host)).unwrap_err();
+        assert!(refused.contains("password"), "{refused}");
+        host_for(|host| service.retry(&id, None, host)).unwrap();
     }
 
     #[tokio::test]
@@ -1444,7 +1550,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n",
             .as_str()
             .unwrap()
             .to_string();
-        host_for(|host| service.retry(&id, host)).unwrap();
+        host_for(|host| service.retry(&id, None, host)).unwrap();
         scan(&service, &imported).await;
 
         let items = service.list();
