@@ -1116,6 +1116,22 @@
   gap: var(--sr-space-4);
 }
 .sr-table--releases .sr-release-actions .sr-btn { max-width: 100%; }
+/* A duplicate group: a heading, then the copy that stays and every copy
+   flagged against it, held together by a rule in the primary tint on the
+   left so the block reads as one choice. */
+.sr-table--releases .sr-staging-dupgroup > * {
+  padding: var(--sr-space-6) var(--sr-space-10);
+  border-top: 1px solid var(--sr-border);
+  text-align: left;
+  font-weight: normal;
+}
+.sr-table--releases .sr-staging-dupgroup > :first-child,
+.sr-table--releases .sr-staging-row--grouped > :first-child {
+  box-shadow: inset 3px 0 0 var(--sr-primary-soft);
+}
+.sr-staging-keptat { display: block; overflow-wrap: anywhere; }
+.sr-staging-kept { margin-left: var(--sr-space-6); }
+.sr-staging-confirm { border-top: 1px solid var(--sr-border); }
 .sr-staging-unlock {
   display: flex;
   align-items: center;
@@ -1903,6 +1919,7 @@
 }
 .sr-workspace__filters .sr-btn,
 .sr-staging__filters .sr-btn { font-size: var(--sr-fs-xs); }
+.sr-staging__select { width: 2rem; text-align: center; }
 .sr-workspace__filters .sr-btn[aria-pressed="true"],
 .sr-staging__filters .sr-btn[aria-pressed="true"] {
   background: var(--sr-selected);
@@ -2416,7 +2433,9 @@
     padding-block: var(--sr-space-4);
     line-height: var(--sr-lh-tight);
     white-space: normal;
-    overflow-wrap: anywhere;
+    /* Wrap between words only: every action label is short words, and the
+       selection column leaves too little width for mid-word breaks to read. */
+    overflow-wrap: normal;
   }
 
   .sr-summary__value {

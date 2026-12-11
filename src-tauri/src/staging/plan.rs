@@ -81,7 +81,15 @@ fn stem_lower(path: &Path) -> String {
 
 /// The audio file in the cue's folder that a FILE entry points at. Cues often
 /// name `X.wav` while the image on disk is `X.flac`, so the stem also matches.
-fn find_image<'a>(cue: &Path, file_entry: &str, files: &'a [PathBuf]) -> Option<&'a PathBuf> {
+/// A cue with one FILE whose image was renamed alongside it after ripping
+/// (`Album.cue` beside `Album.wav`, still naming `Artist - Title.wav`) matches
+/// by the cue's own stem; `sole_file` limits that to one-image sheets.
+fn find_image<'a>(
+    cue: &Path,
+    file_entry: &str,
+    sole_file: bool,
+    files: &'a [PathBuf],
+) -> Option<&'a PathBuf> {
     let wanted = file_entry.replace('\\', "/");
     let wanted = Path::new(wanted.rsplit('/').next().unwrap_or(&wanted)).to_path_buf();
     let dir = dir_of(cue);
@@ -93,6 +101,11 @@ fn find_image<'a>(cue: &Path, file_entry: &str, files: &'a [PathBuf]) -> Option<
     candidates()
         .find(|f| file_name_lower(f) == file_name_lower(&wanted))
         .or_else(|| candidates().find(|f| stem_lower(f) == stem_lower(&wanted)))
+        .or_else(|| {
+            sole_file
+                .then(|| candidates().find(|f| stem_lower(f) == stem_lower(cue)))
+                .flatten()
+        })
 }
 
 fn disc_of(path: &Path) -> Option<u32> {
@@ -199,8 +212,9 @@ pub fn classify(files: &[PathBuf], sidecars: &BTreeMap<PathBuf, Vec<u8>>) -> Vec
 
     for (path, bytes) in sidecars.iter().filter(|(p, _)| extension_lower(p) == "cue") {
         let Ok(cue) = parse_cue(bytes) else { continue };
+        let sole_file = cue.files.len() == 1;
         for entry in cue.files.into_iter().filter(|f| f.sheet.tracks.len() >= 2) {
-            let Some(image) = find_image(path, &entry.file, files) else {
+            let Some(image) = find_image(path, &entry.file, sole_file, files) else {
                 continue;
             };
             if claimed.insert(image) {
@@ -397,6 +411,17 @@ pub enum ReviewReason {
     /// operator's call.
     UpgradesLibrary,
     UnsupportedInput(String),
+    /// Clean and importable, held because automatic import is off.
+    ReadyToImport,
+    /// A track is missing audio or cannot be decoded. Approving imports the
+    /// release as it is.
+    DamagedAudio,
+    /// The release holds two copies of a track. Remove copies moves the worse
+    /// ones aside; approving imports them all.
+    DuplicateTracks,
+    /// The same album as a copy the library or staging already holds. The
+    /// operator chooses which copy stays; nothing moves until they do.
+    DuplicateRelease,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1035,6 +1060,24 @@ mod tests {
             &[audio("/w/1987 - Faith/01.flac", lossless(16, 44_100))],
         );
         assert_eq!(scan.releases[0].artist, None, "a year is not an artist");
+    }
+
+    #[test]
+    fn an_image_renamed_with_its_cue_after_ripping_still_splits() {
+        // EAC wrote FILE "<artist> - <title>.wav"; the ripper renamed the cue
+        // and the image together and never edited the sheet.
+        let cue = "FILE \"Unknown - Unknown.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 03:00:00\n";
+        let files = [p("w/Let Go/Let Go.wav"), p("w/Let Go/Let Go.cue")];
+        let steps = classify(&files, &side(&[("w/Let Go/Let Go.cue", cue)]));
+        let [Step::Split { image, .. }] = steps.as_slice() else {
+            panic!("{steps:?}")
+        };
+        assert_eq!(image, &p("w/Let Go/Let Go.wav"));
+
+        // A different name beside the cue is not assumed to be its image.
+        let files = [p("w/Other/Song.wav"), p("w/Other/Let Go.cue")];
+        let steps = classify(&files, &side(&[("w/Other/Let Go.cue", cue)]));
+        assert!(steps.is_empty(), "{steps:?}");
     }
 
     #[test]

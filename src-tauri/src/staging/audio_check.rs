@@ -1,0 +1,493 @@
+//! Decode checks for the FLAC tracks of a prepared release.
+//!
+//! `flac -t` decodes every frame and compares the result with the MD5 in
+//! STREAMINFO. A failure is one of three things:
+//!
+//! - every sample decoded and then stray bytes after the last frame: the track
+//!   plays in full, and a lossless re-encode repairs it;
+//! - the decode stopped before the declared total: audio is lost, and the
+//!   release waits for the operator instead of entering the library;
+//! - the file cannot be decoded at all: the release waits too.
+//!
+//! A damaged file is never repaired or moved: the operator decides about it.
+
+use super::pipeline::list_files;
+use super::{extension_lower, io_err, run_tool, Result, StagingError, Tools};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioCheck {
+    Sound,
+    /// Every sample decoded, then the decoder hit bytes after the last frame.
+    TrailingJunk,
+    /// The decode stopped after `decoded` of the `total` samples STREAMINFO declares.
+    MissingAudio {
+        decoded: u64,
+        total: u64,
+    },
+    Unreadable {
+        error: String,
+    },
+}
+
+/// Read a `flac -t` run: whether it succeeded, its stderr, and the sample
+/// total STREAMINFO declares (`None` when it declares none).
+pub(crate) fn classify(success: bool, stderr: &str, total: Option<u64>) -> AudioCheck {
+    if success {
+        return AudioCheck::Sound;
+    }
+    let error = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("flac could not decode the file")
+        .to_string();
+    if stderr.contains("while decoding metadata") {
+        return AudioCheck::Unreadable { error };
+    }
+    let decoded = stderr
+        .split("after processing ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|number| number.parse::<u64>().ok());
+    match (decoded, total) {
+        (Some(decoded), Some(total)) if total > 0 && decoded >= total => AudioCheck::TrailingJunk,
+        (Some(decoded), Some(total)) if total > 0 => AudioCheck::MissingAudio { decoded, total },
+        _ => AudioCheck::Unreadable { error },
+    }
+}
+
+/// The sample total STREAMINFO declares, read from the file's own header.
+/// `None` when the header is unreadable or declares no total.
+fn total_samples(path: &Path) -> Option<u64> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut head = [0u8; 10];
+    file.read_exact(&mut head).ok()?;
+    // An ID3v2 tag may precede the stream marker; its size is syncsafe.
+    let skip = if &head[..3] == b"ID3" {
+        let size = head[6..10]
+            .iter()
+            .fold(0u64, |size, byte| (size << 7) | u64::from(byte & 0x7f));
+        10 + size
+    } else {
+        0
+    };
+    file.seek(SeekFrom::Start(skip)).ok()?;
+    // "fLaC", the block header (type 0 is STREAMINFO), then its 34 bytes.
+    let mut block = [0u8; 4 + 4 + 34];
+    file.read_exact(&mut block).ok()?;
+    if &block[..4] != b"fLaC" || block[4] & 0x7f != 0 {
+        return None;
+    }
+    let packed = u64::from_be_bytes(block[18..26].try_into().ok()?);
+    Some(packed & 0xF_FFFF_FFFF).filter(|total| *total > 0)
+}
+
+/// Decode-check one FLAC now.
+pub fn check_file(path: &Path, tools: &Tools) -> Result<AudioCheck> {
+    let args = ["-t".as_ref(), "-s".as_ref(), path.as_os_str()];
+    match run_tool("flac", &tools.flac, &args) {
+        Ok(_) => Ok(AudioCheck::Sound),
+        Err(StagingError::ToolFailed { stderr, .. }) => {
+            // flac prefixes each message with the path it was given.
+            let stderr = stderr.replace(&format!("{}: ", path.display()), "");
+            Ok(classify(false, &stderr, total_samples(path)))
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// Re-encode a FLAC whose audio is complete but followed by stray bytes, and
+/// swap it in once the new file decodes cleanly to the same samples. The
+/// original is copied under `originals_dir` first, so a crash at any point
+/// leaves it in place or kept.
+fn repair_trailing_junk(
+    path: &Path,
+    work_dir: &Path,
+    originals_dir: &Path,
+    tools: &Tools,
+) -> Result<()> {
+    let temp = path.with_file_name(format!(".repair-{}.flac", uuid::Uuid::new_v4().simple()));
+    let outcome = reencode_verified(path, &temp, tools).and_then(|()| {
+        let rel = path.strip_prefix(work_dir).map_err(|_| {
+            StagingError::Unsupported(format!("{} is outside the work dir", path.display()))
+        })?;
+        let kept = originals_dir.join(rel);
+        if let Some(parent) = kept.parent() {
+            fs::create_dir_all(parent).map_err(io_err("create", parent))?;
+        }
+        fs::copy(path, &kept).map_err(io_err("copy", path))?;
+        fs::rename(&temp, path).map_err(io_err("rename", &temp))
+    });
+    let _ = fs::remove_file(&temp);
+    outcome
+}
+
+fn reencode_verified(source: &Path, temp: &Path, tools: &Tools) -> Result<()> {
+    let args = [
+        "-s".as_ref(),
+        "-8".as_ref(),
+        "-f".as_ref(),
+        "-o".as_ref(),
+        temp.as_os_str(),
+        source.as_os_str(),
+    ];
+    run_tool("flac", &tools.flac, &args)?;
+    if check_file(temp, tools)? != AudioCheck::Sound {
+        return Err(StagingError::Unsupported(
+            "the re-encoded file does not decode cleanly".into(),
+        ));
+    }
+    if pcm_digest(source, true, tools)? != pcm_digest(temp, false, tools)? {
+        return Err(StagingError::Unsupported(
+            "the re-encoded file decodes to different audio".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// SHA-256 of the decoded samples, streamed. `through_errors` decodes past
+/// the bytes that follow the audio in the damaged original.
+fn pcm_digest(path: &Path, through_errors: bool, tools: &Tools) -> Result<[u8; 32]> {
+    let mut command = Command::new(&tools.flac);
+    command.args([
+        "-s",
+        "-d",
+        "-c",
+        "--force-raw-format",
+        "--endian=little",
+        "--sign=signed",
+    ]);
+    if through_errors {
+        command.arg("-F");
+    }
+    let mut child = command
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => StagingError::ToolMissing {
+                tool: "flac".into(),
+                hint: format!("looked for {}", tools.flac.display()),
+            },
+            _ => StagingError::Io {
+                op: "run",
+                path: tools.flac.clone(),
+                source: error,
+            },
+        })?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let read = stdout.read(&mut buffer).map_err(io_err("read", path))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let status = child.wait().map_err(io_err("run", &tools.flac))?;
+    if !through_errors && !status.success() {
+        return Err(StagingError::Unsupported(format!(
+            "flac could not decode {}",
+            path.display()
+        )));
+    }
+    Ok(hasher.finalize().into())
+}
+
+/// Checks every FLAC in a release. Trailing junk is repaired in place, the
+/// original kept under `originals_dir` at its path relative to `work_dir`.
+/// Returns what is wrong when any FLAC is missing audio, cannot be decoded, or
+/// has stray bytes that could not be removed losslessly. A missing `flac`
+/// binary is an error, not a verdict on the files.
+pub fn check_release(
+    release_dir: &Path,
+    originals_dir: &Path,
+    work_dir: &Path,
+    tools: &Tools,
+) -> Result<Option<String>> {
+    let mut problems = Vec::new();
+    for path in list_files(release_dir)? {
+        if extension_lower(&path) != "flac" {
+            continue;
+        }
+        let name = path
+            .strip_prefix(release_dir)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        match check_file(&path, tools)? {
+            AudioCheck::Sound => {}
+            AudioCheck::TrailingJunk => {
+                match repair_trailing_junk(&path, work_dir, originals_dir, tools) {
+                    Ok(()) => {}
+                    Err(error @ StagingError::ToolMissing { .. }) => return Err(error),
+                    Err(error) => problems.push(format!("{name} could not be repaired: {error}")),
+                }
+            }
+            AudioCheck::MissingAudio { decoded, total } => problems.push(format!(
+                "{name} stops at {}% of its audio",
+                decoded * 100 / total
+            )),
+            AudioCheck::Unreadable { error } => {
+                problems.push(format!("{name} cannot be decoded: {error}"))
+            }
+        }
+    }
+    Ok((!problems.is_empty()).then(|| problems.join("; ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    /// Stray bytes after the last frame, as the source's downloads carry them.
+    fn append_junk(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        bytes.extend((0..3000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8));
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// Cut off mid-stream, as an interrupted download leaves it.
+    fn truncate(path: &Path) {
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, &bytes[..bytes.len() * 6 / 10]).unwrap();
+    }
+
+    /// The decoded samples, for comparing audio across a re-encode.
+    fn pcm(path: &Path) -> Vec<u8> {
+        Command::new("flac")
+            .args([
+                "-s",
+                "-d",
+                "-F",
+                "-c",
+                "--force-raw-format",
+                "--endian=little",
+                "--sign=signed",
+            ])
+            .arg(path)
+            .output()
+            .unwrap()
+            .stdout
+    }
+
+    /// A release in a work dir, with an originals dir beside it.
+    struct Fixture {
+        dir: TempDir,
+    }
+
+    impl Fixture {
+        fn new(tracks: u32) -> Self {
+            let dir = TempDir::new();
+            track_folder(&dir.join("work/Album"), tracks, 16);
+            Self { dir }
+        }
+        fn track(&self, n: u32) -> PathBuf {
+            self.dir.join(&format!("work/Album/{n:02}.flac"))
+        }
+        fn originals(&self) -> PathBuf {
+            self.dir.join("originals")
+        }
+        fn check(&self) -> Result<Option<String>> {
+            check_release(
+                &self.dir.join("work/Album"),
+                &self.originals(),
+                &self.dir.join("work"),
+                &tools(),
+            )
+        }
+    }
+
+    #[test]
+    fn flac_test_output_is_read_as_sound_junk_missing_or_unreadable() {
+        let lost = |samples: u64| {
+            format!("x.flac: *** Got error code 0:FLAC__STREAM_DECODER_ERROR_STATUS_LOST_SYNC after processing {samples} samples\n\nx.flac: ERROR during decoding\n")
+        };
+        assert_eq!(classify(true, "x.flac: ok", Some(100)), AudioCheck::Sound);
+        // Every sample came out before the error: only bytes after the audio are bad.
+        assert_eq!(
+            classify(false, &lost(100), Some(100)),
+            AudioCheck::TrailingJunk
+        );
+        assert_eq!(
+            classify(false, &lost(60), Some(100)),
+            AudioCheck::MissingAudio {
+                decoded: 60,
+                total: 100
+            }
+        );
+        let metadata = "x.flac: *** Got error code 4:FLAC__STREAM_DECODER_ERROR_STATUS_BAD_METADATA after processing 0 samples\n\nx.flac: ERROR while decoding metadata\n";
+        assert!(matches!(
+            classify(false, metadata, Some(100)),
+            AudioCheck::Unreadable { .. }
+        ));
+        // Without a sample count in STREAMINFO nothing says how much is missing.
+        assert!(matches!(
+            classify(false, &lost(60), None),
+            AudioCheck::Unreadable { .. }
+        ));
+    }
+
+    #[test]
+    fn real_flac_files_check_as_sound_junk_missing_or_unreadable() {
+        let fixture = Fixture::new(4);
+        append_junk(&fixture.track(2));
+        truncate(&fixture.track(3));
+        fs::write(fixture.track(4), b"not a flac file at all").unwrap();
+        let tools = tools();
+
+        assert_eq!(
+            check_file(&fixture.track(1), &tools).unwrap(),
+            AudioCheck::Sound
+        );
+        assert_eq!(
+            check_file(&fixture.track(2), &tools).unwrap(),
+            AudioCheck::TrailingJunk
+        );
+        let AudioCheck::MissingAudio { decoded, total } =
+            check_file(&fixture.track(3), &tools).unwrap()
+        else {
+            panic!("a truncated file is missing audio");
+        };
+        assert_eq!(total, 44_100);
+        assert!(decoded > 0 && decoded < total, "{decoded} of {total}");
+        assert!(matches!(
+            check_file(&fixture.track(4), &tools).unwrap(),
+            AudioCheck::Unreadable { .. }
+        ));
+    }
+
+    #[test]
+    fn a_missing_flac_binary_is_a_missing_tool_not_a_damaged_file() {
+        let fixture = Fixture::new(1);
+        let mut tools = tools();
+        tools.flac = PathBuf::from("/nonexistent/flac");
+        let error = check_file(&fixture.track(1), &tools).unwrap_err();
+        assert!(matches!(error, StagingError::ToolMissing { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_truncated_track_holds_its_release_with_how_much_audio_survives() {
+        let fixture = Fixture::new(3);
+        truncate(&fixture.track(2));
+        let before = fs::read(fixture.track(2)).unwrap();
+
+        let detail = fixture.check().unwrap().expect("damage is reported");
+
+        assert!(detail.contains("02.flac stops at"), "{detail}");
+        assert!(detail.contains("% of its audio"), "{detail}");
+        assert!(!detail.contains("01.flac"), "{detail}");
+        // The operator decides about a damaged file; nothing touches it.
+        assert_eq!(fs::read(fixture.track(2)).unwrap(), before);
+        assert!(!fixture.originals().exists());
+    }
+
+    #[test]
+    fn a_file_flac_cannot_decode_holds_its_release_with_the_reason() {
+        let fixture = Fixture::new(2);
+        fs::write(fixture.track(2), b"not a flac file at all").unwrap();
+
+        let detail = fixture.check().unwrap().expect("damage is reported");
+
+        assert!(detail.contains("02.flac cannot be decoded"), "{detail}");
+        assert!(
+            !detail.contains(fixture.dir.path().to_str().unwrap()),
+            "{detail}"
+        );
+        assert_eq!(
+            fs::read(fixture.track(2)).unwrap(),
+            b"not a flac file at all"
+        );
+    }
+
+    #[test]
+    fn every_damaged_track_is_named_in_one_detail() {
+        let fixture = Fixture::new(3);
+        truncate(&fixture.track(1));
+        fs::write(fixture.track(3), b"junk").unwrap();
+
+        let detail = fixture.check().unwrap().unwrap();
+
+        assert!(detail.contains("01.flac stops at"), "{detail}");
+        assert!(detail.contains("03.flac cannot be decoded"), "{detail}");
+    }
+
+    #[test]
+    fn trailing_junk_is_repaired_keeping_every_sample_tag_and_the_original() {
+        let fixture = Fixture::new(2);
+        let track = fixture.track(1);
+        tag_flac(&track, &[("TITLE", "Keep Me"), ("ARTIST", "Someone")]);
+        let clean_audio = pcm(&track);
+        append_junk(&track);
+        let damaged = fs::read(&track).unwrap();
+
+        assert_eq!(fixture.check().unwrap(), None);
+
+        assert_eq!(check_file(&track, &tools()).unwrap(), AudioCheck::Sound);
+        assert_eq!(pcm(&track), clean_audio, "no sample may change");
+        use lofty::file::TaggedFileExt;
+        let tagged = lofty::read_from_path(&track).unwrap();
+        let tag = tagged.primary_tag().expect("tags survive the re-encode");
+        use lofty::tag::Accessor;
+        assert_eq!(tag.title().as_deref(), Some("Keep Me"));
+        assert_eq!(tag.artist().as_deref(), Some("Someone"));
+        assert_eq!(
+            fs::read(fixture.originals().join("Album/01.flac")).unwrap(),
+            damaged
+        );
+        let leftovers: Vec<_> = fs::read_dir(fixture.dir.join("work/Album"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn a_repair_whose_audio_would_differ_is_refused_and_holds_the_release() {
+        // A stand-in `flac` that re-encodes into a different signal must not
+        // replace the original: the check compares decoded samples.
+        let fixture = Fixture::new(1);
+        let track = fixture.track(1);
+        append_junk(&track);
+        let before = fs::read(&track).unwrap();
+        let other = fixture.dir.join("other.flac");
+        write_flac_image(&other, 44_100, 16, &[tone(999.0, 1.0)]);
+        let shim = fixture.dir.join("flac-shim");
+        // Encoding (-8) hands back the other signal; every other call is the real flac.
+        write_script(
+            &shim,
+            &format!(
+                "for a in \"$@\"; do [ \"$a\" = -8 ] && enc=1; done\nif [ -n \"$enc\" ]; then prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=\"$a\"; prev=\"$a\"; done; cp '{}' \"$out\"; else exec flac \"$@\"; fi\n",
+                other.display()
+            ),
+        );
+        let mut tools = tools();
+        tools.flac = shim;
+
+        let detail = check_release(
+            &fixture.dir.join("work/Album"),
+            &fixture.originals(),
+            &fixture.dir.join("work"),
+            &tools,
+        )
+        .unwrap()
+        .expect("an unverified repair holds the release");
+
+        assert!(detail.contains("01.flac could not be repaired"), "{detail}");
+        assert_eq!(fs::read(&track).unwrap(), before);
+        assert!(!fixture.originals().exists());
+    }
+}

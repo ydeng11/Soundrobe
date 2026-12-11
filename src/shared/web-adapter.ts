@@ -627,7 +627,11 @@ export type StagingReason =
   | "unparseable-track-list"
   | "password-required"
   | "upgrades-library"
-  | "unsupported-input";
+  | "unsupported-input"
+  | "ready-to-import"
+  | "damaged-audio"
+  | "duplicate-tracks"
+  | "duplicate-release";
 
 export interface StagingRelease {
   /** Names the release to `staging:approve`. */
@@ -642,9 +646,15 @@ export interface StagingRelease {
   detail: string | null;
   /** Library folder an imported release landed in. */
   destination: string | null;
-  /** Where the edition that won over a duplicate went. */
+  /**
+   * Where the edition that won over a duplicate went, or, while a duplicate
+   * waits, the copy that stays: a library album or another waiting release's
+   * `path`.
+   */
   kept: string | null;
   canApprove: boolean;
+  /** Where the release waits in `_review`; null once it has left. */
+  path: string | null;
 }
 
 export interface StagingItem {
@@ -694,6 +704,92 @@ export function approveStaging(
     "staging:approve",
     folder ? { id, folder } : { id },
   );
+}
+
+/** What `staging:remove-copies` did: the files moved aside and where the release stands now. */
+export interface StagingCopiesRemoved {
+  removed: string[];
+  status: StagingStatus;
+  reason: StagingReason | null;
+  detail: string | null;
+  destination: string | null;
+  kept: string | null;
+}
+
+/**
+ * Move the worse copy of each duplicated track of a waiting release aside,
+ * then let the server decide the release again. `folder` names it when the
+ * item holds several. Rejects when no copy is left to remove.
+ */
+export function removeStagingCopies(
+  id: string,
+  folder?: string,
+  options: WebRequestOptions = {},
+): Promise<StagingCopiesRemoved> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<StagingCopiesRemoved>(
+    fetchImpl,
+    baseUrl,
+    "staging:remove-copies",
+    folder ? { id, folder } : { id },
+  );
+}
+
+/** Where `staging:remove-duplicate`, `keep-both` and `keep-this` left the release. */
+export interface StagingResolved {
+  status: StagingStatus;
+  reason: StagingReason | null;
+  detail: string | null;
+  destination: string | null;
+  kept: string | null;
+}
+
+function resolveDuplicate(
+  command: "staging:remove-duplicate" | "staging:keep-both" | "staging:keep-this",
+  id: string,
+  folder: string | undefined,
+  options: WebRequestOptions,
+): Promise<StagingResolved> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<StagingResolved>(
+    fetchImpl,
+    baseUrl,
+    command,
+    folder ? { id, folder } : { id },
+  );
+}
+
+/**
+ * Move a release that waits as a duplicate to `_duplicates`, never deleting
+ * it. Rejects when the copy that stays is no longer there.
+ */
+export function removeStagingDuplicate(
+  id: string,
+  folder?: string,
+  options: WebRequestOptions = {},
+): Promise<StagingResolved> {
+  return resolveDuplicate("staging:remove-duplicate", id, folder, options);
+}
+
+/** The release is a different recording: make it ready to import and stop flagging it against that copy. */
+export function keepStagingBoth(
+  id: string,
+  folder?: string,
+  options: WebRequestOptions = {},
+): Promise<StagingResolved> {
+  return resolveDuplicate("staging:keep-both", id, folder, options);
+}
+
+/**
+ * Make this release the copy that stays, when the one that stays is another
+ * waiting release. Rejects when it is a library album.
+ */
+export function keepStagingThis(
+  id: string,
+  folder?: string,
+  options: WebRequestOptions = {},
+): Promise<StagingResolved> {
+  return resolveDuplicate("staging:keep-this", id, folder, options);
 }
 
 /** `password` is typed for one locked archive; the server tries it there only and keeps it nowhere. */

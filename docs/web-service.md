@@ -129,15 +129,18 @@ and seeded interruption checkpoints followed by real app restarts.
 The staging area turns raw downloads into library releases without shell
 access. Drop an album folder, an archive (zip, tar, tar.gz, rar, 7z), an SACD
 ISO or a single-file album image with its CUE or EAC track list into the
-staging folder. The service prepares each entry in the background, moves clean
-releases into the music library, and queues them for background tagging.
-Anything it would have to guess waits on the **Staging** page for approval.
+staging folder. The service prepares each entry in the background and holds
+every release on the **Staging** page until you approve it; an approved release
+moves into the music library and is queued for background tagging. Select
+several waiting releases and press **Approve selected** to import them one after
+another; a refused one is reported and the rest still go.
 
 It is off until `SOUNDROBE_STAGING_DIR` is set.
 
 | Variable | Meaning |
 | --- | --- |
 | `SOUNDROBE_STAGING_DIR` | Absolute path of the staging folder. Unset leaves the feature off, and every `staging:*` command answers "staging is not configured". It must not sit under, or contain, `SOUNDROBE_LIBRARY_ROOT_DIR`, or the service refuses to start: a folder under the library base would be mounted as a library. |
+| `SOUNDROBE_STAGING_AUTO_IMPORT` | Experimental. `true` imports a clean release (an artist, no clash, no better or equal copy anywhere) without asking, as earlier versions did. Default `false`: a clean release waits as **Ready to import**. Any value other than true/false/yes/no/1/0 stops the service at startup. |
 | `SOUNDROBE_STAGING_TARGET` | Id (directory name) of the library root releases import into, as `<root>/<Artist>/<release folder>`. Defaults to the only root. With several roots and no target the service refuses to start. |
 
 What is in the staging folder:
@@ -146,7 +149,7 @@ What is in the staging folder:
 <entry>                   the inbox: whatever you drop
 .work/<id>/               an entry being prepared
 _review/<id>/<release>    prepared, waiting for approval
-_duplicates/<id>/<release> the losing edition of a duplicate pair, parked and never deleted
+_duplicates/<id>/<release> a duplicate you removed (or, with auto import, the losing edition), never deleted
 _originals/<id>/          archives, ISOs, images and CUE files consumed, plus files left behind
 ```
 
@@ -179,11 +182,12 @@ settle. Per entry the service:
   `必读`, `免责声明`, `分享群`, `资源列表`, `更多下载`) stays in `_originals`;
 - files a tagged release as `<Artist>/<year> - <album>` from its tags, not
   the download's folder name;
-- keeps the better of two editions of one album with the same track count (more
-  bits, then a higher sample rate, then a rip log) and parks the other in
-  `_duplicates`. An album is recognised by its artist and album tags, so a
-  later download of an album the library already holds is parked too, unless
-  it is the better edition;
+- flags a release that is a copy of one already held, by the audio (see
+  [Duplicate releases](#duplicate-releases)), and by its artist and album tags
+  and track count when two editions of one album arrive together or the library
+  already holds the album. A flagged release waits for you; with auto import on
+  the worse edition (more bits, then a higher sample rate, then a rip log wins)
+  is parked in `_duplicates` instead;
 - sends to review anything it will not guess: editions with different track
   counts, a better edition than the library copy, no artist, or a track list
   it cannot read. Each waiting release says what it was compared with: the
@@ -203,14 +207,92 @@ A failed entry keeps its files in `.work/<id>` and shows the reason; **Retry**
 runs it again. The ledger of statuses is `staging.json` in `/config`; the files
 are the rest of the state, so a restart resumes where it stopped.
 
-The server host or container needs `ffmpeg`, `7z` (p7zip) and `unar`. The
-Dockerfile installs them from Debian bookworm (`ffmpeg`, `p7zip-full`, `unar`;
+The server host or container needs `ffmpeg`, `flac`, `7z` (p7zip) and `unar`. The
+Dockerfile installs them from Debian bookworm (`ffmpeg`, `flac`, `p7zip-full`, `unar`;
 the package names were not build-verified here). SACD ISO conversion also
 needs `sacd_extract`, which Debian does not package: install it in the image or
 mount it, and point `SOUNDROBE_SACD_EXTRACT_PATH` at it. `SOUNDROBE_7Z_PATH`
-and `SOUNDROBE_UNAR_PATH` override those lookups too. Debian's p7zip cannot
+and `SOUNDROBE_UNAR_PATH` override those lookups too, as does
+`SOUNDROBE_FLAC_PATH` for `flac`. Debian's p7zip cannot
 read RAR5; `unar` opens those, including encrypted ones. A missing tool fails
 the entry with a message naming it, never silently.
+
+Every FLAC in a prepared release is decode-checked with `flac -t` before the
+release can be imported, so a damaged download never enters the library on its
+own, even with `SOUNDROBE_STAGING_AUTO_IMPORT=true`. A track that decodes in
+full but carries stray bytes after its audio is repaired losslessly: the service
+re-encodes it, checks that the new file decodes cleanly to exactly the same
+samples, keeps the original under `_originals/<id>` and imports the repaired
+file. A track that stops early (an interrupted download) or cannot be decoded is
+never repaired or moved. Its release waits on the **Staging** page as
+**damaged**, with how much of each track's audio survives; **Approve** imports it
+as it is, or replace the download and drop it again.
+
+A release that holds two copies of one track (`Song (1).flac` or
+`Song - Copy.flac` beside `Song.flac`, or `Song.mp3` beside `Song.flac`, in the
+same folder; the same name on two discs is not a copy) never imports as it is,
+even with `SOUNDROBE_STAGING_AUTO_IMPORT=true`, because the copies would become
+extra tracks. It waits on the **Staging** page as **duplicate tracks**, naming
+each copy and the file it duplicates. **Remove copies** moves the worse copy of
+each pair (a lossy copy beside a lossless one, a lower-resolution FLAC, and at
+equal quality the longer name) to `_duplicates/<id>/<release>/` under the same
+relative path. Nothing is deleted or overwritten, and the request is refused
+when no copy is left to move. The release is then decided again like a fresh
+one: **Ready to import**, imported at once with auto import on, or parked as a
+duplicate of an edition the library already holds. **Approve** keeps the copies
+and imports every file.
+
+### Duplicate releases
+
+Two releases are duplicates only when they are the same performance, judged by
+the audio and never by names. A release is flagged only when **every** track
+pairs with a track of a release already held, so a partial overlap, a
+compilation or a deluxe edition that holds more is never flagged against the
+smaller album. A track pairs when it is, in order of how sure that is:
+
+- an identical file (the same bytes);
+- the same FLAC audio, by the MD5 stored in the FLAC header, which survives
+  re-tagging;
+- the same performance by Chromaprint fingerprint (`fpcalc`, found like the
+  AcoustID one, `AUTO_TAG_FPCALC_PATH`): at its best alignment within about six
+  seconds the match covers 90% of the longer track, the whole track differs in
+  at most 10% of its bits, no two-second block in more than 16% (5% and 12%
+  when the names differ in `feat.`, `remix`, `live`, `edit` and the like), and
+  the durations are within five seconds. A duet over the album's backing track
+  is another performance, and a noisy rip of the same album is not. Without
+  `fpcalc` nothing is flagged by fingerprint.
+
+A new release is compared with the releases of other downloads that wait as
+**Ready to import**, and with the library albums listed for the same artist.
+The copy that stays is the better one: lossless over lossy, then more bits, a
+higher sample rate and a rip log; a lossy copy never stays over a lossless one,
+nor a lower-resolution FLAC over a higher one. At equal quality the copy already
+in the library or already waiting stays. A better new copy takes the place of a
+waiting one, which then waits as its duplicate; a library album is never
+replaced this way.
+
+With auto import off (the default) the server never moves a duplicate on its
+own. The release waits on the **Staging** page as **Duplicate copy**, grouped
+under the copy that stays and naming the evidence (identical files, same FLAC
+audio, same performance by fingerprint, or same album and track count), and
+you choose:
+
+- **Remove duplicate** (`staging:remove-duplicate`) moves it to
+  `_duplicates/<id>/<release>`. Nothing is deleted or overwritten, and the move
+  is refused when the copy that stays is no longer there. **Remove the others**
+  does this for every copy of a group, and **Remove all duplicates** for the
+  whole page after a confirm that counts them.
+- **Keep both** (`staging:keep-both`) says the server mistook a different
+  recording for a copy. The release becomes **Ready to import** (imported at
+  once with auto import on) and is not flagged against that copy again.
+- **Keep this** (`staging:keep-this`) makes this release the copy that stays,
+  when the one that stays is another release waiting in staging. The other copy
+  and every copy that waited on it then wait on this one. It is refused when the
+  copy that stays is a library album: replacing one is the upgrade review's job.
+
+**Approve** is not offered on a duplicate, since it would import the copy beside
+the one that stays. With auto import on, a duplicate is parked in `_duplicates`
+on its own, as before.
 
 Before `7z` or `unar` extracts anything, the service lists the archive (`7z l`,
 or `lsar`, which ships with `unar` and is found beside it or through

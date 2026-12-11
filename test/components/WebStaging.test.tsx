@@ -11,9 +11,13 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StagingView } from "../../src/web/StagingView";
 import { WebShell } from "../../src/web/WebShell";
-import { stagingRows, upsertItem } from "../../src/web/staging";
+import { duplicateGroups, layoutRows, stagingRows, upsertItem } from "../../src/web/staging";
 import {
   approveStaging,
+  keepStagingBoth,
+  keepStagingThis,
+  removeStagingCopies,
+  removeStagingDuplicate,
   retryStaging,
   subscribeStagingEvents,
   type StagingEvent,
@@ -38,6 +42,7 @@ function release(overrides: Partial<StagingRelease> = {}): StagingRelease {
     destination: "/libraries/music/George Michael/1987 - Faith",
     kept: null,
     canApprove: false,
+    path: null,
     ...overrides,
   };
 }
@@ -183,6 +188,138 @@ describe("Staging view", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("destination already exists");
     expect(screen.getByRole("button", { name: /^Approve /i })).toBeTruthy();
+  });
+
+  it("holds a clean release as ready to import until a person approves it", async () => {
+    const ready = item({
+      id: "r1",
+      entry: "Faith (web rip)",
+      status: "review",
+      releases: [release({ status: "review", reason: "ready-to-import", destination: null, canApprove: true })],
+    });
+    view({ load: async () => ({ items: [ready], scanning: false }) });
+    const [row] = await screen.findAllByTestId("staging-row");
+    expect(row.textContent).toContain("Ready to import");
+    expect(within(row).getByRole("button", { name: /^Approve / })).toBeTruthy();
+  });
+
+  it("shows what is damaged in a release and lets a person approve it anyway", async () => {
+    const detail = "02 - Song.flac stops at 61% of its audio";
+    const damaged = item({
+      id: "d1",
+      entry: "Faith (web rip)",
+      status: "review",
+      releases: [release({ status: "review", reason: "damaged-audio", detail, destination: null, canApprove: true })],
+    });
+    const approve = vi.fn(async () => ({ destination: "/libraries/music/George Michael/1987 - Faith" }));
+    view({ approve, load: async () => ({ items: [damaged], scanning: false }) });
+    const [row] = await screen.findAllByTestId("staging-row");
+    expect(row.textContent).toContain("tracks are damaged");
+    expect(row.textContent).toContain("Approve imports it anyway");
+    expect(row.textContent).toContain(detail);
+    fireEvent.click(within(row).getByRole("button", { name: /^Approve / }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("d1", "1987 - Faith"));
+  });
+
+  it("offers Remove copies where a release holds two copies of a track, and reports what happened", async () => {
+    const detail = "02 (1).flac duplicates 02.flac";
+    const copies = item({
+      id: "k1",
+      entry: "Faith (web rip)",
+      status: "review",
+      releases: [release({ status: "review", reason: "duplicate-tracks", detail, destination: null, canApprove: true })],
+    });
+    const removeCopies = vi.fn(async () => ({ removed: ["02 (1).flac"], status: "review", reason: "ready-to-import" }));
+    const load = vi.fn(async () => ({ items: [copies], scanning: false }));
+    view({ removeCopies, load });
+    const [row] = await screen.findAllByTestId("staging-row");
+    expect(row.textContent).toContain("two copies of a track");
+    expect(row.textContent).toContain(detail);
+    expect(screen.getAllByRole("button", { name: /^Remove copies/ })).toHaveLength(1);
+
+    fireEvent.click(within(row).getByRole("button", { name: "Remove copies from George Michael - 1987 - Faith" }));
+
+    await waitFor(() => expect(removeCopies).toHaveBeenCalledWith("k1", "1987 - Faith"));
+    const notice = await screen.findByTestId("staging-notice");
+    expect(notice.textContent).toContain("Moved 1 copy aside");
+    expect(notice.textContent).toContain("ready to import");
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThanOrEqual(2));
+    // Keeping the copies is still Approve's job.
+    expect(within(row).getByRole("button", { name: /^Approve / })).toBeTruthy();
+  });
+
+  it("says when Remove copies imported the release, and when it was refused", async () => {
+    const copies = item({
+      id: "k1",
+      status: "review",
+      releases: [release({ status: "review", reason: "duplicate-tracks", destination: null, canApprove: true })],
+    });
+    const removeCopies = vi
+      .fn()
+      .mockResolvedValueOnce({
+        removed: ["02 (1).flac", "03 (1).flac"],
+        status: "imported",
+        reason: null,
+        destination: "/libraries/music/George Michael/1987 - Faith",
+      })
+      .mockRejectedValueOnce(new Error("this release no longer holds a copy to remove"));
+    view({ removeCopies, load: async () => ({ items: [copies], scanning: false }) });
+    const remove = await screen.findByRole("button", { name: /^Remove copies/ });
+
+    fireEvent.click(remove);
+    expect((await screen.findByTestId("staging-notice")).textContent).toContain(
+      "Moved 2 copies aside. Imported to /libraries/music/George Michael/1987 - Faith.",
+    );
+    fireEvent.click(remove);
+    expect((await screen.findByRole("alert")).textContent).toContain("no longer holds a copy");
+  });
+
+  it("offers no Remove copies on a release that holds no copies", async () => {
+    view();
+    await screen.findAllByTestId("staging-row");
+    expect(screen.queryByRole("button", { name: /^Remove copies/ })).toBeNull();
+  });
+
+  it("approves every selected release in one step and keeps going past a refusal", async () => {
+    const ready = (id: string, name: string) =>
+      item({
+        id,
+        entry: name,
+        status: "review",
+        releases: [release({ name, folder: name, status: "review", reason: "ready-to-import", destination: null, canApprove: true })],
+      });
+    const items = [ready("r1", "1987 - Faith"), ready("r2", "1990 - Listen Without Prejudice"), ready("r3", "1996 - Older")];
+    const approve = vi.fn(async (id: string) => {
+      if (id === "r2") throw new Error("destination already exists");
+      return { destination: `/libraries/music/${id}` };
+    });
+    view({ approve, load: async () => ({ items, scanning: false }) });
+    await screen.findAllByTestId("staging-row");
+    expect(screen.queryByRole("button", { name: /^Approve selected/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select George Michael - 1987 - Faith" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select George Michael - 1990 - Listen Without Prejudice" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve selected (2)" }));
+
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+    expect(approve.mock.calls).toEqual([
+      ["r1", "1987 - Faith"],
+      ["r2", "1990 - Listen Without Prejudice"],
+    ]);
+    const notice = await screen.findByTestId("staging-notice");
+    expect(notice.textContent).toContain("Imported 1 of 2");
+    expect(notice.textContent).toContain("destination already exists");
+    expect(notice.getAttribute("role")).toBe("alert");
+  });
+
+  it("selects every release that waits for approval at once", async () => {
+    const approve = vi.fn(async () => ({}));
+    view({ approve });
+    await screen.findAllByTestId("staging-row");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all waiting releases" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve selected (1)" }));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("b2", "1987 - Faith [SACD]"));
+    expect(screen.queryByRole("checkbox", { name: /Broken\.rar/ })).toBeNull();
   });
 
   it("retries a failed item", async () => {
@@ -417,7 +554,188 @@ describe("Staging navigation and styling", () => {
   });
 });
 
+const KEPT_PATH = "/staging/_review/g7/1987 - Faith";
+const LIBRARY_PATH = "/libraries/music/George Michael/1987 - Faith";
+
+/** An album waiting to be imported, and the copies flagged against `kept`. */
+function copies(count: number, kept: string = KEPT_PATH) {
+  const original = item({
+    id: "g7",
+    entry: "Faith",
+    status: "review",
+    reason: "ready-to-import",
+    releases: [
+      release({
+        status: "review",
+        reason: "ready-to-import",
+        destination: null,
+        canApprove: true,
+        path: KEPT_PATH,
+      }),
+    ],
+  });
+  const flagged = Array.from({ length: count }, (_, n) =>
+    item({
+      id: `h${n}`,
+      entry: `Faith (rip ${n + 1})`,
+      status: "review",
+      reason: "duplicate-release",
+      releases: [
+        release({
+          name: `Faith (rip ${n + 1})`,
+          folder: `Faith (rip ${n + 1})`,
+          status: "review",
+          reason: "duplicate-release",
+          detail: "Evidence: same FLAC audio.",
+          destination: null,
+          kept,
+          canApprove: false,
+          path: `/staging/_review/h${n}/Faith (rip ${n + 1})`,
+        }),
+      ],
+    }),
+  );
+  return [original, ...flagged];
+}
+
+describe("Staging duplicates", () => {
+  it("groups the copies of one album under the one that stays and marks it Kept", async () => {
+    view({ load: async () => ({ items: copies(2), scanning: false }) });
+    const group = await screen.findByTestId("staging-duplicate-group");
+    expect(group.textContent).toContain("3 copies of one album");
+    expect(group.textContent).toContain("keep one, the others move aside");
+    const rows = screen.getAllByTestId("staging-row");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain("Kept");
+    expect(rows[0].textContent).toContain("1987 - Faith");
+    for (const copy of rows.slice(1)) {
+      expect(copy.textContent).toContain("Faith (rip");
+      expect(copy.textContent).toContain("same FLAC audio");
+      // Approving is not what settles a copy, so it must not read as waiting for approval.
+      expect(copy.textContent).toContain("Duplicate copy");
+      expect(copy.textContent).not.toContain("Needs approval");
+      expect(within(copy).getByRole("button", { name: /^Keep this/ })).toBeTruthy();
+      expect(within(copy).getByRole("button", { name: /^Keep both/ })).toBeTruthy();
+      expect(within(copy).getByRole("button", { name: /^Remove duplicate/ })).toBeTruthy();
+      // Approving a copy would import it beside the one that stays.
+      expect(within(copy).queryByRole("button", { name: /^Approve / })).toBeNull();
+      expect(within(copy).queryByRole("checkbox")).toBeNull();
+    }
+    expect(within(rows[0]).queryByRole("button", { name: /^Remove duplicate/ })).toBeNull();
+  });
+
+  it("offers no Keep this when the copy that stays is a library album", async () => {
+    const [, ...flagged] = copies(1, LIBRARY_PATH);
+    view({ load: async () => ({ items: flagged, scanning: false }) });
+    const group = await screen.findByTestId("staging-duplicate-group");
+    expect(group.textContent).toContain(LIBRARY_PATH);
+    const [copy] = screen.getAllByTestId("staging-row");
+    expect(within(copy).queryByRole("button", { name: /^Keep this/ })).toBeNull();
+    expect(within(copy).getByRole("button", { name: /^Keep both/ })).toBeTruthy();
+    expect(within(copy).getByRole("button", { name: /^Remove duplicate/ })).toBeTruthy();
+  });
+
+  it("sends each choice for the release it was made on and says where it stands", async () => {
+    const removeDuplicate = vi.fn(async () => ({ status: "duplicate", reason: null, kept: KEPT_PATH }));
+    const keepBoth = vi.fn(async () => ({ status: "review", reason: "ready-to-import" }));
+    const keepThis = vi.fn(async () => ({ status: "review", reason: "ready-to-import" }));
+    view({
+      load: async () => ({ items: copies(2), scanning: false }),
+      removeDuplicate,
+      keepBoth,
+      keepThis,
+    });
+    const [, first, second] = await screen.findAllByTestId("staging-row");
+
+    fireEvent.click(within(first).getByRole("button", { name: /^Remove duplicate/ }));
+    await waitFor(() => expect(removeDuplicate).toHaveBeenCalledWith("h0", "Faith (rip 1)"));
+    expect((await screen.findByTestId("staging-notice")).textContent).toContain("Moved");
+
+    fireEvent.click(within(second).getByRole("button", { name: /^Keep both/ }));
+    await waitFor(() => expect(keepBoth).toHaveBeenCalledWith("h1", "Faith (rip 2)"));
+    expect((await screen.findByTestId("staging-notice")).textContent).toContain("ready to import");
+
+    fireEvent.click(within(second).getByRole("button", { name: /^Keep this/ }));
+    await waitFor(() => expect(keepThis).toHaveBeenCalledWith("h1", "Faith (rip 2)"));
+  });
+
+  it("removes the other copies of a group and carries on past a refusal", async () => {
+    const removeDuplicate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("the copy it duplicates is no longer there"))
+      .mockResolvedValue({ status: "duplicate", reason: null });
+    view({ load: async () => ({ items: copies(2), scanning: false }), removeDuplicate });
+    const group = await screen.findByTestId("staging-duplicate-group");
+
+    fireEvent.click(within(group).getByRole("button", { name: /^Remove the others/ }));
+
+    await waitFor(() => expect(removeDuplicate).toHaveBeenCalledTimes(2));
+    expect(removeDuplicate).toHaveBeenNthCalledWith(1, "h0", "Faith (rip 1)");
+    expect(removeDuplicate).toHaveBeenNthCalledWith(2, "h1", "Faith (rip 2)");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Moved 1 of 2");
+    expect(alert.textContent).toContain("no longer there");
+  });
+
+  it("asks before removing every duplicate and says how many it will move", async () => {
+    const removeDuplicate = vi.fn(async () => ({ status: "duplicate", reason: null }));
+    view({ load: async () => ({ items: copies(3), scanning: false }), removeDuplicate });
+    const all = await screen.findByRole("button", { name: "Remove all duplicates (3)" });
+
+    fireEvent.click(all);
+    const confirm = await screen.findByTestId("staging-remove-all-confirm");
+    expect(confirm.textContent).toContain("3 duplicates");
+    expect(removeDuplicate).not.toHaveBeenCalled();
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("staging-remove-all-confirm")).toBeNull();
+    expect(removeDuplicate).not.toHaveBeenCalled();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove all duplicates (3)" }));
+    fireEvent.click(
+      within(await screen.findByTestId("staging-remove-all-confirm")).getByRole("button", {
+        name: "Confirm remove all",
+      }),
+    );
+    await waitFor(() => expect(removeDuplicate).toHaveBeenCalledTimes(3));
+    expect((await screen.findByTestId("staging-notice")).textContent).toContain("Moved 3 of 3");
+  });
+
+  it("shows no Remove all duplicates when nothing waits as a duplicate", async () => {
+    view();
+    await screen.findAllByTestId("staging-row");
+    expect(screen.queryByRole("button", { name: /^Remove all duplicates/ })).toBeNull();
+    expect(screen.queryByTestId("staging-duplicate-group")).toBeNull();
+  });
+
+  it("keeps a group whole at the place of its first shown member and leaves other rows alone", () => {
+    const rows = stagingRows([...copies(2), waiting]);
+    const groups = duplicateGroups(rows);
+    expect([...groups.keys()]).toEqual([KEPT_PATH]);
+    const [group] = groups.values();
+    expect(group.kept?.releaseName).toBe("1987 - Faith");
+    expect(group.copies.map((copy) => copy.releaseName)).toEqual(["Faith (rip 1)", "Faith (rip 2)"]);
+    const layout = layoutRows(rows, groups);
+    expect(layout.map((entry) => entry.kind)).toEqual(["group", "row"]);
+  });
+});
+
 describe("Staging transport", () => {
+  const post = async (call: typeof removeStagingDuplicate, command: string) => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ status: "duplicate" }), { status: 200 }));
+    await call("h0", "Faith (rip 1)", { fetch });
+    expect(fetch.mock.calls[0][0]).toBe(`/api/v1/commands/${command}`);
+    expect((fetch.mock.calls[0][1] as RequestInit).body).toBe(
+      JSON.stringify({ id: "h0", folder: "Faith (rip 1)" }),
+    );
+  };
+
+  it("posts remove-duplicate, keep-both and keep-this with the folder that names the release", async () => {
+    await post(removeStagingDuplicate, "staging%3Aremove-duplicate");
+    await post(keepStagingBoth, "staging%3Akeep-both");
+    await post(keepStagingThis, "staging%3Akeep-this");
+  });
+
   const ok = () =>
     vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
 
@@ -430,6 +748,15 @@ describe("Staging transport", () => {
       ["/api/v1/commands/staging%3Aapprove", JSON.stringify({ id: "b2", folder: "1987 - Faith [SACD]" })],
       ["/api/v1/commands/staging%3Aapprove", JSON.stringify({ id: "b2" })],
     ]);
+  });
+
+  it("posts remove-copies with the folder that names the release", async () => {
+    const fetch = ok();
+    await removeStagingCopies("k1", "1987 - Faith", { fetch });
+    expect(fetch.mock.calls[0][0]).toBe("/api/v1/commands/staging%3Aremove-copies");
+    expect((fetch.mock.calls[0][1] as RequestInit).body).toBe(
+      JSON.stringify({ id: "k1", folder: "1987 - Faith" }),
+    );
   });
 
   it("posts retry by id", async () => {

@@ -239,6 +239,15 @@ pub(crate) fn single_image_entry(entry: &Path) {
     touch(&entry.join("readme.docx"), "docx");
 }
 
+/// A decodable one-second FLAC at `dir/sample.flac`, for fake extractors and
+/// archives that must hand the pipeline real audio: every release is
+/// decode-checked before it can be imported.
+pub(crate) fn real_flac(dir: &Path) -> PathBuf {
+    let path = dir.join("sample.flac");
+    write_flac_image(&path, 44_100, 16, &[tone(440.0, 1.0)]);
+    path
+}
+
 /// `count` finished one-second FLAC tracks at `bits`, as an already-split rip.
 pub(crate) fn track_folder(dir: &Path, count: u32, bits: u16) {
     for n in 1..=count {
@@ -261,4 +270,69 @@ pub(crate) fn tag_flac(path: &Path, tags: &[(&str, &str)]) {
     comments
         .save_to_path(path, lofty::config::WriteOptions::new())
         .unwrap();
+}
+
+/// Seeded pseudo-random Chromaprint frames, the stand-in for a recording.
+pub(crate) fn noise_frames(seed: u32, length: usize) -> Vec<u32> {
+    let mut state = seed.wrapping_mul(2_654_435_761).max(1);
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        })
+        .collect()
+}
+
+/// `frames` with `bits` low bits flipped in every frame of `range`: a rip that
+/// differs a little (`bits` 1 or 2 over everything) or a version that differs
+/// in one section, such as a guest verse (`bits` 10 over a few seconds).
+pub(crate) fn flip_frames(frames: &[u32], range: std::ops::Range<usize>, bits: u32) -> Vec<u32> {
+    let mask = (1u32 << bits) - 1;
+    frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            if range.contains(&index) {
+                frame ^ mask
+            } else {
+                *frame
+            }
+        })
+        .collect()
+}
+
+/// A stand-in `fpcalc` that answers `-json -raw` from a table, so a test says
+/// which recording a file is without needing audio that fingerprints well. A
+/// file is looked up as `<folder>@<name>`, then as `<name>`, where `name` is
+/// the file name without its extension; any other file is unreadable.
+pub(crate) fn fake_fpcalc(dir: &Path, prints: &[(&str, f64, Vec<u32>)]) -> PathBuf {
+    let table = dir.join("fpcalc-table");
+    fs::create_dir_all(&table).unwrap();
+    for (key, duration, frames) in prints {
+        let frames: Vec<String> = frames.iter().map(u32::to_string).collect();
+        fs::write(
+            table.join(format!("{key}.json")),
+            format!(
+                "{{\"duration\":{duration},\"fingerprint\":[{}]}}",
+                frames.join(",")
+            ),
+        )
+        .unwrap();
+    }
+    let script = dir.join("fake-fpcalc");
+    write_script(
+        &script,
+        &format!(
+            "for last; do :; done\n\
+             name=$(basename \"$last\"); name=${{name%.*}}\n\
+             folder=$(basename \"$(dirname \"$last\")\")\n\
+             for key in \"$folder@$name\" \"$name\"; do\n\
+             [ -f '{table}/'\"$key\".json ] && exec cat '{table}/'\"$key\".json\n\
+             done\nexit 1\n",
+            table = table.display()
+        ),
+    );
+    script
 }

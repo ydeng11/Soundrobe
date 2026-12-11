@@ -36,6 +36,12 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_with(nominated: bool) -> Fixture {
+    fixture_importing(nominated, true)
+}
+
+/// `auto_import` off is the default a real server starts with: every release
+/// waits for a person, duplicates included.
+fn fixture_importing(nominated: bool, auto_import: bool) -> Fixture {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     let music = library.join("music");
@@ -45,8 +51,13 @@ fn fixture_with(nominated: bool) -> Fixture {
     let mut config = ServerConfig::for_tests("https://soundrobe.test");
     config.data_dir = data.clone();
     config.library_root_dir = library.clone();
-    config.staging =
-        StagingConfig::from_sources(Some(dir.join("staging")), None, &library).unwrap();
+    config.staging = StagingConfig::from_sources(
+        Some(dir.join("staging")),
+        None,
+        Some(if auto_import { "true" } else { "false" }),
+        &library,
+    )
+    .unwrap();
     let queue = WriteQueue::for_profile(&data, None)
         .unwrap()
         .with_library_authority()
@@ -142,6 +153,10 @@ async fn every_staging_command_says_so_when_staging_is_not_configured() {
         ("staging:list", json!({})),
         ("staging:prepare-now", json!({})),
         ("staging:approve", json!({"id": "x"})),
+        ("staging:remove-copies", json!({"id": "x"})),
+        ("staging:remove-duplicate", json!({"id": "x"})),
+        ("staging:keep-both", json!({"id": "x"})),
+        ("staging:keep-this", json!({"id": "x"})),
         ("staging:retry", json!({"id": "x"})),
     ] {
         let (status, body) = command_on(&app, name, payload).await;
@@ -436,6 +451,54 @@ async fn approving_never_merges_into_a_destination_that_exists() {
     );
 }
 
+#[tokio::test]
+async fn a_release_with_a_copy_waits_for_remove_copies_which_moves_the_copy_aside_and_imports_the_rest(
+) {
+    let f = fixture();
+    let album = f.staging.join("George Michael/1987 - Faith");
+    track_folder(&album, 2, 16);
+    std::fs::copy(album.join("02.flac"), album.join("02 - Copy.flac")).unwrap();
+    f.two_polls().await;
+
+    assert!(
+        tree(&f.music).is_empty(),
+        "auto import must not take a copy as a track"
+    );
+    let items = f.items().await;
+    assert_eq!(
+        items[0]["releases"][0]["reason"], "duplicate-tracks",
+        "{items:?}"
+    );
+    let id = items[0]["id"].as_str().unwrap().to_string();
+
+    let (status, body) = f.command("staging:remove-copies", json!({"id": id})).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed"], json!(["02 - Copy.flac"]));
+    assert_eq!(body["status"], "imported", "{body}");
+    assert_eq!(
+        tree(&f.music),
+        [
+            "George Michael/1987 - Faith/01.flac",
+            "George Michael/1987 - Faith/02.flac"
+        ]
+    );
+    let aside = tree(&f.staging.join("_duplicates").join(&id));
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(aside[0].ends_with("02 - Copy.flac"));
+
+    let (status, body) = f.command("staging:remove-copies", json!({"id": id})).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "nothing is left to remove: {body}"
+    );
+    let (status, _) = f
+        .command("staging:remove-copies", json!({"id": id, "extra": 1}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// Waits for the background pass a command started to settle.
 async fn until(f: &Fixture, ready: impl Fn(&Value) -> bool) -> Value {
     for _ in 0..200 {
@@ -515,12 +578,12 @@ fn a_staging_folder_inside_the_library_base_is_a_startup_error() {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
-    let inside = StagingConfig::from_sources(Some(library.join("staging")), None, &library)
+    let inside = StagingConfig::from_sources(Some(library.join("staging")), None, None, &library)
         .unwrap_err()
         .to_string();
     assert!(inside.contains("must not overlap"), "{inside}");
     // The library mounted under the staging folder would be scanned as inbox.
-    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, &library)
+    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, None, &library)
         .unwrap_err()
         .to_string();
     assert!(around.contains("must not overlap"), "{around}");
@@ -532,13 +595,13 @@ fn the_target_defaults_to_the_only_root_and_must_be_named_when_there_are_several
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
     let staging = dir.join("staging");
-    let only = StagingConfig::from_sources(Some(staging.clone()), None, &library)
+    let only = StagingConfig::from_sources(Some(staging.clone()), None, None, &library)
         .unwrap()
         .unwrap();
     assert!(only.target.ends_with("music"));
 
     std::fs::create_dir_all(library.join("classical")).unwrap();
-    let ambiguous = StagingConfig::from_sources(Some(staging.clone()), None, &library)
+    let ambiguous = StagingConfig::from_sources(Some(staging.clone()), None, None, &library)
         .unwrap_err()
         .to_string();
     assert!(
@@ -546,18 +609,179 @@ fn the_target_defaults_to_the_only_root_and_must_be_named_when_there_are_several
             && ambiguous.contains("classical, music"),
         "{ambiguous}"
     );
-    let named = StagingConfig::from_sources(Some(staging.clone()), Some("classical"), &library)
-        .unwrap()
-        .unwrap();
+    let named =
+        StagingConfig::from_sources(Some(staging.clone()), Some("classical"), None, &library)
+            .unwrap()
+            .unwrap();
     assert!(named.target.ends_with("classical"));
-    let unknown = StagingConfig::from_sources(Some(staging), Some("jazz"), &library)
+    let unknown = StagingConfig::from_sources(Some(staging), Some("jazz"), None, &library)
         .unwrap_err()
         .to_string();
     assert!(unknown.contains("is not a library root"), "{unknown}");
     assert!(
-        StagingConfig::from_sources(None, None, &library)
+        StagingConfig::from_sources(None, None, None, &library)
             .unwrap()
             .is_none(),
         "unset means the feature is off"
+    );
+}
+
+#[test]
+fn auto_import_is_off_unless_explicitly_turned_on() {
+    let dir = TempDir::new();
+    let library = dir.join("libraries");
+    std::fs::create_dir_all(library.join("music")).unwrap();
+    let staging = dir.join("staging");
+    let with = |value| StagingConfig::from_sources(Some(staging.clone()), None, value, &library);
+    assert!(!with(None).unwrap().unwrap().auto_import);
+    assert!(!with(Some("false")).unwrap().unwrap().auto_import);
+    assert!(with(Some("true")).unwrap().unwrap().auto_import);
+    // A typo must not silently import everything, nor silently hold it.
+    let typo = with(Some("ture")).unwrap_err().to_string();
+    assert!(typo.contains("SOUNDROBE_STAGING_AUTO_IMPORT"), "{typo}");
+}
+
+/// The release with this folder: its item id and its row.
+async fn release_in(f: &Fixture, folder: &str) -> (String, Value) {
+    for item in f.items().await {
+        for release in item["releases"].as_array().unwrap() {
+            if release["folder"] == folder {
+                return (item["id"].as_str().unwrap().to_string(), release.clone());
+            }
+        }
+    }
+    panic!("no release {folder}");
+}
+
+/// An album waiting for approval and a byte copy of it dropped afterwards,
+/// which waits as its duplicate. Returns the copy's item id and row, and the
+/// original's.
+async fn an_album_and_its_duplicate(f: &Fixture) -> ((String, Value), (String, Value)) {
+    track_folder(&f.staging.join("George Michael/1987 - Faith"), 2, 16);
+    f.two_polls().await;
+    let (_, original) = release_in(f, "1987 - Faith").await;
+    let parked = PathBuf::from(original["path"].as_str().unwrap());
+    let copy = f.staging.join("George Michael/Faith (another rip)");
+    std::fs::create_dir_all(&copy).unwrap();
+    for file in ["01.flac", "02.flac"] {
+        std::fs::copy(parked.join(file), copy.join(file)).unwrap();
+    }
+    f.two_polls().await;
+    (
+        release_in(f, "Faith (another rip)").await,
+        release_in(f, "1987 - Faith").await,
+    )
+}
+
+#[tokio::test]
+async fn a_duplicate_waits_for_the_operator_who_sets_it_aside_with_remove_duplicate() {
+    let f = fixture_importing(true, false);
+    let ((id, copy), (_, original)) = an_album_and_its_duplicate(&f).await;
+    assert_eq!(copy["reason"], "duplicate-release", "{copy}");
+    assert_eq!(copy["kept"], original["path"]);
+    assert!(
+        !f.staging.join("_duplicates").exists(),
+        "nothing moved on its own"
+    );
+    let name = copy["name"].as_str().unwrap();
+
+    let (status, body) = f
+        .command(
+            "staging:remove-duplicate",
+            json!({"id": id, "folder": name}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "duplicate", "{body}");
+    assert_eq!(body["kept"], original["path"]);
+    assert_eq!(
+        tree(&f.staging.join("_duplicates").join(&id).join(name)),
+        ["01.flac", "02.flac"]
+    );
+    assert!(tree(&f.music).is_empty(), "nothing was imported");
+
+    let (status, body) = f
+        .command(
+            "staging:remove-duplicate",
+            json!({"id": id, "folder": name}),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "it no longer waits as a duplicate: {body}"
+    );
+    let (status, _) = f
+        .command("staging:remove-duplicate", json!({"id": id, "extra": 1}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn keep_both_makes_a_flagged_release_ready_to_import() {
+    let f = fixture_importing(true, false);
+    let ((id, copy), _) = an_album_and_its_duplicate(&f).await;
+    let name = copy["name"].as_str().unwrap();
+
+    let (status, body) = f
+        .command("staging:keep-both", json!({"id": id, "folder": name}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "ready-to-import", "{body}");
+    let (_, row) = release_in(&f, "Faith (another rip)").await;
+    assert_eq!(row["canApprove"], true, "{row}");
+    let (status, body) = f
+        .command("staging:keep-both", json!({"id": id, "folder": name}))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "it is no duplicate any more: {body}"
+    );
+}
+
+#[tokio::test]
+async fn keep_this_swaps_the_copy_that_stays_and_is_refused_for_a_library_album() {
+    let f = fixture_importing(true, false);
+    let ((id, copy), (original_id, _)) = an_album_and_its_duplicate(&f).await;
+    let name = copy["name"].as_str().unwrap();
+
+    let (status, body) = f
+        .command("staging:keep-this", json!({"id": id, "folder": name}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "ready-to-import", "{body}");
+    let (_, chosen) = release_in(&f, "Faith (another rip)").await;
+    let (_, former) = release_in(&f, "1987 - Faith").await;
+    assert_eq!(former["reason"], "duplicate-release", "{former}");
+    assert_eq!(former["kept"], chosen["path"]);
+
+    // Approving the copy that stays imports it; the other one can then only
+    // wait on the library album, where replacing is the upgrade review's job.
+    let (status, _) = f
+        .command("staging:approve", json!({"id": id, "folder": name}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, former) = release_in(&f, "1987 - Faith").await;
+    assert_eq!(
+        former["kept"],
+        f.music
+            .join("George Michael/Faith (another rip)")
+            .to_string_lossy()
+            .as_ref()
+    );
+    let (status, body) = f
+        .command(
+            "staging:keep-this",
+            json!({"id": original_id, "folder": former["name"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("library album"),
+        "{body}"
     );
 }

@@ -10,6 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+pub mod audio_check;
+pub mod audio_match;
+pub mod copies;
+pub mod duplicates;
 pub mod extract;
 pub mod import;
 pub mod pipeline;
@@ -91,6 +95,12 @@ impl std::fmt::Debug for Passwords {
 pub struct Tools {
     pub passwords: Passwords,
     pub ffmpeg: PathBuf,
+    /// Decodes FLACs to check them. A bare `flac` when none is found, so a
+    /// missing binary surfaces as [`StagingError::ToolMissing`] when it runs.
+    pub flac: PathBuf,
+    /// Fingerprints audio to tell the same performance in another rip or
+    /// format. Without it nothing is flagged as a duplicate by fingerprint.
+    pub fpcalc: PathBuf,
     pub seven_zip: Option<PathBuf>,
     pub unar: Option<PathBuf>,
     /// Lists an archive without extracting it; ships beside `unar`.
@@ -100,8 +110,8 @@ pub struct Tools {
 
 impl Tools {
     /// Resolves tools from the process environment and `PATH`.
-    /// `SOUNDROBE_7Z_PATH`, `SOUNDROBE_UNAR_PATH`, `SOUNDROBE_LSAR_PATH` and
-    /// `SOUNDROBE_SACD_EXTRACT_PATH` override the lookup; ffmpeg follows
+    /// `SOUNDROBE_7Z_PATH`, `SOUNDROBE_UNAR_PATH`, `SOUNDROBE_LSAR_PATH`,
+    /// `SOUNDROBE_FLAC_PATH` and `SOUNDROBE_SACD_EXTRACT_PATH` override the lookup; ffmpeg follows
     /// the shared `ffmpeg_executable()` rule.
     pub fn from_env() -> Self {
         Self::from_lookup(
@@ -132,6 +142,9 @@ impl Tools {
         Self {
             passwords: Passwords::default(),
             ffmpeg: crate::infra::acoustid::ffmpeg_executable(),
+            flac: resolve("SOUNDROBE_FLAC_PATH", &["flac"])
+                .unwrap_or_else(|| PathBuf::from("flac")),
+            fpcalc: crate::infra::acoustid::fpcalc_executable(),
             seven_zip: resolve("SOUNDROBE_7Z_PATH", &["7z", "7zz", "7za"]),
             unar,
             lsar,

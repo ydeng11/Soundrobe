@@ -25,6 +25,7 @@ Use the reference-derived surfaces, palette, type scale, radii, and control geom
 
 - **Monitoring** uses a desktop rail for view tabs and linked counts. On mobile, the tabs stay above the active panel and Overview holds the counts. Failed refreshes retain the last available status, and the log view offers a retry for a failed read. [Monitoring](../src/web/MonitoringView.tsx)
 - **Tag sources** puts metadata providers and AI fallback side by side on desktop and stacks them on mobile. The page keeps unsaved fields visible, reports save outcomes, and retries the fields still pending after a partial save. [Tag sources](../src/web/TagSourcesView.tsx)
+- **Staging** lists each release with why it waits. Copies of one album that the server flagged as duplicates gather under a heading (**N copies of one album**) with the copy that stays marked **Kept**; each copy offers **Keep this** (only when the copy that stays is another waiting release), **Keep both** and **Remove duplicate**, the group offers **Remove the others**, and the page offers **Remove all duplicates** behind an inline confirm that counts them. A duplicate has no **Approve** or checkbox, so a bulk approve never imports a copy. [Staging](../src/web/StagingView.tsx)
 - **Settings** shows one category at a time and marks categories with unsaved edits. Keep immediate changes and their confirmations at the field. Lyrics URL and custom schedules keep their own Save and Cancel controls, including after a failed save. [Settings](../src/web/SettingsView.tsx)
 
 ## Verification checklist

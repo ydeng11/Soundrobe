@@ -245,6 +245,35 @@ fn parse_raw_output(output: &[u8]) -> Result<Vec<u32>, AcoustidError> {
         .collect()
 }
 
+/// A local raw Chromaprint of the first 120 seconds, for comparing two files
+/// on this machine with `fpcalc`. No lookup is made. Returns the file's whole
+/// duration in seconds and the raw frames.
+pub(crate) fn raw_fingerprint_blocking(
+    fpcalc: &Path,
+    path: &Path,
+) -> Result<(f64, Vec<u32>), AcoustidError> {
+    let output = std::process::Command::new(fpcalc)
+        .args(["-json", "-raw", "-length", "120"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| AcoustidError::MissingExecutable)?;
+    if !output.status.success() {
+        return Err(AcoustidError::ProcessFailed);
+    }
+    if output.stdout.len() > MAX_FP_OUTPUT {
+        return Err(AcoustidError::OutputTooLarge);
+    }
+    let frames = parse_raw_output(&output.stdout)?;
+    let duration = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|value| value.get("duration")?.as_f64())
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .ok_or(AcoustidError::InvalidFingerprint)?;
+    Ok((duration, frames))
+}
+
 struct FingerprintTools<'a> {
     fpcalc: &'a Path,
     ffmpeg: Option<&'a Path>,
@@ -625,6 +654,33 @@ mod tests {
         permissions.set_mode(0o700);
         fs::set_permissions(&path, permissions).unwrap();
         path
+    }
+
+    #[test]
+    fn a_local_raw_fingerprint_reads_the_first_two_minutes_and_reports_the_whole_duration() {
+        let script = fake_fpcalc("{}", 0);
+        fs::write(&script, "#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"-json -raw -length 120\" ] || exit 1\nprintf '%s' '{\"duration\":201.4,\"fingerprint\":[0,4294967295,17]}'\n").unwrap();
+        assert_eq!(
+            raw_fingerprint_blocking(&script, Path::new("fixture.wav")).unwrap(),
+            (201.4, vec![0, u32::MAX, 17])
+        );
+
+        // No duration, or a failing tool, is no fingerprint rather than a guess.
+        fs::write(&script, "#!/bin/sh\nprintf '%s' '{\"fingerprint\":[1,2,3]}'\n").unwrap();
+        assert_eq!(
+            raw_fingerprint_blocking(&script, Path::new("fixture.wav")).unwrap_err(),
+            AcoustidError::InvalidFingerprint
+        );
+        fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        assert_eq!(
+            raw_fingerprint_blocking(&script, Path::new("fixture.wav")).unwrap_err(),
+            AcoustidError::ProcessFailed
+        );
+        assert_eq!(
+            raw_fingerprint_blocking(Path::new("/nonexistent/fpcalc"), Path::new("x.wav"))
+                .unwrap_err(),
+            AcoustidError::MissingExecutable
+        );
     }
 
     #[cfg(unix)]

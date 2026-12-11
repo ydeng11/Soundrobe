@@ -127,6 +127,7 @@ impl ServerConfig {
         let staging = StagingConfig::from_sources(
             std::env::var_os("SOUNDROBE_STAGING_DIR").map(PathBuf::from),
             std::env::var("SOUNDROBE_STAGING_TARGET").ok().as_deref(),
+            std::env::var("SOUNDROBE_STAGING_AUTO_IMPORT").ok().as_deref(),
             &library_root_dir,
         )?;
 
@@ -1197,7 +1198,7 @@ fn spawn_staging_pass(state: &ServerState, settle: Option<Duration>) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StagingApproveRequest {
+struct StagingReleaseRequest {
     id: String,
     folder: Option<String>,
 }
@@ -1249,7 +1250,7 @@ async fn staging_command(
             Json(serde_json::json!({ "started": started })).into_response()
         }
         "staging:approve" => {
-            let Ok(request) = decode_command_payload::<StagingApproveRequest>(payload) else {
+            let Ok(request) = decode_command_payload::<StagingReleaseRequest>(payload) else {
                 return bad_request();
             };
             match staging
@@ -1257,6 +1258,33 @@ async fn staging_command(
                 .await
             {
                 Ok(dest) => Json(serde_json::json!({ "destination": dest })).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, error),
+            }
+        }
+        "staging:remove-copies" => {
+            let Ok(request) = decode_command_payload::<StagingReleaseRequest>(payload) else {
+                return bad_request();
+            };
+            match staging
+                .remove_copies(&request.id, request.folder.as_deref(), &host)
+                .await
+            {
+                Ok(done) => Json(done).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, error),
+            }
+        }
+        "staging:remove-duplicate" | "staging:keep-both" | "staging:keep-this" => {
+            let Ok(request) = decode_command_payload::<StagingReleaseRequest>(payload) else {
+                return bad_request();
+            };
+            let (id, folder) = (request.id.as_str(), request.folder.as_deref());
+            let done = match command {
+                "staging:remove-duplicate" => staging.remove_duplicate(id, folder, &host).await,
+                "staging:keep-both" => staging.keep_both(id, folder, &host).await,
+                _ => staging.keep_this(id, folder, &host).await,
+            };
+            match done {
+                Ok(done) => Json(done).into_response(),
                 Err(error) => error_response(StatusCode::CONFLICT, error),
             }
         }
@@ -2000,6 +2028,10 @@ fn supported_web_command(command: &str) -> bool {
             | "staging:list"
             | "staging:prepare-now"
             | "staging:approve"
+            | "staging:remove-copies"
+            | "staging:remove-duplicate"
+            | "staging:keep-both"
+            | "staging:keep-this"
             | "staging:retry"
             | "monitoring:status"
             | "monitoring:releases"
@@ -3319,9 +3351,14 @@ async fn command(
                 Err(error) => error_response(StatusCode::CONFLICT, &error),
             }
         }
-        "staging:list" | "staging:prepare-now" | "staging:approve" | "staging:retry" => {
-            staging_command(&state, &command, payload).await
-        }
+        "staging:list"
+        | "staging:prepare-now"
+        | "staging:approve"
+        | "staging:remove-copies"
+        | "staging:remove-duplicate"
+        | "staging:keep-both"
+        | "staging:keep-this"
+        | "staging:retry" => staging_command(&state, &command, payload).await,
         "monitoring:status" => Json(background_status(&state).await).into_response(),
         "monitoring:releases" => match monitoring_releases(&state).await {
             Ok(releases) => Json(releases).into_response(),

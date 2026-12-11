@@ -5,6 +5,8 @@
 //! place, so running `prepare_entry` again after a crash at any point converges
 //! to the same result.
 
+use super::audio_check::check_release;
+use super::copies::{find_copies, CopyGroup};
 use super::extract::extract_archive;
 use super::plan::{classify, detect_releases, AudioInfo, Release, ReviewReason, ScannedFile, Step};
 use super::sacd::convert_sacd;
@@ -26,6 +28,12 @@ const MAX_SIDECAR_BYTES: u64 = 1 << 20;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Prepared {
     pub releases: Vec<Release>,
+    /// Releases with a track that is missing audio or cannot be decoded, and
+    /// what is wrong. Never planned: they wait for the operator.
+    pub damaged: Vec<(Release, String)>,
+    /// Releases that hold two copies of a track, with the copies. Never
+    /// planned: importing them would add the copies as extra tracks.
+    pub copies: Vec<(Release, Vec<CopyGroup>)>,
     pub review: Vec<(PathBuf, ReviewReason)>,
 }
 
@@ -277,10 +285,23 @@ pub fn prepare_entry(
         let steps = classify(&files, &read_sidecars(&files)?);
         if steps.is_empty() {
             let scan = detect_releases(work_dir, &scan_dir(work_dir)?);
-            return Ok(Prepared {
-                releases: scan.releases,
+            let mut prepared = Prepared {
                 review: scan.review,
-            });
+                ..Prepared::default()
+            };
+            for release in scan.releases {
+                if let Some(detail) = check_release(&release.dir, originals_dir, work_dir, tools)? {
+                    prepared.damaged.push((release, detail));
+                    continue;
+                }
+                let copies = find_copies(&release.dir)?;
+                if copies.is_empty() {
+                    prepared.releases.push(release);
+                } else {
+                    prepared.copies.push((release, copies));
+                }
+            }
+            return Ok(prepared);
         }
         refuse_colliding_splits(&steps)?;
         for (index, step) in steps.iter().enumerate() {
@@ -476,6 +497,55 @@ mod tests {
     }
 
     #[test]
+    fn a_release_with_a_damaged_track_is_set_aside_with_what_is_wrong_and_the_rest_flow_on() {
+        let dir = TempDir::new();
+        let entry = dir.join("inbox/George Michael");
+        track_folder(&entry.join("1987 - Faith"), 2, 16);
+        track_folder(&entry.join("1998 - Older"), 2, 16);
+        let bad = entry.join("1987 - Faith/02.flac");
+        let bytes = fs::read(&bad).unwrap();
+        fs::write(&bad, &bytes[..bytes.len() / 2]).unwrap();
+
+        let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
+
+        let healthy: Vec<_> = prepared
+            .releases
+            .iter()
+            .map(|r| r.folder.as_str())
+            .collect();
+        assert_eq!(healthy, ["1998 - Older"]);
+        let [(release, detail)] = prepared.damaged.as_slice() else {
+            panic!("{:?}", prepared.damaged);
+        };
+        assert_eq!(release.folder, "1987 - Faith");
+        assert!(detail.contains("02.flac stops at"), "{detail}");
+    }
+
+    #[test]
+    fn a_release_holding_two_copies_of_a_track_is_set_aside_with_the_copies_named() {
+        let dir = TempDir::new();
+        let entry = dir.join("inbox/George Michael");
+        track_folder(&entry.join("1987 - Faith"), 2, 16);
+        track_folder(&entry.join("1998 - Older"), 2, 16);
+        let faith = entry.join("1987 - Faith");
+        fs::copy(faith.join("02.flac"), faith.join("02 (1).flac")).unwrap();
+
+        let prepared = run_all(&entry, dir.path(), &tools()).unwrap();
+
+        let healthy: Vec<_> = prepared
+            .releases
+            .iter()
+            .map(|r| r.folder.as_str())
+            .collect();
+        assert_eq!(healthy, ["1998 - Older"]);
+        let [(release, groups)] = prepared.copies.as_slice() else {
+            panic!("{:?}", prepared.copies);
+        };
+        assert_eq!(release.folder, "1987 - Faith");
+        assert_eq!(groups[0].remove, ["02 (1).flac"]);
+    }
+
+    #[test]
     fn rerunning_after_a_crash_mid_split_converges_to_the_clean_result() {
         let clean = TempDir::new();
         let entry = george_michael(&clean.join("inbox"));
@@ -643,7 +713,8 @@ mod tests {
                 zip::write::SimpleFileOptions::default(),
             )
             .unwrap();
-            w.write_all(b"not really flac").unwrap();
+            w.write_all(&fs::read(real_flac(dir.path())).unwrap())
+                .unwrap();
             w.finish().unwrap();
         }
         let outer = dir.join("inbox/outer.zip");
@@ -771,7 +842,7 @@ mod tests {
 
     /// A 7z stand-in that, like the real one, can extract a split archive only
     /// while every volume sits beside the first.
-    fn volume_7z(path: &Path, volumes: &[&str]) {
+    fn volume_7z(path: &Path, volumes: &[&str], sample: &Path) {
         let checks: String = volumes
             .iter()
             .map(|name| format!("[ -f \"$dir/{name}\" ] || {{ echo \"ERROR: Missing volume {name}\" >&2; exit 2; }}\n"))
@@ -779,7 +850,8 @@ mod tests {
         write_script(
             path,
             &format!(
-                "[ \"$1\" = l ] && exit 0\nfor a; do case \"$a\" in -o*) out=\"${{a#-o}}\";; -*|x) ;; *) first=\"$a\";; esac; done\ndir=$(dirname \"$first\")\n{checks}mkdir -p \"$out/George Michael/1987 - Faith\"\necho a > \"$out/George Michael/1987 - Faith/01.flac\"\n"
+                "[ \"$1\" = l ] && exit 0\nfor a; do case \"$a\" in -o*) out=\"${{a#-o}}\";; -*|x) ;; *) first=\"$a\";; esac; done\ndir=$(dirname \"$first\")\n{checks}mkdir -p \"$out/George Michael/1987 - Faith\"\ncp '{}' \"$out/George Michael/1987 - Faith/01.flac\"\n",
+                sample.display()
             ),
         );
     }
@@ -789,7 +861,7 @@ mod tests {
         let dir = TempDir::new();
         let volumes = ["Faith.part1.rar", "Faith.part2.rar", "Faith.part3.rar"];
         let seven = dir.join("fake7z");
-        volume_7z(&seven, &volumes);
+        volume_7z(&seven, &volumes, &real_flac(dir.path()));
         let entry = dir.join("inbox/Faith");
         for name in volumes {
             touch(&entry.join(name), "Rar!");
@@ -820,7 +892,11 @@ mod tests {
         let dir = TempDir::new();
         let seven = dir.join("fake7z");
         let calls = dir.join("extractions.log");
-        volume_7z(&seven, &["Faith.part1.rar", "Faith.part2.rar"]);
+        volume_7z(
+            &seven,
+            &["Faith.part1.rar", "Faith.part2.rar"],
+            &real_flac(dir.path()),
+        );
         // Count real extractions so a second one is caught.
         let counted = dir.join("fake7z-counted");
         write_script(

@@ -95,6 +95,27 @@ fn non_empty(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// What a ripper writes when it found no metadata: "Unknown Artist",
+/// "未知标题", "Track01", "Track 2". None of it names anything.
+fn is_placeholder(text: &str) -> bool {
+    const NAMES: [&str; 8] = [
+        "unknown artist",
+        "unknown title",
+        "unknown album",
+        "未知艺术家",
+        "未知藝術家",
+        "未知标题",
+        "未知標題",
+        "未知专辑",
+    ];
+    let folded = text.trim().to_lowercase();
+    let numbered = folded
+        .strip_prefix("track")
+        .map(|rest| rest.trim_start())
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+    numbered || NAMES.contains(&folded.as_str())
+}
+
 fn parse_index_time(text: &str) -> Option<CdTime> {
     let mut parts = text.trim().split(':');
     let minutes = parts.next()?.parse().ok()?;
@@ -170,7 +191,7 @@ pub fn parse_cue(bytes: &[u8]) -> Result<CueSheet> {
                 }
             }
             "TITLE" | "PERFORMER" => {
-                let value = non_empty(quoted_or_rest(rest));
+                let value = non_empty(quoted_or_rest(rest)).filter(|v| !is_placeholder(v));
                 match (&mut current, in_track) {
                     (Some(track), _) if command.eq_ignore_ascii_case("TITLE") => {
                         track.title = value
@@ -363,6 +384,23 @@ FILE \"Faith.flac\" WAVE\r\n\
             ]
         );
         assert_eq!(sheet.tracks[1].performer.as_deref(), Some("G. Michael"));
+    }
+
+    #[test]
+    fn a_rippers_placeholder_names_are_no_names_at_all() {
+        // EAC leaves these when it found no metadata. Taken as real, the
+        // release would import as "未知艺术家/未知标题" and never be
+        // compared with the artist's other editions.
+        let text = "PERFORMER \"未知艺术家\"\nTITLE \"未知标题\"\nFILE \"x.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"Track01\"\n    PERFORMER \"Unknown Artist\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Track 2\"\n    INDEX 01 04:00:00\n  TRACK 03 AUDIO\n    TITLE \"Track Thirteen\"\n    INDEX 01 08:00:00\n";
+        let cue = parse_cue(text.as_bytes()).unwrap();
+        let sheet = &cue.files[0].sheet;
+        assert_eq!(sheet.performer, None);
+        assert_eq!(sheet.album, None);
+        assert_eq!(sheet.tracks[0].title, None);
+        assert_eq!(sheet.tracks[0].performer, None);
+        assert_eq!(sheet.tracks[1].title, None);
+        // A real title that merely starts with "Track" is kept.
+        assert_eq!(sheet.tracks[2].title.as_deref(), Some("Track Thirteen"));
     }
 
     #[test]
