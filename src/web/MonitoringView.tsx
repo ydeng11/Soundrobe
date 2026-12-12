@@ -742,7 +742,7 @@ export function MonitoringView({
             </p>
 
             {missingFolders > 0 && (
-              <p className="sr-cell--muted" data-testid="release-missing-folders">
+              <p className="sr-field__static sr-cell--muted" data-testid="release-missing-folders">
                 {missingFolders === 1
                   ? "1 album folder no longer exists and is hidden."
                   : `${missingFolders} album folders no longer exist and are hidden.`}

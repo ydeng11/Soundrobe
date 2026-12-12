@@ -70,8 +70,8 @@ export const TRIGGER_LABEL: Record<BackgroundRunTrigger, string> = {
  */
 const REASON_LABEL: Record<string, string> = {
   verified_track_core: "Track titles/artists verified; edition unresolved",
-  partial_collection: "Only some of the album's tracks were found",
-  provider_incomplete: "Catalogue match was missing information",
+  partial_collection: "Folder holds only part of the matched release",
+  provider_incomplete: "Catalogue search did not finish; it can be resumed",
   provider_retryable: "Catalogue lookup failed; will retry",
   provider_retry_exhausted: "Catalogue lookup kept failing; retries used up",
   provider_unavailable: "Catalogue service was unavailable",
