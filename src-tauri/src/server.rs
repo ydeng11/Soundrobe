@@ -290,6 +290,10 @@ fn release_is_healthy(path: &Path) -> Result<bool, String> {
                     .as_deref()
                     .is_some_and(|value| !value.trim().is_empty());
             has_identity
+                && track
+                    .album_artist
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
                 && (track
                     .musicbrainz_album_id
                     .as_deref()
@@ -8172,7 +8176,7 @@ mod tests {
         )
         .unwrap();
         let queue = WriteQueue::default();
-        let patch = serde_json::from_value(json!({"title":"Song", "artist":"Singer", "album":"Album", "musicbrainzAlbumId":"release", "trackNumber":1, "trackTotal":12})).unwrap();
+        let patch = serde_json::from_value(json!({"title":"Song", "artist":"Singer", "album":"Album", "albumArtist":null, "musicbrainzAlbumId":"release", "trackNumber":1, "trackTotal":12})).unwrap();
         crate::commands::mutations::write_track_queued(&queue, file.clone(), patch)
             .await
             .unwrap();
@@ -8181,6 +8185,14 @@ mod tests {
             "one of twelve recordings remains a partial collection even after successful tags"
         );
         let patch = serde_json::from_value(json!({"trackTotal":1})).unwrap();
+        crate::commands::mutations::write_track_queued(&queue, file.clone(), patch)
+            .await
+            .unwrap();
+        assert!(
+            !release_is_healthy(&album).unwrap(),
+            "without an album artist the release still needs tagging, so a run fills it in"
+        );
+        let patch = serde_json::from_value(json!({"albumArtist":"Singer"})).unwrap();
         crate::commands::mutations::write_track_queued(&queue, file, patch)
             .await
             .unwrap();

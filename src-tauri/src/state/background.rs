@@ -106,7 +106,7 @@ impl Default for BackgroundSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseHealth {
-    /// Core tags and a provider id are present.
+    /// Core tags, an album artist and a provider id are present.
     Healthy,
     /// Surveyed and incomplete; a run would pick it up.
     NeedsTagging,

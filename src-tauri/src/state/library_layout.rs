@@ -28,13 +28,24 @@ impl AlbumLayout {
 
 /// Where `album` sits in the library rooted at `library`.
 ///
-/// An artist folder whose cleaned name is a placeholder ("Unknown Artist")
+/// A trailing disc folder is read as part of its album. An artist folder
+/// whose cleaned name is a placeholder ("Unknown Artist")
 /// credits nobody, so it reads as `Unknown`.
 pub(crate) fn classify(library: &Path, album: &Path) -> AlbumLayout {
     let Some(relative) = album.strip_prefix(library).ok() else {
         return AlbumLayout::Unknown;
     };
-    let mut parts = relative.iter();
+    let mut parts = relative.iter().collect::<Vec<_>>();
+    // A disc folder (`Album/CD1`) is part of its album, not a level of its own.
+    if parts.len() > 2
+        && parts
+            .last()
+            .and_then(|part| part.to_str())
+            .is_some_and(|name| crate::staging::plan::disc_number(name).is_some())
+    {
+        parts.pop();
+    }
+    let mut parts = parts.into_iter();
     let Some(category) = parts.next().and_then(|part| part.to_str()) else {
         return AlbumLayout::Unknown;
     };
@@ -144,6 +155,9 @@ mod tests {
             ("Compilations/Albums", AlbumLayout::Compilation),
             ("Compilations/TV OST", AlbumLayout::Compilation),
             ("Various_Artists/keep/TV OST", AlbumLayout::Compilation),
+            ("Enya/Watermark/CD1", AlbumLayout::Artist("Enya".into())),
+            ("Compilations/TV OST/Disc 2", AlbumLayout::Compilation),
+            ("Enya/CD1", AlbumLayout::Artist("Enya".into())),
             ("Singles/XO", AlbumLayout::Unknown),
             ("Unknown Artist/XO", AlbumLayout::Unknown),
             ("Beyoncé/Unknown wrapper/XO", AlbumLayout::Unknown),

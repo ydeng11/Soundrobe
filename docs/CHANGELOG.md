@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When a catalogue match names no album artist, auto-tag credits the library's artist folder, or Various Artists under a compilation folder. It no longer writes a wrapper folder such as `Singles` or a disc folder's parent album as the album artist. When the layout gives no credit, the existing album artist is left unchanged.
+- Background tagging no longer counts a release as healthy while any track lacks an album artist, so already-tagged albums with an empty album artist are picked up again.
+
 - Album auto-tag suggests a year for review, without writing it, when a single-version or guest preview matches the file's audio, or when a distributor asset matches an instrumental. These dates identify the recording or a commercial release, not necessarily the edition you own. A year that other evidence holds as conflicting gets no such suggestion.
 - Album auto-tag no longer writes a year the model chose from a programme, circulation report or catalogue occurrence. It offers that year for review. The track takes the year the album's other songs agree on only when that year matches the offered one.
 - Album auto-tag can suggest a named remix’s circulation year from a verified uploader and a one-track single’s genre from an archived iTunes listing with matching artwork.

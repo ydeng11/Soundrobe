@@ -7685,6 +7685,17 @@ fn has_writable_track_fields(track: &TrackCandidate) -> bool {
         || track.musicbrainz_track_id.is_some()
 }
 
+/// The album artist the folder layout implies. Inside an enrolled library the
+/// layout is read from its root; elsewhere the album is taken to sit in an
+/// `{artist}/{album}` pair.
+fn folder_album_artist_credit(album_path: &Path) -> Option<String> {
+    let layout = match crate::state::library_authority::root_for_directory(album_path) {
+        Ok(root) => library_layout::classify(&root, &album_path.canonicalize().ok()?),
+        Err(_) => library_layout::classify(album_path.parent()?.parent()?, album_path),
+    };
+    layout.album_artist_credit().map(str::to_owned)
+}
+
 async fn apply_candidate_tags_reported(
     album_path: &Path,
     candidate: &AlbumCandidate,
@@ -7709,21 +7720,18 @@ async fn apply_candidate_tags_reported(
         crate::infra::bounded_eval::paired_event(serde_json::json!({"kind":"application_scope", "selectedIndices":selected, "clearTags":clear_tags}))
             .map_err(ApiError::Message)?;
     }
-    let fallback_artist = album_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
     let album_artists = if candidate.album_artists.is_empty() {
-        vec![fallback_artist.to_string()]
+        folder_album_artist_credit(album_path).into_iter().collect()
     } else {
         candidate.album_artists.clone()
     };
-    let album_artist = album_artists.join(" & ");
     let mut album_fields = serde_json::Map::new();
     insert_option(&mut album_fields, "album", &candidate.album);
-    album_fields.insert("albumArtist".into(), album_artist.into());
-    album_fields.insert("albumArtists".into(), serde_json::json!(album_artists));
+    // No provider credit and no layout credit: leave any existing album artist alone.
+    if !album_artists.is_empty() {
+        album_fields.insert("albumArtist".into(), album_artists.join(" & ").into());
+        album_fields.insert("albumArtists".into(), serde_json::json!(album_artists));
+    }
     // Only write year when the candidate has one; a missing year must not
     // remove an existing YEAR tag (insert_option would emit `null` → Patch::Null).
     let content_only = candidate.verification.as_deref() == Some("album_content");
@@ -11901,6 +11909,65 @@ mod tests {
         assert_eq!(first.title.as_deref(), Some("First"));
         assert_eq!(second.title.as_deref(), Some("Second"));
         assert_eq!(second.artist.as_deref(), Some("Album Artist feat. Guest"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A provider match that names no album artist must credit the library's
+    /// artist folder (or Various Artists under Compilations), never a wrapper
+    /// folder that happens to be the album's parent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn candidate_without_album_artist_takes_the_credit_from_the_library_layout() {
+        let root = temp_root();
+        let library = root.join("Library");
+        let queue = crate::state::write_queue::WriteQueue::default();
+        let candidate = AlbumCandidate {
+            album: Some("Canonical Album".into()),
+            tracks: vec![track("First", "Performer")],
+            source: LookupSource::Musicbrainz,
+            ..AlbumCandidate::default()
+        };
+        let albums = [
+            ("Enya/Singles/Orinoco Flow", Some("Enya")),
+            ("Compilations/TV OST", Some("Various Artists")),
+            ("Enya/Watermark/CD1", Some("Enya")),
+            // No layout credit: the fixture's own album artist is left alone.
+            ("Loose Album", Some("Corpus Album Artist")),
+        ];
+        for (relative, _) in albums {
+            let album = library.join(relative);
+            fs::create_dir_all(&album).unwrap();
+            fs::copy(corpus_mp3(), album.join("01.mp3")).unwrap();
+        }
+        crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
+        for (relative, expected) in albums {
+            let album = library.join(relative);
+            apply_candidate_tags(&album, &candidate, &queue).await.unwrap();
+            let tags = crate::commands::tracks::read_track_metadata(&album.join("01.mp3")).unwrap();
+            assert_eq!(tags.album_artist.as_deref(), expected, "{relative}");
+            assert_eq!(tags.album.as_deref(), Some("Canonical Album"), "{relative}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Outside an enrolled library the artist folder is still the best credit.
+    #[tokio::test]
+    async fn candidate_without_album_artist_credits_the_artist_folder_outside_a_library() {
+        let root = temp_root();
+        let album = root.join("Enya/Watermark");
+        fs::create_dir_all(&album).unwrap();
+        fs::copy(corpus_mp3(), album.join("01.mp3")).unwrap();
+        let candidate = AlbumCandidate {
+            album: Some("Watermark".into()),
+            tracks: vec![track("First", "Enya")],
+            source: LookupSource::Musicbrainz,
+            ..AlbumCandidate::default()
+        };
+        apply_candidate_tags(&album, &candidate, &crate::state::write_queue::WriteQueue::default())
+            .await
+            .unwrap();
+        let tags = crate::commands::tracks::read_track_metadata(&album.join("01.mp3")).unwrap();
+        assert_eq!(tags.album_artist.as_deref(), Some("Enya"));
         fs::remove_dir_all(root).unwrap();
     }
 
