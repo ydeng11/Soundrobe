@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When an album waits for review because it is filed wrongly in the library, Monitoring says so and names the specifics: a misspelt or missing-article artist folder against the catalogue name, a compilation filed under an artist folder, album artist tags that disagree with the folder, or a folder whose place in the library does not say who the album artist is. Nothing on disk is moved, renamed or retagged.
 - Monitoring shows why each album needs review, in plain words, with the raw code on hover. Albums whose folder no longer exists are no longer listed; a line above the release list says how many are hidden. Nothing on disk is changed.
 - When a catalogue match names no album artist, auto-tag credits the library's artist folder, or Various Artists under a compilation folder. It no longer writes a wrapper folder such as `Singles` or a disc folder's parent album as the album artist. When the layout gives no credit, the existing album artist is left unchanged.
 - Background tagging no longer counts a release as healthy while any track lacks an album artist, so already-tagged albums with an empty album artist are picked up again.

@@ -134,6 +134,39 @@ describe("Monitoring", () => {
     expect(screen.getAllByTestId("release-reason")).toHaveLength(1);
   });
 
+  // The screen is where the diagnosis reaches the operator: the specific
+  // sentence shows, with the raw code kept for support.
+  it("shows the specifics of a layout finding", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            {
+              path: "/library/The killer/Hot Fuss",
+              status: "needs_review",
+              reason: "artist_folder_misspelt",
+              finding: {
+                kind: "artistFolderMisspelt",
+                folder: "The killer",
+                providerArtist: "The Killers",
+              },
+            },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    const reason = await screen.findByTestId("release-reason");
+    expect(reason.textContent).toBe(
+      'Artist folder "The killer" may be misspelt; the catalogue says "The Killers"',
+    );
+    expect(reason.getAttribute("title")).toBe("artist_folder_misspelt");
+  });
+
   // The count is the only trace of albums that were dropped from the list, so
   // it must appear when there are some and stay out of the way otherwise.
   it("mentions hidden album folders only when there are some", async () => {

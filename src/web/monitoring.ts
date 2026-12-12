@@ -20,6 +20,7 @@ import type {
   BackgroundRunItem,
   BackgroundRunStatus,
   BackgroundRunTrigger,
+  LayoutFinding,
   MonitoredRelease,
   ReleaseHealthStatus,
 } from "../shared/web-adapter";
@@ -88,11 +89,37 @@ const REASON_LABEL: Record<string, string> = {
   discovery_budget_limited: "Research stopped at its time or request budget",
   ai_fallback: "AI-suggested values need review",
   interrupted_checkpoint: "A run was interrupted before this album finished",
+  artist_folder_misspelt: "Artist folder may be misspelt",
+  compilation_in_artist_folder: "Compilation filed under an artist folder",
+  album_artist_conflict: "Album artist tags disagree with the folder",
+  unplaceable_path: "The folder's position in the library does not say who the album artist is",
 };
 
-/** The label for a worker reason code, or the code itself when it has none. */
-export function reasonLabel(code: string): string {
-  return REASON_LABEL[code] ?? code;
+function findingLabel(finding: LayoutFinding): string {
+  switch (finding.kind) {
+    case "artistFolderMisspelt":
+      return `Artist folder "${finding.folder}" may be misspelt; the catalogue says "${finding.providerArtist}"`;
+    case "compilationInArtistFolder":
+      return `Compilation filed under the artist folder "${finding.folderArtist}"`;
+    case "albumArtistConflict": {
+      // "Various Artists" is the Compilations credit, not a folder's name.
+      const place =
+        finding.expected === "Various Artists"
+          ? "the Compilations folder"
+          : `the folder "${finding.expected}"`;
+      return `Album artist tags (${finding.found.join(", ")}) disagree with ${place}`;
+    }
+    case "unplaceablePath":
+      return REASON_LABEL.unplaceable_path;
+  }
+}
+
+/**
+ * The label for a worker reason code, or the code itself when it has none.
+ * A layout finding names its specifics; the code alone says only the kind.
+ */
+export function reasonLabel(code: string, finding?: LayoutFinding): string {
+  return finding ? findingLabel(finding) : (REASON_LABEL[code] ?? code);
 }
 
 /**

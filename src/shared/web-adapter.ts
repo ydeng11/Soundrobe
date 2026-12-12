@@ -475,11 +475,20 @@ export type ReleaseHealthStatus =
   | "needs_review"
   | "failed";
 
+/** Why an album is filed wrongly in the library; mirrors the Rust `LayoutFinding`. */
+export type LayoutFinding =
+  | { kind: "artistFolderMisspelt"; folder: string; providerArtist: string }
+  | { kind: "compilationInArtistFolder"; folderArtist: string }
+  | { kind: "albumArtistConflict"; expected: string; found: string[] }
+  | { kind: "unplaceablePath" };
+
 export interface MonitoredRelease {
   path: string;
   status: ReleaseHealthStatus;
   /** Why the album needs review, as a worker reason code; absent when unknown. */
   reason?: string;
+  /** The specifics behind a layout reason; absent for every other reason. */
+  finding?: LayoutFinding;
 }
 
 export interface MonitoringReviewAcknowledgement extends MonitoredRelease {

@@ -804,7 +804,7 @@ export function MonitoringView({
                                 data-testid="release-reason"
                                 title={release.reason}
                               >
-                                {reasonLabel(release.reason)}
+                                {reasonLabel(release.reason, release.finding)}
                               </span>
                             )}
                           </td>
