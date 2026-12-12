@@ -1959,7 +1959,7 @@ async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, S
     let mut review_reasons = HashMap::new();
     for review in reviews {
         if review.path.is_dir() {
-            review_reasons.insert(review.path.to_string_lossy().into_owned(), review.reason);
+            review_reasons.insert(review.path.to_string_lossy().into_owned(), review);
         } else {
             missing_folders += 1;
         }
@@ -1978,24 +1978,30 @@ async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, S
             release_entry(path, status, review_reasons.get(path))
         })
         .collect::<Vec<_>>();
-    for (path, reason) in &review_reasons {
+    for (path, review) in &review_reasons {
         if known.insert(path.clone()) {
-            releases.push(release_entry(path, ReleaseHealth::NeedsReview, Some(reason)));
+            releases.push(release_entry(path, ReleaseHealth::NeedsReview, Some(review)));
         }
     }
     releases.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     Ok(serde_json::json!({ "releases": releases, "missingFolders": missing_folders }))
 }
 
-/// One monitoring row; `reason` is omitted unless the worker knows one.
+/// One monitoring row; `reason` is omitted unless the worker knows one, and
+/// `finding` unless the reason is a layout finding with its specifics.
 fn release_entry(
     path: &str,
     status: ReleaseHealth,
-    reason: Option<&Option<String>>,
+    review: Option<&crate::state::worker::ActionableReview>,
 ) -> serde_json::Value {
     let mut entry = serde_json::json!({ "path": path, "status": status });
-    if let Some(Some(reason)) = reason {
-        entry["reason"] = serde_json::json!(reason);
+    if let Some(review) = review {
+        if let Some(reason) = &review.reason {
+            entry["reason"] = serde_json::json!(reason);
+        }
+        if let Some(detail) = &review.detail {
+            entry["finding"] = detail.clone();
+        }
     }
     entry
 }
@@ -8322,6 +8328,46 @@ mod tests {
         let cookie = signed_in(app.clone()).await;
         let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
         assert_eq!(value["releases"][0]["reason"], json!("recording_identity"));
+    }
+
+    // The Monitoring screen words the reason from the finding's specifics, so
+    // the endpoint must hand them over, and only for rows that have them.
+    #[tokio::test]
+    async fn monitoring_releases_return_the_layout_finding_next_to_the_reason() {
+        use crate::commands::auto_tag_layout::LayoutFinding;
+        use crate::state::worker::LayoutFlag;
+        let config = isolated_config("layout-finding");
+        let flagged = config.library_root_dir.join("Library/The killer/Album");
+        let plain = config.library_root_dir.join("Library/Other/Album");
+        fs::create_dir_all(&flagged).unwrap();
+        fs::create_dir_all(&plain).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        let finding = LayoutFinding::ArtistFolderMisspelt {
+            folder: "The killer".into(),
+            provider_artist: "The Killers".into(),
+        };
+        for album in [&flagged, &plain] {
+            worker.enqueue(std::slice::from_ref(album), "manual").unwrap();
+            worker.mark_running(album, "run").unwrap();
+            let layout = if album == &flagged { LayoutFlag::Raise(&finding) } else { LayoutFlag::Keep };
+            worker
+                .finish_with_layout(album, "run", "needs_review", Some("ambiguous_edition"), None, &json!({}), layout)
+                .unwrap();
+        }
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let releases = value["releases"].as_array().unwrap();
+        let flagged_entry = releases.iter().find(|r| r["path"] == json!(flagged)).unwrap();
+        assert_eq!(flagged_entry["reason"], json!("artist_folder_misspelt"));
+        assert_eq!(
+            flagged_entry["finding"],
+            json!({"kind":"artistFolderMisspelt","folder":"The killer","providerArtist":"The Killers"})
+        );
+        let plain_entry = releases.iter().find(|r| r["path"] == json!(plain)).unwrap();
+        assert_eq!(plain_entry["reason"], json!("ambiguous_edition"));
+        assert!(plain_entry.get("finding").is_none());
     }
 
     // -----------------------------------------------------------------------
