@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Monitoring shows why each album needs review, in plain words, with the raw code on hover. Albums whose folder no longer exists are no longer listed; a line above the release list says how many are hidden. Nothing on disk is changed.
 - When a catalogue match names no album artist, auto-tag credits the library's artist folder, or Various Artists under a compilation folder. It no longer writes a wrapper folder such as `Singles` or a disc folder's parent album as the album artist. When the layout gives no credit, the existing album artist is left unchanged.
 - Background tagging no longer counts a release as healthy while any track lacks an album artist, so already-tagged albums with an empty album artist are picked up again.
 

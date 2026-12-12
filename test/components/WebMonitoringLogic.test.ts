@@ -23,6 +23,7 @@ import {
   levelCounts,
   levelOf,
   parseLog,
+  reasonLabel,
   relativeTime,
 } from "../../src/web/monitoring";
 
@@ -333,4 +334,26 @@ it("explains a format readback conflict without promoting provider field counts"
       {stage: "coverage", localFiles: 1, verifiedTracks: 1, completeTrackCore: false}]}});
   expect(lines).toContain("Written title or ordered artist credits did not match the verified fields.");
   expect(lines.join(" ")).not.toContain("had verified titles and artists");
+});
+
+describe("reasonLabel", () => {
+  // An operator seeing "Needs review" must learn what to look at; a raw code
+  // like provider_incomplete tells them nothing, so every code the tagger emits
+  // reads as plain English.
+  it("words a known code in plain English", () => {
+    expect(reasonLabel("provider_incomplete")).not.toBe("provider_incomplete");
+    expect(reasonLabel("recording_identity")).toMatch(/recording/i);
+  });
+
+  // A code added to the tagger later must still show something truthful
+  // rather than blank out or throw.
+  it("falls back to the raw code for one it does not know", () => {
+    expect(reasonLabel("brand_new_code")).toBe("brand_new_code");
+  });
+
+  it("keeps the verified-track-core wording the run ledger already shows", () => {
+    expect(reasonLabel("verified_track_core")).toBe(
+      "Track titles/artists verified; edition unresolved",
+    );
+  });
 });

@@ -110,6 +110,60 @@ describe("Monitoring", () => {
     );
   });
 
+  // "Needs review" with no explanation leaves the operator guessing; the
+  // reason code stays reachable for support in the tooltip.
+  it("says why a release needs review", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            { path: "/library/A/One", status: "needs_review", reason: "provider_incomplete" },
+            { path: "/library/A/Two", status: "needs_review" },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    const reason = await screen.findByTestId("release-reason");
+    expect(reason.textContent).not.toBe("provider_incomplete");
+    expect(reason.getAttribute("title")).toBe("provider_incomplete");
+    expect(screen.getAllByTestId("release-reason")).toHaveLength(1);
+  });
+
+  // The count is the only trace of albums that were dropped from the list, so
+  // it must appear when there are some and stay out of the way otherwise.
+  it("mentions hidden album folders only when there are some", async () => {
+    const { unmount } = render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases: [], missingFolders: 2 })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    expect((await screen.findByTestId("release-missing-folders")).textContent).toBe(
+      "2 album folders no longer exist and are hidden.",
+    );
+    unmount();
+
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases: [], missingFolders: 0 })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findByTestId("release-count");
+    expect(screen.queryByTestId("release-missing-folders")).toBeNull();
+  });
+
   it("keeps the operation log reachable here, since it has no navigation entry", async () => {
     // The operations answer the same question this view does - what has the
     // background tagger been doing - so they live here. If this tab disappeared,

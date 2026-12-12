@@ -65,6 +65,37 @@ export const TRIGGER_LABEL: Record<BackgroundRunTrigger, string> = {
 };
 
 /**
+ * Plain-English wording for the reason codes the tagger records when an album
+ * waits for review. Unknown codes fall back to the raw code in `reasonLabel`.
+ */
+const REASON_LABEL: Record<string, string> = {
+  verified_track_core: "Track titles/artists verified; edition unresolved",
+  partial_collection: "Only some of the album's tracks were found",
+  provider_incomplete: "Catalogue match was missing information",
+  provider_retryable: "Catalogue lookup failed; will retry",
+  provider_retry_exhausted: "Catalogue lookup kept failing; retries used up",
+  provider_unavailable: "Catalogue service was unavailable",
+  recording_conflict: "Recordings disagree with the catalogue match",
+  recording_identity: "A recording could not be identified with confidence",
+  duplicate_metadata_conflict: "Duplicate tracks carry conflicting metadata",
+  provider_credit_conflict: "Catalogue credits conflict with the file tags",
+  ambiguous_edition: "More than one edition matches",
+  edition_unresolved: "Could not tell which edition this is",
+  provider_left_gaps: "Catalogue match left some fields empty",
+  missing_identity: "Tracks lack the identity needed to match them",
+  ai_validation_failed: "AI suggestion failed validation",
+  ai_circuit_open: "AI lookups paused after repeated failures",
+  discovery_budget_limited: "Research stopped at its time or request budget",
+  ai_fallback: "AI-suggested values need review",
+  interrupted_checkpoint: "A run was interrupted before this album finished",
+};
+
+/** The label for a worker reason code, or the code itself when it has none. */
+export function reasonLabel(code: string): string {
+  return REASON_LABEL[code] ?? code;
+}
+
+/**
  * The releases of a run an operator can still do something about.
  *
  * This is the complement of "it worked", and it is deliberately what the retry
@@ -98,7 +129,8 @@ export function describeRunItems(run: BackgroundRun): string {
  * supplied the tags, or both. Absent for a release that simply worked.
  */
 export function describeRunItemReason(item: BackgroundRunItem): string {
-  const reason = item.reason === "verified_track_core" ? "Track titles/artists verified; edition unresolved" : item.reason;
+  const reason =
+    item.reason === "verified_track_core" ? REASON_LABEL.verified_track_core : item.reason;
   const parts = [reason, item.authority ? `via ${item.authority}` : null].filter(
     (part): part is string => Boolean(part),
   );

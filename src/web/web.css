@@ -1109,6 +1109,12 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.sr-release-reason {
+  display: block;
+  font-size: var(--sr-fs-2xs);
+  line-height: var(--sr-lh-tight);
+  white-space: normal;
+}
 .sr-table--releases .sr-release-actions > div {
   display: flex;
   align-items: center;

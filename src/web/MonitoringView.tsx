@@ -39,6 +39,7 @@ import {
   itemsNeedingAction,
   levelCounts,
   parseLog,
+  reasonLabel,
   relativeTime,
   type LogLevel,
 } from "./monitoring";
@@ -78,7 +79,7 @@ function RunSummary({ run }: { run: BackgroundRun }) {
 export interface MonitoringViewProps {
   /** Injected for tests. */
   loadStatus?: () => Promise<MonitoringStatus>;
-  loadReleases?: () => Promise<{ releases: MonitoredRelease[] }>;
+  loadReleases?: () => Promise<{ releases: MonitoredRelease[]; missingFolders?: number }>;
   readLog?: (source: MonitoringLogSource, lines?: number) => Promise<MonitoringLog>;
   runNow?: () => Promise<{ taskId: string }>;
   /**
@@ -173,6 +174,7 @@ export function MonitoringView({
 }: MonitoringViewProps) {
   const [status, setStatus] = React.useState<MonitoringStatus | null>(null);
   const [releases, setReleases] = React.useState<MonitoredRelease[]>([]);
+  const [missingFolders, setMissingFolders] = React.useState(0);
   const [log, setLog] = React.useState<MonitoringLog | null>(null);
   const [source, setSource] = React.useState<MonitoringLogSource>("app");
   const [error, setError] = React.useState<string | null>(null);
@@ -214,6 +216,7 @@ export function MonitoringView({
       if (request !== refreshRequest.current) return;
       setStatus(next);
       setReleases(monitored.releases);
+      setMissingFolders(monitored.missingFolders ?? 0);
       setError(null);
       setLastUpdated(new Date());
     } catch (reason) {
@@ -738,6 +741,14 @@ export function MonitoringView({
               {filtersActive ? ` matching (${facetTotal} surveyed)` : " releases"}
             </p>
 
+            {missingFolders > 0 && (
+              <p className="sr-cell--muted" data-testid="release-missing-folders">
+                {missingFolders === 1
+                  ? "1 album folder no longer exists and is hidden."
+                  : `${missingFolders} album folders no longer exist and are hidden.`}
+              </p>
+            )}
+
             {facetTotal === 0 ? (
               <p className="sr-empty__body">
                 No release has been surveyed yet. The first background run or startup survey
@@ -787,6 +798,15 @@ export function MonitoringView({
                             <span className={`sr-badge ${RELEASE_CLASS[release.status]}`}>
                               {RELEASE_LABEL[release.status] ?? release.status}
                             </span>
+                            {release.status === "needs_review" && release.reason && (
+                              <span
+                                className="sr-cell--muted sr-release-reason"
+                                data-testid="release-reason"
+                                title={release.reason}
+                              >
+                                {reasonLabel(release.reason)}
+                              </span>
+                            )}
                           </td>
                           {releaseActions && (
                             <td className="sr-release-actions">

@@ -478,6 +478,8 @@ export type ReleaseHealthStatus =
 export interface MonitoredRelease {
   path: string;
   status: ReleaseHealthStatus;
+  /** Why the album needs review, as a worker reason code; absent when unknown. */
+  reason?: string;
 }
 
 export interface MonitoringReviewAcknowledgement extends MonitoredRelease {
@@ -566,15 +568,17 @@ export function getMonitoringStatus(
   return requestCommand<MonitoringStatus>(fetchImpl, baseUrl, "monitoring:status");
 }
 
-export function listMonitoringReleases(
+export async function listMonitoringReleases(
   options: WebRequestOptions = {},
-): Promise<{ releases: MonitoredRelease[] }> {
+): Promise<{ releases: MonitoredRelease[]; missingFolders: number }> {
   const { fetchImpl, baseUrl } = webRequestOptions(options);
-  return requestCommand<{ releases: MonitoredRelease[] }>(
+  const result = await requestCommand<{ releases: MonitoredRelease[]; missingFolders?: number }>(
     fetchImpl,
     baseUrl,
     "monitoring:releases",
   );
+  // An older server omits the count.
+  return { releases: result.releases, missingFolders: result.missingFolders ?? 0 };
 }
 
 export function markMonitoringReleaseReviewed(
