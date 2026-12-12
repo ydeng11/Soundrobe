@@ -4592,7 +4592,7 @@ fn contains_cjk(value: &str) -> bool {
         .any(|character| matches!(character, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
 }
 
-fn fuzzy_similarity(left: &str, right: &str) -> u32 {
+pub(crate) fn fuzzy_similarity(left: &str, right: &str) -> u32 {
     let left = left.chars().collect::<Vec<_>>();
     let right = right.chars().collect::<Vec<_>>();
     if left.is_empty() && right.is_empty() {
