@@ -1,3 +1,4 @@
+use crate::commands::auto_tag_layout::LayoutFinding;
 #[cfg(all(test, unix))]
 use crate::infra::mock_run_authority::storage::files as fs;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -41,7 +42,8 @@ CREATE TABLE IF NOT EXISTS review_flags (
   reason TEXT NOT NULL,
   run_id TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  reviewed_at INTEGER
+  reviewed_at INTEGER,
+  detail TEXT
 );
 CREATE TABLE IF NOT EXISTS field_review_obligations (
   path TEXT NOT NULL,
@@ -166,6 +168,27 @@ impl WorkerHalt {
     }
 }
 
+/// What a finished run says about the album's layout flag.
+#[derive(Clone, Copy)]
+pub enum LayoutFlag<'a> {
+    /// The run did not diagnose the layout; leave any flag as it is.
+    Keep,
+    /// The run found a layout problem.
+    Raise(&'a LayoutFinding),
+    /// The run diagnosed the layout and found nothing, so an earlier layout
+    /// flag for this album is stale.
+    Clear,
+}
+
+/// An album waiting on an operator, with why.
+#[derive(Debug, PartialEq)]
+pub struct ActionableReview {
+    pub path: PathBuf,
+    pub reason: Option<String>,
+    /// The layout finding behind the reason, when the reason is one.
+    pub detail: Option<Value>,
+}
+
 #[derive(Clone)]
 pub struct WorkerStore {
     path: PathBuf,
@@ -275,6 +298,18 @@ impl WorkerStore {
         if !has_owner
             && connection
                 .execute("ALTER TABLE worker_items ADD COLUMN owner TEXT", [])
+                .is_err()
+        {
+            return false;
+        }
+        let Ok(statement) = connection.prepare("SELECT * FROM review_flags LIMIT 0") else {
+            return false;
+        };
+        let has_detail = statement.column_names().contains(&"detail");
+        drop(statement);
+        if !has_detail
+            && connection
+                .execute("ALTER TABLE review_flags ADD COLUMN detail TEXT", [])
                 .is_err()
         {
             return false;
@@ -907,6 +942,22 @@ impl WorkerStore {
         authority: Option<&str>,
         evidence: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.finish_with_layout(path, run_id, status, reason, authority, evidence, LayoutFlag::Keep)
+    }
+
+    /// `finish_with_evidence`, and in the same transaction what the run found
+    /// about the album's place in the library layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_with_layout(
+        &self,
+        path: &Path,
+        run_id: &str,
+        status: &str,
+        reason: Option<&str>,
+        authority: Option<&str>,
+        evidence: &serde_json::Value,
+        layout: LayoutFlag<'_>,
+    ) -> Result<serde_json::Value, String> {
         let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
         let transaction = guard
             .as_mut()
@@ -938,8 +989,53 @@ impl WorkerStore {
             transaction.execute("DELETE FROM review_flags WHERE path=?1 AND run_id=?2 AND reason='recording_identity' AND reviewed_at IS NULL",
                 params![storage_key(path), run_id]).map_err(|error| error.to_string())?;
         }
+        match layout {
+            LayoutFlag::Keep => {}
+            LayoutFlag::Raise(finding) => Self::raise_layout_flag(&transaction, path, run_id, finding)?,
+            LayoutFlag::Clear => Self::clear_layout_flag(&transaction, path)?,
+        }
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(evidence)
+    }
+
+    /// Open a flag for a layout finding unless another open flag already holds
+    /// the album. A layout finding is advisory and recomputed every run; an AI
+    /// or recording-identity obligation is cleared only by its own proof, so
+    /// the finding never replaces one. It does replace an earlier finding
+    /// and a reviewed flag.
+    fn raise_layout_flag(
+        transaction: &rusqlite::Transaction<'_>,
+        path: &Path,
+        run_id: &str,
+        finding: &LayoutFinding,
+    ) -> Result<(), String> {
+        let detail = serde_json::to_string(finding).map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "INSERT INTO review_flags
+                 (path, reason, run_id, created_at, reviewed_at, detail)
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+                 ON CONFLICT(path) DO UPDATE SET reason=excluded.reason,
+                   run_id=excluded.run_id, created_at=excluded.created_at,
+                   reviewed_at=NULL, detail=excluded.detail
+                 WHERE review_flags.reviewed_at IS NOT NULL
+                   OR review_flags.detail IS NOT NULL",
+                params![storage_key(path), finding.code(), run_id, now_epoch(), detail],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Drop an open layout flag. Only layout flags carry a detail, so another
+    /// open flag and a reviewed one are left alone.
+    fn clear_layout_flag(transaction: &rusqlite::Transaction<'_>, path: &Path) -> Result<(), String> {
+        transaction
+            .execute(
+                "DELETE FROM review_flags WHERE path=?1 AND detail IS NOT NULL AND reviewed_at IS NULL",
+                params![storage_key(path)],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     pub fn checkpoint_evidence(
@@ -1063,7 +1159,8 @@ impl WorkerStore {
                  (path, reason, run_id, created_at, reviewed_at)
                  VALUES (?1, ?2, ?3, ?4, NULL)
                  ON CONFLICT(path) DO UPDATE SET reason=excluded.reason,
-                   run_id=excluded.run_id, created_at=excluded.created_at, reviewed_at=NULL
+                   run_id=excluded.run_id, created_at=excluded.created_at, reviewed_at=NULL,
+                   detail=NULL
                  WHERE excluded.reason != 'recording_identity'
                    OR review_flags.reviewed_at IS NOT NULL
                    OR review_flags.reason = 'recording_identity'",
@@ -2481,31 +2578,38 @@ impl WorkerStore {
 
     /// Every album waiting on an operator, with why. An open review flag is
     /// the more specific explanation, so it wins over the item's reason.
-    pub fn actionable_reviews(&self) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+    pub fn actionable_reviews(&self) -> Result<Vec<ActionableReview>, String> {
         let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
         let connection = guard.as_ref().ok_or("worker state not initialized")?;
         let mut statement = connection
             .prepare(
-                "SELECT path, reason FROM (
-                   SELECT path, reason, 1 AS rank FROM review_flags WHERE reviewed_at IS NULL
+                "SELECT path, reason, detail FROM (
+                   SELECT path, reason, detail, 1 AS rank FROM review_flags WHERE reviewed_at IS NULL
                    UNION ALL
-                   SELECT path, reason, 2 AS rank FROM worker_items
+                   SELECT path, reason, NULL AS detail, 2 AS rank FROM worker_items
                    WHERE status IN ('needs_review', 'deferred')
                  ) ORDER BY path, rank",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
             })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        let mut reviews: Vec<(PathBuf, Option<String>)> = Vec::new();
-        for (path, reason) in rows {
+        let mut reviews: Vec<ActionableReview> = Vec::new();
+        for (path, reason, detail) in rows {
             let path = PathBuf::from(path);
-            if reviews.last().is_none_or(|(last, _)| *last != path) {
-                reviews.push((path, reason));
+            if reviews.last().is_none_or(|last| last.path != path) {
+                let detail = detail
+                    .map(|detail| serde_json::from_str(&detail).map_err(|error| error.to_string()))
+                    .transpose()?;
+                reviews.push(ActionableReview { path, reason, detail });
             }
         }
         Ok(reviews)
@@ -5382,7 +5486,7 @@ mod tests {
             .actionable_reviews()
             .unwrap()
             .into_iter()
-            .map(|(path, _)| path)
+            .map(|review| review.path)
             .collect()
     }
 
@@ -5408,7 +5512,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            store.actionable_reviews().unwrap(),
+            store
+                .actionable_reviews()
+                .unwrap()
+                .into_iter()
+                .map(|review| (review.path, review.reason))
+                .collect::<Vec<_>>(),
             vec![
                 (deferred.clone(), Some("provider_incomplete".to_string())),
                 (flagged.clone(), Some("recording_identity".to_string())),
@@ -5416,6 +5525,158 @@ mod tests {
         );
         store.mark_reviewed(&flagged).unwrap();
         assert_eq!(store.actionable_reviews().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn misspelt() -> LayoutFinding {
+        LayoutFinding::ArtistFolderMisspelt {
+            folder: "The killer".into(),
+            provider_artist: "The Killers".into(),
+        }
+    }
+
+    fn run_layout(store: &WorkerStore, album: &Path, run: &str, status: &str, layout: LayoutFlag<'_>) {
+        store.enqueue(std::slice::from_ref(&album.to_path_buf()), "manual").unwrap();
+        store.mark_running(album, run).unwrap();
+        store
+            .finish_with_layout(album, run, status, None, None, &serde_json::json!({}), layout)
+            .unwrap();
+    }
+
+    fn open_layout_reviews(store: &WorkerStore) -> Vec<(Option<String>, Option<Value>)> {
+        store
+            .actionable_reviews()
+            .unwrap()
+            .into_iter()
+            .map(|review| (review.reason, review.detail))
+            .collect()
+    }
+
+    // An operator's database predates the detail column; the finding must
+    // still be storable without discarding the flags already there.
+    #[test]
+    fn a_database_without_the_detail_column_is_upgraded_in_place() {
+        let root = root();
+        let album = root.join("Album");
+        let old = root.join("Old");
+        {
+            let connection = Connection::open(root.join("worker.db")).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE review_flags (path TEXT PRIMARY KEY, reason TEXT NOT NULL,
+                       run_id TEXT NOT NULL, created_at INTEGER NOT NULL, reviewed_at INTEGER);",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO review_flags VALUES (?1, 'ai_fallback', 'r', 1, NULL)",
+                    params![storage_key(&old)],
+                )
+                .unwrap();
+        }
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize(), "an old database must open, not be reset");
+        run_layout(&store, &album, "run", "needs_review", LayoutFlag::Raise(&misspelt()));
+        let reviews = store.actionable_reviews().unwrap();
+        assert!(reviews.iter().any(|r| r.path == old && r.reason.as_deref() == Some("ai_fallback") && r.detail.is_none()));
+        assert!(reviews.iter().any(|r| r.path == album && r.detail.is_some()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Monitoring explains the wrong folder only if the specifics survive the
+    // round trip through the database.
+    #[test]
+    fn a_layout_finding_is_stored_with_its_detail_and_reported() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        run_layout(&store, &album, "run", "needs_review", LayoutFlag::Raise(&misspelt()));
+        assert_eq!(
+            open_layout_reviews(&store),
+            vec![(
+                Some("artist_folder_misspelt".to_string()),
+                Some(serde_json::json!({"kind":"artistFolderMisspelt","folder":"The killer","providerArtist":"The Killers"}))
+            )]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A fixed folder must stop being reported: a stale layout flag would keep
+    // an album in review for a problem it no longer has.
+    #[test]
+    fn a_later_run_without_a_finding_clears_the_layout_flag() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        run_layout(&store, &album, "one", "needs_review", LayoutFlag::Raise(&misspelt()));
+        run_layout(&store, &album, "two", "completed", LayoutFlag::Clear);
+        assert!(store.actionable_reviews().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A run that did not diagnose the layout (a failure, an older caller)
+    // knows nothing about it, so it must not erase the finding.
+    #[test]
+    fn a_run_that_did_not_diagnose_the_layout_keeps_the_flag() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        run_layout(&store, &album, "one", "needs_review", LayoutFlag::Raise(&misspelt()));
+        run_layout(&store, &album, "two", "failed", LayoutFlag::Keep);
+        assert_eq!(store.unreviewed_review_paths().unwrap(), vec![album.clone()]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Clearing a stale layout flag must not discard a different open
+    // obligation such as an AI review.
+    #[test]
+    fn clearing_the_layout_flag_leaves_other_open_flags() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        store.record_review_flag(&album, "ai_fallback", "prior").unwrap();
+        run_layout(&store, &album, "run", "completed", LayoutFlag::Clear);
+        assert_eq!(
+            open_layout_reviews(&store),
+            vec![(Some("ai_fallback".to_string()), None)]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Both apply: the earlier open flag keeps the album. A layout finding is
+    // advisory and recomputed every run, whereas an AI or recording-identity
+    // obligation is only cleared by its own proof, so it must not be replaced.
+    #[test]
+    fn a_layout_finding_does_not_replace_an_open_obligation() {
+        let root = root();
+        for existing in ["recording_identity", "ai_fallback"] {
+            let album = root.join(existing);
+            let store = WorkerStore::new_in(root.join(format!("profile-{existing}")));
+            assert!(store.initialize());
+            store.record_review_flag(&album, existing, "prior").unwrap();
+            run_layout(&store, &album, "run", "needs_review", LayoutFlag::Raise(&misspelt()));
+            assert_eq!(open_layout_reviews(&store), vec![(Some(existing.to_string()), None)]);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // The reverse also holds, so the finding is not lost to recording proof,
+    // and a later flag of another kind replaces it without keeping its detail.
+    #[test]
+    fn an_open_layout_flag_keeps_its_place_against_recording_identity_and_loses_detail_to_others() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        run_layout(&store, &album, "run", "needs_review", LayoutFlag::Raise(&misspelt()));
+        store.record_review_flag(&album, "recording_identity", "later").unwrap();
+        assert_eq!(open_layout_reviews(&store)[0].0.as_deref(), Some("artist_folder_misspelt"));
+        store.record_review_flag(&album, "ai_fallback", "later").unwrap();
+        assert_eq!(open_layout_reviews(&store), vec![(Some("ai_fallback".to_string()), None)]);
         fs::remove_dir_all(root).unwrap();
     }
 

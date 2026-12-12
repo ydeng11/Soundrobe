@@ -1957,9 +1957,9 @@ async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, S
     // than list it. The worker row itself is left untouched.
     let mut missing_folders = 0;
     let mut review_reasons = HashMap::new();
-    for (path, reason) in reviews {
-        if path.is_dir() {
-            review_reasons.insert(path.to_string_lossy().into_owned(), reason);
+    for review in reviews {
+        if review.path.is_dir() {
+            review_reasons.insert(review.path.to_string_lossy().into_owned(), review.reason);
         } else {
             missing_folders += 1;
         }
@@ -8296,7 +8296,7 @@ mod tests {
                 .actionable_reviews()
                 .unwrap()
                 .iter()
-                .any(|(path, _)| path == &gone),
+                .any(|review| review.path == gone),
             "reporting must not delete the worker row"
         );
     }
