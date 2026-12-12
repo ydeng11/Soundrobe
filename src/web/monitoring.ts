@@ -95,7 +95,8 @@ const REASON_LABEL: Record<string, string> = {
   unplaceable_path: "The folder's position in the library does not say who the album artist is",
 };
 
-function findingLabel(finding: LayoutFinding): string {
+/** The sentence for a layout finding, naming the folder and names involved. */
+export function findingLabel(finding: LayoutFinding): string {
   switch (finding.kind) {
     case "artistFolderMisspelt":
       return `Artist folder "${finding.folder}" may be misspelt; the catalogue says "${finding.providerArtist}"`;
@@ -114,12 +115,21 @@ function findingLabel(finding: LayoutFinding): string {
   }
 }
 
-/**
- * The label for a worker reason code, or the code itself when it has none.
- * A layout finding names its specifics; the code alone says only the kind.
- */
-export function reasonLabel(code: string, finding?: LayoutFinding): string {
-  return finding ? findingLabel(finding) : (REASON_LABEL[code] ?? code);
+const LAYOUT_REASONS = new Set([
+  "artist_folder_misspelt",
+  "compilation_in_artist_folder",
+  "album_artist_conflict",
+  "unplaceable_path",
+]);
+
+/** Whether a reason code only names a layout finding's kind. */
+export function isLayoutReason(code: string): boolean {
+  return LAYOUT_REASONS.has(code);
+}
+
+/** The label for a worker reason code, or the code itself when it has none. */
+export function reasonLabel(code: string): string {
+  return REASON_LABEL[code] ?? code;
 }
 
 /**

@@ -1988,7 +1988,7 @@ async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, S
 }
 
 /// One monitoring row; `reason` is omitted unless the worker knows one, and
-/// `finding` unless the reason is a layout finding with its specifics.
+/// `finding` unless a layout finding is open for the album.
 fn release_entry(
     path: &str,
     status: ReleaseHealth,
@@ -8360,7 +8360,7 @@ mod tests {
         let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
         let releases = value["releases"].as_array().unwrap();
         let flagged_entry = releases.iter().find(|r| r["path"] == json!(flagged)).unwrap();
-        assert_eq!(flagged_entry["reason"], json!("artist_folder_misspelt"));
+        assert_eq!(flagged_entry["reason"], json!("ambiguous_edition"));
         assert_eq!(
             flagged_entry["finding"],
             json!({"kind":"artistFolderMisspelt","folder":"The killer","providerArtist":"The Killers"})

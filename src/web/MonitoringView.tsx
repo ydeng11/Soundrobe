@@ -39,6 +39,8 @@ import {
   itemsNeedingAction,
   levelCounts,
   parseLog,
+  findingLabel,
+  isLayoutReason,
   reasonLabel,
   relativeTime,
   type LogLevel,
@@ -798,15 +800,25 @@ export function MonitoringView({
                             <span className={`sr-badge ${RELEASE_CLASS[release.status]}`}>
                               {RELEASE_LABEL[release.status] ?? release.status}
                             </span>
-                            {release.status === "needs_review" && release.reason && (
+                            {release.status === "needs_review" && release.finding && (
                               <span
                                 className="sr-cell--muted sr-release-reason"
-                                data-testid="release-reason"
-                                title={release.reason}
+                                data-testid="release-finding"
                               >
-                                {reasonLabel(release.reason, release.finding)}
+                                {findingLabel(release.finding)}
                               </span>
                             )}
+                            {release.status === "needs_review" &&
+                              release.reason &&
+                              !(release.finding && isLayoutReason(release.reason)) && (
+                                <span
+                                  className="sr-cell--muted sr-release-reason"
+                                  data-testid="release-reason"
+                                  title={release.reason}
+                                >
+                                  {reasonLabel(release.reason)}
+                                </span>
+                              )}
                           </td>
                           {releaseActions && (
                             <td className="sr-release-actions">

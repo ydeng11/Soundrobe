@@ -226,10 +226,7 @@ mod tests {
         let mut flagged = needs_review(None);
         flagged.layout_finding = misspelt("The killer", "The Killers");
         let clean = needs_review(None);
-        for (result, expected) in [
-            (&flagged, "artist_folder_misspelt"),
-            (&clean, "ambiguous_edition"),
-        ] {
+        for (result, has_finding) in [(&flagged, true), (&clean, false)] {
             worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
             let run = tasks.create("run", 1, "Running");
             worker.mark_running(&album, &run).unwrap();
@@ -238,8 +235,8 @@ mod tests {
                 .unwrap();
             let reviews = worker.actionable_reviews().unwrap();
             assert_eq!(reviews.len(), 1);
-            assert_eq!(reviews[0].reason.as_deref(), Some(expected));
-            assert_eq!(reviews[0].detail.is_some(), expected == "artist_folder_misspelt");
+            assert_eq!(reviews[0].reason.as_deref(), Some("ambiguous_edition"));
+            assert_eq!(reviews[0].detail.is_some(), has_finding);
         }
         std::fs::remove_dir_all(root).unwrap();
     }

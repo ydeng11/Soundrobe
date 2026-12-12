@@ -146,7 +146,7 @@ describe("Monitoring", () => {
             {
               path: "/library/The killer/Hot Fuss",
               status: "needs_review",
-              reason: "artist_folder_misspelt",
+              reason: "provider_incomplete",
               finding: {
                 kind: "artistFolderMisspelt",
                 folder: "The killer",
@@ -160,11 +160,41 @@ describe("Monitoring", () => {
     );
 
     fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
-    const reason = await screen.findByTestId("release-reason");
-    expect(reason.textContent).toBe(
+    const finding = await screen.findByTestId("release-finding");
+    expect(finding.textContent).toBe(
       'Artist folder "The killer" may be misspelt; the catalogue says "The Killers"',
     );
-    expect(reason.getAttribute("title")).toBe("artist_folder_misspelt");
+    // The finding is a likely cause, not the run's verdict: the run's own
+    // reason stays on screen beside it.
+    expect(screen.getByTestId("release-reason").getAttribute("title")).toBe(
+      "provider_incomplete",
+    );
+  });
+
+  // With no run reason the server sends the finding's own code; wording it a
+  // second time under the specific sentence would only repeat it.
+  it("does not repeat a layout finding as its own reason", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            {
+              path: "/library/Odd/Deep/Album",
+              status: "needs_review",
+              reason: "unplaceable_path",
+              finding: { kind: "unplaceablePath" },
+            },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findByTestId("release-finding");
+    expect(screen.queryByTestId("release-reason")).toBeNull();
   });
 
   // The count is the only trace of albums that were dropped from the list, so

@@ -23,6 +23,7 @@ import {
   levelCounts,
   levelOf,
   parseLog,
+  findingLabel,
   reasonLabel,
   relativeTime,
 } from "../../src/web/monitoring";
@@ -361,26 +362,26 @@ describe("reasonLabel", () => {
   // and what the catalogue expected, so each kind states its own specifics.
   it("names the specifics of a layout finding", () => {
     expect(
-      reasonLabel("artist_folder_misspelt", {
+      findingLabel({
         kind: "artistFolderMisspelt",
         folder: "The killer",
         providerArtist: "The Killers",
       }),
     ).toBe('Artist folder "The killer" may be misspelt; the catalogue says "The Killers"');
     expect(
-      reasonLabel("compilation_in_artist_folder", {
+      findingLabel({
         kind: "compilationInArtistFolder",
         folderArtist: "Some Artist",
       }),
     ).toBe('Compilation filed under the artist folder "Some Artist"');
     expect(
-      reasonLabel("album_artist_conflict", {
+      findingLabel({
         kind: "albumArtistConflict",
         expected: "Folder Artist",
         found: ["Adam", "Zed"],
       }),
     ).toBe('Album artist tags (Adam, Zed) disagree with the folder "Folder Artist"');
-    expect(reasonLabel("unplaceable_path", { kind: "unplaceablePath" })).toBe(
+    expect(findingLabel({ kind: "unplaceablePath" })).toBe(
       "The folder's position in the library does not say who the album artist is",
     );
   });
@@ -389,7 +390,7 @@ describe("reasonLabel", () => {
   // "Various Artists" as the folder would send the operator to the wrong place.
   it("does not call Various Artists a folder", () => {
     expect(
-      reasonLabel("album_artist_conflict", {
+      findingLabel({
         kind: "albumArtistConflict",
         expected: "Various Artists",
         found: ["Someone"],

@@ -185,7 +185,7 @@ pub enum LayoutFlag<'a> {
 pub struct ActionableReview {
     pub path: PathBuf,
     pub reason: Option<String>,
-    /// The layout finding behind the reason, when the reason is one.
+    /// The layout finding for the album, when one is open.
     pub detail: Option<Value>,
 }
 
@@ -2577,7 +2577,9 @@ impl WorkerStore {
     }
 
     /// Every album waiting on an operator, with why. An open review flag is
-    /// the more specific explanation, so it wins over the item's reason.
+    /// the more specific explanation, so it wins over the item's reason. A
+    /// layout flag is the exception: its finding is a likely cause carried in
+    /// `detail`, and the run's own reason stays the reason.
     pub fn actionable_reviews(&self) -> Result<Vec<ActionableReview>, String> {
         let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
         let connection = guard.as_ref().ok_or("worker state not initialized")?;
@@ -2610,6 +2612,10 @@ impl WorkerStore {
                     .map(|detail| serde_json::from_str(&detail).map_err(|error| error.to_string()))
                     .transpose()?;
                 reviews.push(ActionableReview { path, reason, detail });
+            } else if let (Some(last), Some(reason)) = (reviews.last_mut(), reason) {
+                if last.detail.is_some() {
+                    last.reason = Some(reason);
+                }
             }
         }
         Ok(reviews)
@@ -5599,6 +5605,35 @@ mod tests {
                 Some(serde_json::json!({"kind":"artistFolderMisspelt","folder":"The killer","providerArtist":"The Killers"}))
             )]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // The finding is a guess at the cause; the run's own reason (say, a
+    // search that can be resumed) is what the operator acts on, so a layout
+    // flag must add to it rather than hide it.
+    #[test]
+    fn a_layout_finding_is_reported_with_the_runs_own_reason() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        store.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        store.mark_running(&album, "run").unwrap();
+        store
+            .finish_with_layout(
+                &album,
+                "run",
+                "needs_review",
+                Some("provider_incomplete"),
+                None,
+                &serde_json::json!({}),
+                LayoutFlag::Raise(&misspelt()),
+            )
+            .unwrap();
+        let reviews = store.actionable_reviews().unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].reason.as_deref(), Some("provider_incomplete"));
+        assert_eq!(reviews[0].detail.as_ref().unwrap()["kind"], "artistFolderMisspelt");
         fs::remove_dir_all(root).unwrap();
     }
 
