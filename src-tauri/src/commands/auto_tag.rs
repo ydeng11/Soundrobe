@@ -12,6 +12,11 @@ use std::time::Duration;
 #[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::infra::text::{normalized_release_identity, release_annotation_pattern};
+use crate::state::library_layout::{
+    self, clean_folder_name, is_album_container, is_compilation_folder, usable_identity_hint,
+};
+pub(crate) use crate::state::library_layout::AlbumLayout;
 use crate::state::tasks::{TaskRegistry, TaskStatus};
 use crate::{
     commands::{
@@ -556,53 +561,6 @@ impl AlbumCandidate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum AlbumLayout {
-    Artist(String),
-    Compilation,
-    Unknown,
-}
-
-impl AlbumLayout {
-    fn folder_credit(&self) -> Option<&str> {
-        match self {
-            Self::Artist(artist) => Some(artist),
-            Self::Compilation => Some("Various Artists"),
-            Self::Unknown => None,
-        }
-    }
-}
-
-fn rooted_album_layout(library: &Path, album: &Path) -> AlbumLayout {
-    let Some(relative) = album.strip_prefix(library).ok() else {
-        return AlbumLayout::Unknown;
-    };
-    let mut parts = relative.iter();
-    let Some(category) = parts.next().and_then(|part| part.to_str()) else {
-        return AlbumLayout::Unknown;
-    };
-    let Some(album_or_wrapper) = parts.next().and_then(|part| part.to_str()) else {
-        return AlbumLayout::Unknown;
-    };
-    if is_album_container(category)
-        || (parts.next().is_some() && (!is_album_container(album_or_wrapper) || parts.next().is_some()))
-    {
-        return AlbumLayout::Unknown;
-    }
-    if is_compilation_folder(category) {
-        return AlbumLayout::Compilation;
-    }
-    usable_identity_hint(Some(clean_folder_name(category)))
-        .map(AlbumLayout::Artist)
-        .unwrap_or(AlbumLayout::Unknown)
-}
-
-fn is_album_container(name: &str) -> bool {
-    ["single", "singles", "albums", "keep"]
-        .iter()
-        .any(|container| name.eq_ignore_ascii_case(container))
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LookupRequest {
@@ -738,7 +696,7 @@ pub fn build_lookup_request(album_path: &Path) -> Result<LookupRequest, ApiError
     let layout = crate::state::library_authority::root_for_directory(identity_album_path)
         .ok()
         .and_then(|root| identity_album_path.canonicalize().ok()
-            .map(|album| rooted_album_layout(&root, &album)));
+            .map(|album| library_layout::classify(&root, &album)));
     let folder_artist_hint = match &layout {
         Some(AlbumLayout::Compilation) => Some("Compilations".into()),
         Some(AlbumLayout::Artist(name)) => Some(name.clone()),
@@ -843,30 +801,6 @@ fn non_empty(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn usable_identity_hint(value: Option<String>) -> Option<String> {
-    value.filter(|value| {
-        let normalized = normalized_release_identity(value);
-        !normalized.is_empty()
-            && !matches!(
-                normalized.as_str(),
-                "unknown"
-                    | "unknown artist"
-                    | "unknown album"
-                    | "untitled"
-                    | "no artist"
-                    | "no album"
-                    | "artist"
-                    | "album"
-                    | "tracks"
-                    | "audio"
-                    | "music"
-                    | "n a"
-                    | "none"
-                    | "null"
-            )
-    })
-}
-
 fn has_tagging_identity(request: &LookupRequest) -> bool {
     request.musicbrainz_album_id.is_some()
         || request.musicbrainz_artist_id.is_some()
@@ -948,27 +882,6 @@ fn clean_folder_album_hint(
         }
     }
     non_empty(value)
-}
-
-fn clean_folder_name(name: &str) -> String {
-    let mut cleaned = name.to_string();
-    cleaned = Regex::new(r"^\d{4}\s*[.-]\s*")
-        .expect("valid folder year prefix regex")
-        .replace(&cleaned, "")
-        .to_string();
-    cleaned = cleaned.replace(['《', '》', '「', '」', '【', '】', '[', ']'], "");
-    cleaned = Regex::new(
-        r"(?i)\s*(?:香港首版|台湾首版|引进版|日本版|欧版|美版|内地版|中国大陆版|大陆版|德国版|澳洲版|新加坡版|马来西亚版|韩版)\s*",
-    )
-    .expect("valid edition regex")
-    .replace_all(&cleaned, " ")
-    .to_string();
-    cleaned = Regex::new(r"(?i)\s*[,\-]?\s*(?:flac|mp3|wav|aac|ogg|m4a|wma|ape)(?:\s*分轨)?\s*$")
-        .expect("valid format suffix regex")
-        .replace(&cleaned, "")
-        .trim()
-        .to_string();
-    cleaned
 }
 
 pub fn parse_folder_album_evidence(
@@ -1078,27 +991,6 @@ pub fn parse_folder_album_evidence(
 
 fn is_compilation_category(name: &str) -> bool {
     matches!(name.trim().to_ascii_lowercase().as_str(), "compilation" | "compilations")
-}
-
-fn is_compilation_folder(name: &str) -> bool {
-    let normalized = Regex::new(r"[ _]+")
-        .expect("valid compilation whitespace regex")
-        .replace_all(name.trim(), " ")
-        .to_lowercase();
-    matches!(
-        normalized.as_str(),
-        "compilations"
-            | "compilation"
-            | "various artists"
-            | "various"
-            | "va"
-            | "soundtracks"
-            | "soundtrack"
-            | "ost"
-            | "samplers"
-            | "sampler"
-            | "christmas"
-    )
 }
 
 fn filename_track_number(stem: &str) -> Option<u32> {
@@ -2913,16 +2805,6 @@ fn provider_authority_decision(
     }
 }
 
-fn release_annotation_pattern() -> &'static Regex {
-    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(
-            r"(?i)[\[【(（][^\]】)）]*(?:edition|pressing|remaster|deluxe|explicit|digibook|shm(?:[- ]?cd)?|maxi[- ]?single|cd\s*\d+|disc\s*\d+|disk\s*\d+|日本|japan|精選|精选)[^\]】)）]*[\]】)）]",
-        )
-        .expect("valid release annotation regex")
-    })
-}
-
 fn can_keep_captured_deluxe_title(captured: &str, provider: &str) -> bool {
     static QUALIFIER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let captured = crate::infra::text::comparison_text(captured);
@@ -2939,28 +2821,6 @@ fn can_keep_captured_deluxe_title(captured: &str, provider: &str) -> bool {
                     .expect("valid edition qualifier regex")
             })
             .is_match(base)
-}
-
-fn normalized_release_identity(value: &str) -> String {
-    let prepared = crate::infra::text::comparison_text(value);
-    let without_annotations = release_annotation_pattern().replace_all(&prepared, " ");
-    Regex::new(r"(?i)\s+(?:cd|disc|disk)\s*\d+\s*$")
-        .expect("valid trailing disc suffix regex")
-        .replace_all(&without_annotations, " ")
-        .chars()
-        .filter(|character| !matches!(character, '\'' | '’' | '‘'))
-        .flat_map(char::to_lowercase)
-        .map(|character| {
-            if character.is_alphanumeric() || character.is_whitespace() {
-                character
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn has_cjk_text(value: &str) -> bool {
@@ -5444,7 +5304,7 @@ async fn resolve_album_with_sources(
         }
     }
     finalize_album_coverage(&request, &mut result, cancelled.load(Ordering::Acquire));
-    let folder_credit = request.layout.as_ref().and_then(AlbumLayout::folder_credit);
+    let folder_credit = request.layout.as_ref().and_then(AlbumLayout::album_artist_credit);
     if result.outcome == AutoTagOutcome::NeedsReview
         && !cancelled.load(Ordering::Acquire)
     {
