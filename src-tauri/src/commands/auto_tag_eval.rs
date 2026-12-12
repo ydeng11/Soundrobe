@@ -4538,9 +4538,10 @@ async fn run_auto_tag_eval(
                 .unwrap()
                 .contains(&destination);
             let actionable_review = reopened
-                .actionable_review_paths()
+                .actionable_reviews()
                 .unwrap()
-                .contains(&destination);
+                .iter()
+                .any(|(path, _)| path == &destination);
             let field_obligations = collect_audio_files(&destination)
                 .iter()
                 .map(|path| {

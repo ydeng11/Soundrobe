@@ -2479,23 +2479,36 @@ impl WorkerStore {
         Ok(paths.into_iter().map(PathBuf::from).collect())
     }
 
-    pub fn actionable_review_paths(&self) -> Result<Vec<PathBuf>, String> {
+    /// Every album waiting on an operator, with why. An open review flag is
+    /// the more specific explanation, so it wins over the item's reason.
+    pub fn actionable_reviews(&self) -> Result<Vec<(PathBuf, Option<String>)>, String> {
         let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
         let connection = guard.as_ref().ok_or("worker state not initialized")?;
         let mut statement = connection
             .prepare(
-                "SELECT path FROM worker_items WHERE status IN ('needs_review', 'deferred')
-                 UNION
-                 SELECT path FROM review_flags WHERE reviewed_at IS NULL
-                 ORDER BY path",
+                "SELECT path, reason FROM (
+                   SELECT path, reason, 1 AS rank FROM review_flags WHERE reviewed_at IS NULL
+                   UNION ALL
+                   SELECT path, reason, 2 AS rank FROM worker_items
+                   WHERE status IN ('needs_review', 'deferred')
+                 ) ORDER BY path, rank",
             )
             .map_err(|error| error.to_string())?;
-        let paths = statement
-            .query_map([], |row| row.get::<_, String>(0))
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        Ok(paths.into_iter().map(PathBuf::from).collect())
+        let mut reviews: Vec<(PathBuf, Option<String>)> = Vec::new();
+        for (path, reason) in rows {
+            let path = PathBuf::from(path);
+            if reviews.last().is_none_or(|(last, _)| *last != path) {
+                reviews.push((path, reason));
+            }
+        }
+        Ok(reviews)
     }
 
     pub fn mark_reviewed(&self, path: &Path) -> Result<(), String> {
@@ -3880,7 +3893,7 @@ mod tests {
         assert_eq!(obligations[1].field, "year");
         assert_eq!(obligations[1].state, "open");
         assert_eq!(reopened.pending_at(due).unwrap(), vec![album.clone()]);
-        assert_eq!(reopened.actionable_review_paths().unwrap(), vec![album]);
+        assert_eq!(review_paths(&reopened), vec![album]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4712,7 +4725,7 @@ mod tests {
             .unwrap()
             .unwrap();
         store.mark_reviewed(&album).unwrap();
-        assert!(store.actionable_review_paths().unwrap().is_empty());
+        assert!(review_paths(&store).is_empty());
         assert!(
             store.pending_at(due).unwrap().is_empty(),
             "explicit acknowledgment must not rerun media later"
@@ -4827,7 +4840,7 @@ mod tests {
         assert_eq!(exhausted["retry"]["exhausted"], true);
         assert_eq!(store.evidence(&album, "run").unwrap(), Some(exhausted));
         assert!(store.pending_at(i64::MAX).unwrap().is_empty());
-        assert_eq!(store.actionable_review_paths().unwrap(), vec![album]);
+        assert_eq!(review_paths(&store), vec![album]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4863,7 +4876,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.evidence(&album, "run").unwrap(), Some(evidence));
-        assert_eq!(store.actionable_review_paths().unwrap(), vec![album]);
+        assert_eq!(review_paths(&store), vec![album]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -5364,6 +5377,48 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn review_paths(store: &WorkerStore) -> Vec<PathBuf> {
+        store
+            .actionable_reviews()
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    // Monitoring tells the operator why an album waits; a flag raised by the
+    // run is the more specific explanation than the item's coarse reason.
+    #[test]
+    fn actionable_reviews_report_the_reason_and_prefer_the_open_flag() {
+        let root = root();
+        let flagged = root.join("Artist/Flagged");
+        let deferred = root.join("Artist/Deferred");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        for album in [&flagged, &deferred] {
+            store
+                .enqueue(std::slice::from_ref(album), "manual")
+                .unwrap();
+            store
+                .mark_finished(album, "needs_review", Some("provider_incomplete"), None)
+                .unwrap();
+        }
+        store
+            .record_review_flag(&flagged, "recording_identity", "run")
+            .unwrap();
+
+        assert_eq!(
+            store.actionable_reviews().unwrap(),
+            vec![
+                (deferred.clone(), Some("provider_incomplete".to_string())),
+                (flagged.clone(), Some("recording_identity".to_string())),
+            ]
+        );
+        store.mark_reviewed(&flagged).unwrap();
+        assert_eq!(store.actionable_reviews().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn provider_deferrals_are_actionable_after_restart_and_acknowledgement() {
         let root = root();
@@ -5380,12 +5435,9 @@ mod tests {
 
         let reopened = WorkerStore::new_in(root.clone());
         assert!(reopened.initialize());
-        assert_eq!(
-            reopened.actionable_review_paths().unwrap(),
-            vec![album.clone()]
-        );
+        assert_eq!(review_paths(&reopened), vec![album.clone()]);
         reopened.mark_reviewed(&album).unwrap();
-        assert!(reopened.actionable_review_paths().unwrap().is_empty());
+        assert!(review_paths(&reopened).is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

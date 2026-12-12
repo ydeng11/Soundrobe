@@ -1949,40 +1949,55 @@ async fn background_status(state: &ServerState) -> serde_json::Value {
 
 /// Per-release tagging state, newest survey plus durable review flags.
 async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, String> {
-    let review_paths = match state.worker.actionable_review_paths() {
-        Ok(paths) => paths,
+    let reviews = match state.worker.actionable_reviews() {
+        Ok(reviews) => reviews,
         Err(error) => return Err(format!("durable worker review state unavailable: {error}")),
+    };
+    // A review row whose folder is gone cannot be acted on; count it rather
+    // than list it. The worker row itself is left untouched.
+    let mut missing_folders = 0;
+    let mut review_reasons = HashMap::new();
+    for (path, reason) in reviews {
+        if path.is_dir() {
+            review_reasons.insert(path.to_string_lossy().into_owned(), reason);
+        } else {
+            missing_folders += 1;
+        }
     }
-    .into_iter()
-    .map(|path| path.to_string_lossy().into_owned())
-    .collect::<HashSet<_>>();
     let health = state.health.read().await;
     let mut known = HashSet::new();
     let mut releases = health
         .iter()
         .map(|(path, status)| {
             known.insert(path.clone());
-            let status = if review_paths.contains(path) {
+            let status = if review_reasons.contains_key(path) {
                 ReleaseHealth::NeedsReview
             } else {
                 *status
             };
-            serde_json::json!({
-                "path": path,
-                "status": status,
-            })
+            release_entry(path, status, review_reasons.get(path))
         })
         .collect::<Vec<_>>();
-    for path in review_paths {
+    for (path, reason) in &review_reasons {
         if known.insert(path.clone()) {
-            releases.push(serde_json::json!({
-                "path": path,
-                "status": ReleaseHealth::NeedsReview,
-            }));
+            releases.push(release_entry(path, ReleaseHealth::NeedsReview, Some(reason)));
         }
     }
     releases.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
-    Ok(serde_json::json!({ "releases": releases }))
+    Ok(serde_json::json!({ "releases": releases, "missingFolders": missing_folders }))
+}
+
+/// One monitoring row; `reason` is omitted unless the worker knows one.
+fn release_entry(
+    path: &str,
+    status: ReleaseHealth,
+    reason: Option<&Option<String>>,
+) -> serde_json::Value {
+    let mut entry = serde_json::json!({ "path": path, "status": status });
+    if let Some(Some(reason)) = reason {
+        entry["reason"] = serde_json::json!(reason);
+    }
+    entry
 }
 
 /// The newest `auto-tag-debug-*.log`, which is the file the desktop and server
@@ -8224,6 +8239,89 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(value["releases"][0]["path"], json!(album));
         assert_eq!(value["releases"][0]["status"], json!("needs_review"));
+    }
+
+    // An operator cannot act on "Needs review" without knowing why the album
+    // waits, so the worker's reason has to reach the screen.
+    #[tokio::test]
+    async fn monitoring_releases_say_why_an_album_needs_review() {
+        let config = isolated_config("review-reason");
+        let album = config.library_root_dir.join("Library/Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker
+            .enqueue(std::slice::from_ref(&album), "manual")
+            .unwrap();
+        worker
+            .mark_finished(&album, "needs_review", Some("provider_incomplete"), None)
+            .unwrap();
+
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["releases"][0]["reason"], json!("provider_incomplete"));
+        assert_eq!(value["missingFolders"], json!(0));
+    }
+
+    // A folder removed from disk can never be reviewed; listing it forever
+    // hides the albums that can, so it is counted instead of listed.
+    #[tokio::test]
+    async fn monitoring_releases_count_review_rows_whose_folder_is_gone() {
+        let config = isolated_config("review-missing-folder");
+        let present = config.library_root_dir.join("Library/Artist/Present");
+        let gone = config.library_root_dir.join("Library/Artist/Gone");
+        fs::create_dir_all(&present).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        for album in [&present, &gone] {
+            worker
+                .enqueue(std::slice::from_ref(album), "manual")
+                .unwrap();
+            worker
+                .mark_finished(album, "needs_review", Some("provider_incomplete"), None)
+                .unwrap();
+        }
+
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let releases = value["releases"].as_array().unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0]["path"], json!(present));
+        assert_eq!(value["missingFolders"], json!(1));
+        assert!(
+            worker
+                .actionable_reviews()
+                .unwrap()
+                .iter()
+                .any(|(path, _)| path == &gone),
+            "reporting must not delete the worker row"
+        );
+    }
+
+    #[tokio::test]
+    async fn monitoring_releases_prefer_the_open_review_flag_reason() {
+        let config = isolated_config("review-flag-reason");
+        let album = config.library_root_dir.join("Library/Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker
+            .enqueue(std::slice::from_ref(&album), "manual")
+            .unwrap();
+        worker
+            .mark_finished(&album, "needs_review", Some("provider_incomplete"), None)
+            .unwrap();
+        worker
+            .record_review_flag(&album, "recording_identity", "run")
+            .unwrap();
+
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        assert_eq!(value["releases"][0]["reason"], json!("recording_identity"));
     }
 
     // -----------------------------------------------------------------------
