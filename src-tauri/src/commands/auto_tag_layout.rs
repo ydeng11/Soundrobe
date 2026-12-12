@@ -4,9 +4,11 @@
 //! library files albums as `{artist}/{album}/` or `Compilations/{album}/`, so
 //! a wrong folder is a likely reason the tagger could not settle the album.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
-use super::auto_tag::AlbumCandidate;
+use super::auto_tag::{AlbumCandidate, AutoTagOutcome, AutoTagRunResult, LookupRequest};
 use super::tracks::TrackData;
 use crate::infra::text::normalized_release_identity;
 use crate::state::library_layout::{is_compilation_folder, AlbumLayout};
@@ -38,6 +40,21 @@ impl LayoutFinding {
             Self::UnplaceablePath => Self::CODES[3],
         }
     }
+}
+
+/// Diagnose a run that ended in review. Only local files are read; no
+/// provider is called. An album outside an enrolled library has no layout.
+pub(crate) fn attach_finding(album_path: &Path, request: &LookupRequest, result: &mut AutoTagRunResult) {
+    if result.outcome != AutoTagOutcome::NeedsReview || result.reason_code.as_deref() == Some("cancelled") {
+        return;
+    }
+    let Some(layout) = &request.layout else {
+        return;
+    };
+    let tracks = super::tracks::read_album(album_path)
+        .map(|album| album.tracks)
+        .unwrap_or_default();
+    result.layout_finding = diagnose(layout, &tracks, result.candidate.as_ref());
 }
 
 /// Names this close (percent, by `fuzzy_similarity`) are one name misspelt.
@@ -104,6 +121,7 @@ fn without_article(name: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::auto_tag::complete_auto_tag_run;
     use crate::commands::tracks::unreadable_track_data;
     use std::path::Path;
 
@@ -139,6 +157,93 @@ mod tests {
 
     // A one-letter typo is the commonest way a hand-made folder stops
     // matching the catalogue, and the fix is to rename the folder.
+
+    fn needs_review(candidate: Option<AlbumCandidate>) -> AutoTagRunResult {
+        AutoTagRunResult {
+            outcome: AutoTagOutcome::NeedsReview,
+            reason_code: Some("ambiguous_edition".into()),
+            candidate,
+            ..AutoTagRunResult::default()
+        }
+    }
+
+    fn request_in(layout: Option<AlbumLayout>) -> LookupRequest {
+        LookupRequest { layout, ..LookupRequest::default() }
+    }
+
+    fn temp_album() -> std::path::PathBuf {
+        let album = std::env::temp_dir().join(format!(
+            "soundrobe-layout-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&album).unwrap();
+        album
+    }
+
+    // The finding rides on the run result so terminal persistence can store
+    // it without a second pass over the files or the providers.
+    #[test]
+    fn a_review_run_in_a_library_carries_the_finding() {
+        let album = temp_album();
+        let mut result = needs_review(Some(candidate("The Killers")));
+        attach_finding(&album, &request_in(Some(artist("The killer"))), &mut result);
+        assert_eq!(result.layout_finding, misspelt("The killer", "The Killers"));
+        std::fs::remove_dir_all(album).unwrap();
+    }
+
+    // Outside a library there is no layout to blame, and an applied or
+    // cancelled run is not waiting on the operator for a layout reason.
+    #[test]
+    fn only_a_review_run_with_a_layout_is_diagnosed() {
+        let album = temp_album();
+        let mut no_layout = needs_review(None);
+        attach_finding(&album, &request_in(None), &mut no_layout);
+        assert_eq!(no_layout.layout_finding, None);
+        let mut applied = needs_review(None);
+        applied.outcome = AutoTagOutcome::Applied;
+        attach_finding(&album, &request_in(Some(AlbumLayout::Unknown)), &mut applied);
+        assert_eq!(applied.layout_finding, None);
+        let mut cancelled = needs_review(None);
+        cancelled.reason_code = Some("cancelled".into());
+        attach_finding(&album, &request_in(Some(AlbumLayout::Unknown)), &mut cancelled);
+        assert_eq!(cancelled.layout_finding, None);
+        std::fs::remove_dir_all(album).unwrap();
+    }
+
+    // The operator sees the finding only if terminal persistence stores it,
+    // and a fixed folder must stop being reported on the next run.
+    #[tokio::test]
+    async fn terminal_persistence_stores_then_clears_the_finding() {
+        use crate::state::{tasks::TaskRegistry, worker::WorkerStore, write_queue::WriteQueue};
+        let root = temp_album();
+        let album = root.join("Artist/Album");
+        std::fs::create_dir_all(&album).unwrap();
+        let queue = WriteQueue::for_profile(&root.join("profile"), None).unwrap();
+        let tasks = TaskRegistry::default();
+        let worker = WorkerStore::new_in(root.join("state"));
+        assert!(worker.initialize());
+        let mut flagged = needs_review(None);
+        flagged.layout_finding = misspelt("The killer", "The Killers");
+        let clean = needs_review(None);
+        for (result, expected) in [
+            (&flagged, "artist_folder_misspelt"),
+            (&clean, "ambiguous_edition"),
+        ] {
+            worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+            let run = tasks.create("run", 1, "Running");
+            worker.mark_running(&album, &run).unwrap();
+            complete_auto_tag_run(&worker, &tasks, &queue, &album, &run, result, serde_json::json!({}))
+                .await
+                .unwrap();
+            let reviews = worker.actionable_reviews().unwrap();
+            assert_eq!(reviews.len(), 1);
+            assert_eq!(reviews[0].reason.as_deref(), Some(expected));
+            assert_eq!(reviews[0].detail.is_some(), expected == "artist_folder_misspelt");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_typo_in_the_folder_is_a_misspelling_of_the_catalogue_name() {
         assert_eq!(

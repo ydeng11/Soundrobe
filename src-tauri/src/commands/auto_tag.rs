@@ -18,6 +18,7 @@ use crate::state::library_layout::{
 };
 pub(crate) use crate::state::library_layout::AlbumLayout;
 use crate::state::tasks::{TaskRegistry, TaskStatus};
+use crate::state::worker::LayoutFlag;
 use crate::{
     commands::{
         covers::{download_album_artwork_at, download_artist_artwork_at},
@@ -3688,6 +3689,10 @@ pub struct AutoTagRunResult {
     pub field_review: Vec<fields::FieldReviewResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
+    /// Set only when the run ended in review and the library layout looks
+    /// like the reason. Read-only: nothing is moved or retagged for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_finding: Option<super::auto_tag_layout::LayoutFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3716,6 +3721,7 @@ impl Default for AutoTagRunResult {
             written: 0,
             field_review: Vec::new(),
             reason_code: None,
+            layout_finding: None,
             diagnostics: Vec::new(),
             provider_attempts: Vec::new(),
             ai_status: None,
@@ -5284,7 +5290,9 @@ async fn resolve_album_with_sources(
     )
     .await?;
     if config.album_first_fallback {
-        return album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await;
+        let mut result = album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await?;
+        super::auto_tag_layout::attach_finding(album_path, &request, &mut result);
+        return Ok(result);
     }
     // Accepted sibling core writes have new source hashes. Only a verified
     // writer receipt can bind later field research to that changed file.
@@ -5438,6 +5446,7 @@ async fn resolve_album_with_sources(
     result.diagnostics.push(
         serde_json::json!({"stage":"configuration", "settings":diagnostic_configuration(config)}),
     );
+    super::auto_tag_layout::attach_finding(album_path, &request, &mut result);
     Ok(result)
 }
 
@@ -6566,6 +6575,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             written: 0,
             field_review: Vec::new(),
             reason_code: Some(reason_code.to_string()),
+            layout_finding: None,
             diagnostics: provider_diagnostics
                 .into_iter()
                 .chain(std::iter::once(serde_json::json!({"reason": reason})))
@@ -6902,6 +6912,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
         candidate: Some(candidate),
         written,
         reason_code: reason_code.map(str::to_string),
+        layout_finding: None,
         diagnostics: provider_diagnostics,
         provider_attempts,
         ai_status,
@@ -6974,16 +6985,24 @@ pub(crate) async fn complete_auto_tag_run(
             .map(|reason| format!("Needs review: {reason}"))
             .unwrap_or_else(|| "Needs review".into())
     };
+    // A run that reached its verdict has diagnosed the layout, so no finding
+    // retires an earlier one. A cancelled run diagnosed nothing.
+    let layout = match (&result.layout_finding, result.reason_code.as_deref()) {
+        (Some(finding), _) => LayoutFlag::Raise(finding),
+        (None, Some("cancelled")) => LayoutFlag::Keep,
+        (None, _) => LayoutFlag::Clear,
+    };
     let saved = queue
         .run_exclusive_checked(async {
             tasks.with_running(run_id, |progress| {
-                data = worker.finish_with_evidence(
+                data = worker.finish_with_layout(
                     path,
                     run_id,
                     if applied { "completed" } else { "needs_review" },
                     result.reason_code.as_deref(),
                     result.authority.map(lookup_source_name),
                     &data,
+                    layout,
                 )?;
                 progress.status = status;
                 progress.progress = progress.total;

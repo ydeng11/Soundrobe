@@ -3307,6 +3307,7 @@ fn native_outcome_classification_keeps_safety_and_provider_failures_distinct() {
         completion_basis: None,
         written: 0,
         reason_code: Some("no_match".into()),
+        layout_finding: None,
         diagnostics: Vec::new(),
         provider_attempts: Vec::new(),
         ai_status: None,

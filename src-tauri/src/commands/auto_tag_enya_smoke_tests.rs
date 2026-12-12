@@ -897,6 +897,7 @@ fn enya_classification_prioritizes_safety_and_provider_state() {
         completion_basis: None,
         written: 0,
         reason_code: None,
+        layout_finding: None,
         diagnostics: Vec::new(),
         provider_attempts: Vec::new(),
         ai_status: None,
