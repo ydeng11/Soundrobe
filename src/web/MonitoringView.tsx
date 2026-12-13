@@ -29,6 +29,7 @@ import {
   RUN_STATUS_LABEL,
   TRIGGER_LABEL,
   describeCron,
+  describeMove,
   describeRunItemReason,
   runFileCoverage,
   runEvidenceLines,
@@ -51,11 +52,14 @@ import {
   listMonitoringReleases,
   markMonitoringRelease,
   markMonitoringReleaseReviewed,
+  moveMonitoringFolders,
+  planMonitoringFolders,
   readMonitoringLog,
   retryFailedBackgroundTagging,
   runBackgroundTagging,
   setMonitoringAlbumArtist,
   type BackgroundRun,
+  type FolderPlan,
   type BackgroundRunTrigger,
   type MonitoredRelease,
   type MonitoringLogSource,
@@ -97,6 +101,10 @@ export interface MonitoringViewProps {
   markReviewed?: (path: string) => Promise<unknown>;
   /** Write the album artist a finding names to every track of the album. */
   setAlbumArtist?: (path: string, value: string) => Promise<{ tracksWritten: number }>;
+  /** What fixing an album's folder would move; moves nothing. */
+  planFolders?: (path: string) => Promise<FolderPlan>;
+  /** Carry out the plan the operator was shown. */
+  moveFolders?: (path: string, plan: FolderPlan) => Promise<unknown>;
   /** Mark an album as having no catalogue release; `null` takes the mark off. */
   markRelease?: (path: string, mark: ReleaseMark | null) => Promise<unknown>;
   /** The operation log is a tab of this view rather than a destination. */
@@ -166,26 +174,93 @@ const defaultRunNow = () => runBackgroundTagging();
 const defaultRetryFailed = (runId: string) => retryFailedBackgroundTagging(runId);
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
 const defaultSetAlbumArtist = (path: string, value: string) => setMonitoringAlbumArtist(path, value);
+const defaultPlanFolders = (path: string) => planMonitoringFolders(path);
+const defaultMoveFolders = (path: string, plan: FolderPlan) => moveMonitoringFolders(path, plan);
 const defaultMarkRelease = (path: string, mark: ReleaseMark | null) =>
   markMonitoringRelease(path, mark);
 const defaultLoadTasks = () => import("../shared/web-adapter").then((m) => m.listWebTasks());
 const defaultCancelTask = (taskId: string) => window.api.cancelTask(taskId);
 
+/** The folders a fix would move, read when the fix is opened. */
+function FolderFix({
+  path,
+  busy,
+  planFolders,
+  onMove,
+}: {
+  path: string;
+  busy: boolean;
+  planFolders: (path: string) => Promise<FolderPlan>;
+  onMove: (plan: FolderPlan) => Promise<void>;
+}) {
+  const [plan, setPlan] = React.useState<FolderPlan | null>(null);
+  const [problem, setProblem] = React.useState<string | null>(null);
+  // A finished move closes this panel, so a second look only follows a refusal.
+  const [refusals, setRefusals] = React.useState(0);
+  React.useEffect(() => {
+    let current = true;
+    planFolders(path).then(
+      (loaded) => current && setPlan(loaded),
+      (reason) => current && setProblem(reason instanceof Error ? reason.message : String(reason)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [path, planFolders, refusals]);
+  if (problem) {
+    return <p className="sr-field__static">The folder cannot be moved: {problem}.</p>;
+  }
+  if (!plan) return <p className="sr-field__static">Checking which folders would move…</p>;
+  const albums = plan.albums.length === 1 ? "1 album" : `${plan.albums.length} albums`;
+  return (
+    <div>
+      <p className="sr-field__static">
+        If the folder is wrong, move it. {albums} will move: {plan.albums.join(", ")}. The albums
+        waiting because of this folder are then tagged again.
+      </p>
+      <ul className="sr-release-fixes__moves" data-testid="release-folder-moves">
+        {plan.moves.map((move) => (
+          <li key={move.from} title={`${move.from} → ${move.to}`}>
+            {describeMove(move)}
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="sr-btn sr-btn--primary"
+        disabled={busy}
+        data-testid="release-move-folders"
+        onClick={() => void onMove(plan).then(() => setRefusals((count) => count + 1))}
+      >
+        Move {albums}
+      </button>
+    </div>
+  );
+}
+
 /** The fixes an operator can approve for one album waiting for review. */
 function ReleaseFixes({
   release,
   busy,
+  planFolders,
+  onMoveFolders,
   onSetAlbumArtist,
   onMark,
 }: {
   release: MonitoredRelease;
   busy: boolean;
+  planFolders: (path: string) => Promise<FolderPlan>;
+  onMoveFolders: (plan: FolderPlan) => Promise<void>;
   onSetAlbumArtist: (value: string) => void;
   onMark: (mark: ReleaseMark) => void;
 }) {
   const { finding } = release;
   return (
     <div className="sr-release-fixes" data-testid="release-resolve-panel">
+      {(finding?.kind === "artistFolderMisspelt" ||
+        finding?.kind === "compilationInArtistFolder") && (
+        <FolderFix path={release.path} busy={busy} planFolders={planFolders} onMove={onMoveFolders} />
+      )}
       {finding?.kind === "albumArtistConflict" && (
         <div>
           <p className="sr-field__static">
@@ -241,6 +316,8 @@ export function MonitoringView({
   retryFailed = defaultRetryFailed,
   markReviewed = defaultMarkReviewed,
   setAlbumArtist = defaultSetAlbumArtist,
+  planFolders = defaultPlanFolders,
+  moveFolders = defaultMoveFolders,
   markRelease = defaultMarkRelease,
   loadTasks = defaultLoadTasks,
   cancelTask = defaultCancelTask,
@@ -452,6 +529,16 @@ export function MonitoringView({
       const { tracksWritten } = await setAlbumArtist(path, value);
       const tracks = tracksWritten === 1 ? "1 track" : `${tracksWritten} tracks`;
       return `Album artist set to “${value}” on ${tracks} of ${albumNameOf(path)}; it will be tagged again.`;
+    });
+
+  const handleMoveFolders = (path: string, plan: FolderPlan) =>
+    resolveRelease(async () => {
+      await moveFolders(path, plan);
+      const [first, ...others] = plan.moves;
+      const moved = others.length
+        ? `${plan.moves.length} albums to ${albumNameOf(first.to.slice(0, first.to.lastIndexOf("/")))}`
+        : describeMove(first);
+      return `Moved ${moved}; albums waiting because of the old folder will be tagged again.`;
     });
 
   const handleMarkRelease = (path: string, mark: ReleaseMark | null) =>
@@ -996,6 +1083,8 @@ export function MonitoringView({
                                 <ReleaseFixes
                                   release={release}
                                   busy={busy}
+                                  planFolders={planFolders}
+                                  onMoveFolders={(plan) => handleMoveFolders(release.path, plan)}
                                   onSetAlbumArtist={(value) =>
                                     void handleSetAlbumArtist(release.path, value)
                                   }

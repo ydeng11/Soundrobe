@@ -51,6 +51,7 @@ use crate::commands::covers::{
     download_album_artwork_at, download_artist_artwork_at, remote_client, ArtistArtResult,
 };
 use crate::commands::auto_tag_layout::LayoutFinding;
+use crate::commands::layout_move::{self, FolderPlan};
 use crate::commands::dataset::dataset_status_at;
 use crate::commands::lyrics::{download_album_lyrics_at, fetch_lyrics_at, resolve_lyrics_base_url};
 use crate::commands::mutations::{
@@ -1913,6 +1914,19 @@ struct SetAlbumArtistRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FolderPlanRequest {
+    album_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MoveFoldersRequest {
+    album_path: String,
+    plan: FolderPlan,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct MarkReleaseRequest {
     album_path: String,
     /// `null` takes the mark off.
@@ -2084,21 +2098,95 @@ async fn refresh_release_health(state: &ServerState, album: &Path) {
         .insert(album.to_string_lossy().into_owned(), status);
 }
 
+/// The layout finding still open for `album`, if any.
+fn open_layout_finding(state: &ServerState, album: &Path) -> Result<Option<LayoutFinding>, String> {
+    Ok(state
+        .worker
+        .actionable_reviews()?
+        .into_iter()
+        .find(|review| review.path == album)
+        .and_then(|review| serde_json::from_value(review.detail?).ok()))
+}
+
+fn plan_folder_fix(state: &ServerState, album: &Path) -> Result<FolderPlan, String> {
+    let finding = open_layout_finding(state, album)?
+        .ok_or("this album's finding has changed; refresh and review it again")?;
+    layout_move::plan(album, &finding)
+}
+
+/// Move the folders of the plan the operator approved, then send the albums
+/// whose folder was the problem back for tagging. The plan is worked out again
+/// first: anything that changed since the preview was not approved.
+async fn move_approved_folders(state: &ServerState, album: &Path, approved: FolderPlan) -> Response {
+    let _lease = match state.write_queue.admit_album(album) {
+        Ok(lease) => lease,
+        Err(error) => return error_response(StatusCode::CONFLICT, &error.to_string()),
+    };
+    let (worker, plan) = (state.worker.clone(), approved.clone());
+    let moved = state
+        .write_queue
+        .run_exclusive_checked(async {
+            if plan_folder_fix(state, album)? != approved {
+                return Err("the folders have changed since the preview; review it again".into());
+            }
+            crate::state::write_queue::spawn_write_blocking(move || layout_move::apply(&worker, &plan))
+                .await
+                .map_err(|error| error.to_string())?
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|moved| moved);
+    if let Err(error) = moved {
+        return error_response(StatusCode::CONFLICT, &error);
+    }
+    {
+        let mut health = state.health.write().await;
+        *health = health
+            .drain()
+            .map(|(path, status)| {
+                let path = approved.destination(Path::new(&path));
+                (path.to_string_lossy().into_owned(), status)
+            })
+            .collect();
+    }
+    // Every open finding in a folder that moved describes its old place.
+    let requeued = state.worker.actionable_reviews().and_then(|reviews| {
+        let stale = reviews
+            .into_iter()
+            .filter(|review| review.detail.is_some())
+            .map(|review| review.path)
+            .filter(|path| approved.moves.iter().any(|step| path.starts_with(&step.to)))
+            .collect::<Vec<_>>();
+        for path in &stale {
+            state.worker.settle_layout_finding(path)?;
+        }
+        state.worker.enqueue(&stale, "manual")
+    });
+    match requeued {
+        Ok(requeued) => {
+            for path in &requeued {
+                refresh_release_health(state, path).await;
+            }
+            Json(serde_json::json!({ "path": approved.destination(album) })).into_response()
+        }
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("the folders were moved, but not sent back for tagging: {error}"),
+        ),
+    }
+}
+
 /// Write the album artist the operator approved to every track, then send the
 /// album back for tagging. Only the value named by the album's open finding is
 /// accepted: the page may be older than the finding.
 async fn set_approved_album_artist(state: &ServerState, album: &Path, value: String) -> Response {
-    let reviews = match state.worker.actionable_reviews() {
-        Ok(reviews) => reviews,
+    let approved = match open_layout_finding(state, album) {
+        Ok(finding) => matches!(
+            finding,
+            Some(LayoutFinding::AlbumArtistConflict { expected, .. }) if expected == value
+        ),
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
     };
-    let approved = reviews
-        .into_iter()
-        .find(|review| review.path == album)
-        .and_then(|review| serde_json::from_value(review.detail?).ok())
-        .is_some_and(|finding| {
-            matches!(finding, LayoutFinding::AlbumArtistConflict { expected, .. } if expected == value)
-        });
     if !approved {
         return error_response(
             StatusCode::CONFLICT,
@@ -2224,6 +2312,8 @@ fn supported_web_command(command: &str) -> bool {
             | "monitoring:mark-reviewed"
             | "monitoring:mark-release"
             | "monitoring:set-album-artist"
+            | "monitoring:folder-plan"
+            | "monitoring:move-folders"
             | "monitoring:logs"
             | "library:list-roots"
             | "library:scan"
@@ -3634,6 +3724,35 @@ async fn command(
             };
             set_approved_album_artist(&state, &album, request.value).await
         }
+        "monitoring:folder-plan" => {
+            let request = match decode_command_payload::<FolderPlanRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            match plan_folder_fix(&state, &album) {
+                Ok(plan) => Json(plan).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, &error),
+            }
+        }
+        "monitoring:move-folders" => {
+            let request = match decode_command_payload::<MoveFoldersRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            move_approved_folders(&state, &album, request.plan).await
+        }
         "monitoring:logs" => {
             let request = match decode_command_payload::<MonitoringLogsRequest>(payload) {
                 Ok(request) => request,
@@ -4134,7 +4253,8 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "volume:probe-write-real"
         | "debug:set-mode"
         | "album:search-apply-candidate"
-        | "monitoring:set-album-artist" => Some(OperationKind::Mutation),
+        | "monitoring:set-album-artist"
+        | "monitoring:move-folders" => Some(OperationKind::Mutation),
         _ => None,
     }
 }
@@ -6998,6 +7118,10 @@ mod tests {
             Some(OperationKind::Mutation)
         );
         assert_eq!(
+            operation_kind(&Method::POST, "/api/v1/commands/monitoring:move-folders"),
+            Some(OperationKind::Mutation)
+        );
+        assert_eq!(
             operation_kind(&Method::POST, "/api/v1/commands/assistant:cancel"),
             None
         );
@@ -8337,6 +8461,68 @@ mod tests {
         let track = read_track_metadata(&album.join("01.mp3")).unwrap();
         assert_eq!(track.album_artist.as_deref(), Some("Keane"));
         assert_eq!(worker.actionable_reviews().unwrap().len(), 1);
+    }
+
+    /// `misfiled_release`, waiting because its artist folder is misspelt.
+    async fn misspelt_release(config: &ServerConfig) -> (WorkerStore, PathBuf) {
+        let (worker, album) = misfiled_release(config).await;
+        worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        worker.mark_running(&album, "later").unwrap();
+        let finding = LayoutFinding::ArtistFolderMisspelt {
+            folder: "Kean".into(),
+            provider_artist: "Keane".into(),
+        };
+        let flag = LayoutFlag::Raise(&finding);
+        worker
+            .finish_with_layout(&album, "later", "needs_review", Some("ambiguous_edition"), None, &json!({}), flag)
+            .unwrap();
+        (worker, album)
+    }
+
+    // The whole path: preview, approve that preview, and the album is waiting
+    // for tagging under its new name with its tags and audio untouched.
+    #[tokio::test]
+    async fn an_approved_plan_renames_the_artist_folder_and_requeues() {
+        let config = library_config("move-folders");
+        let (worker, album) = misspelt_release(&config).await;
+        let before = fs::read(album.join("01.mp3")).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, plan) =
+            post_command(app.clone(), cookie.clone(), "monitoring:folder-plan", json!({"albumPath": album})).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(plan["albums"], json!(["Live"]));
+        assert!(album.is_dir(), "a preview must not move anything");
+
+        let request = json!({"albumPath": album, "plan": plan});
+        let (status, value) = post_command(app.clone(), cookie.clone(), "monitoring:move-folders", request).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let moved = album.parent().unwrap().with_file_name("Keane").join("Live");
+        assert_eq!(value["path"], json!(moved));
+        assert!(!album.exists());
+        assert_eq!(fs::read(moved.join("01.mp3")).unwrap(), before);
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert_eq!(worker.pending_result().unwrap(), vec![moved.clone()]);
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let paths = value["releases"].as_array().unwrap().iter().map(|row| row["path"].clone()).collect::<Vec<_>>();
+        assert_eq!(paths, [json!(moved)]);
+    }
+
+    // The operator approved moving the albums they saw. One added since is a
+    // different plan, and a plan of the caller's own making is never run.
+    #[tokio::test]
+    async fn a_plan_that_no_longer_matches_the_disk_moves_nothing() {
+        let config = library_config("move-folders-stale");
+        let (_worker, album) = misspelt_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, plan) =
+            post_command(app.clone(), cookie.clone(), "monitoring:folder-plan", json!({"albumPath": album})).await;
+        fs::create_dir_all(album.with_file_name("Another")).unwrap();
+        let request = json!({"albumPath": album, "plan": plan});
+        let (status, _) = post_command(app, cookie, "monitoring:move-folders", request).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(album.is_dir());
     }
 
     // A marked release is settled but not hidden: it is listed under its mark,

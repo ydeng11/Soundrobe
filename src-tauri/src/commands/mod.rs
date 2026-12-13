@@ -40,6 +40,9 @@ pub(crate) mod auto_tag_acoustid;
 /// Why an album waiting for review is filed wrongly in the library layout.
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub(crate) mod auto_tag_layout;
+/// Moving a wrongly filed album to where the library layout puts it.
+#[cfg(feature = "server")]
+pub(crate) mod layout_move;
 /// Auto-tag review records and recovery helpers shared by desktop and server
 /// tagging flows.
 #[cfg(any(feature = "desktop", feature = "server"))]

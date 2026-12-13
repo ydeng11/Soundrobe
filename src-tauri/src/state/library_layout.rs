@@ -1,9 +1,12 @@
 //! The library's folder layout: `{artist}/{album}/{track}`, with compilations
 //! under `Compilations/{album}/{track}`.
 //!
-//! The one place that reads an album's position in that layout.
+//! The one place that reads an album's position in that layout, or names a
+//! position in it.
 
 use std::path::Path;
+#[cfg(feature = "server")]
+use std::path::PathBuf;
 
 use regex::Regex;
 
@@ -35,17 +38,7 @@ pub(crate) fn classify(library: &Path, album: &Path) -> AlbumLayout {
     let Some(relative) = album.strip_prefix(library).ok() else {
         return AlbumLayout::Unknown;
     };
-    let mut parts = relative.iter().collect::<Vec<_>>();
-    // A disc folder (`Album/CD1`) is part of its album, not a level of its own.
-    if parts.len() > 2
-        && parts
-            .last()
-            .and_then(|part| part.to_str())
-            .is_some_and(|name| crate::staging::plan::disc_number(name).is_some())
-    {
-        parts.pop();
-    }
-    let mut parts = parts.into_iter();
+    let mut parts = without_disc(relative).iter();
     let Some(category) = parts.next().and_then(|part| part.to_str()) else {
         return AlbumLayout::Unknown;
     };
@@ -63,6 +56,40 @@ pub(crate) fn classify(library: &Path, album: &Path) -> AlbumLayout {
     usable_identity_hint(Some(clean_folder_name(category)))
         .map(AlbumLayout::Artist)
         .unwrap_or(AlbumLayout::Unknown)
+}
+
+/// A disc folder (`Album/CD1`) is part of its album, not a level of its own.
+fn without_disc(relative: &Path) -> &Path {
+    match (relative.parent(), relative.file_name().and_then(|name| name.to_str())) {
+        (Some(album), Some(name))
+            if relative.iter().count() > 2 && crate::staging::plan::disc_number(name).is_some() =>
+        {
+            album
+        }
+        _ => relative,
+    }
+}
+
+/// The folder of the whole album `album` belongs to: itself, or the folder
+/// above it when it is one disc of a set.
+#[cfg(feature = "server")]
+pub(crate) fn album_folder(library: &Path, album: &Path) -> Option<PathBuf> {
+    Some(library.join(without_disc(album.strip_prefix(library).ok()?)))
+}
+
+#[cfg(feature = "server")]
+pub(crate) enum Home<'a> {
+    Artist(&'a str),
+    Compilations,
+}
+
+/// The folder in `library` that holds the albums of `home`.
+#[cfg(feature = "server")]
+pub(crate) fn home_dir(library: &Path, home: Home) -> PathBuf {
+    library.join(match home {
+        Home::Artist(name) => crate::staging::sanitize_component(name),
+        Home::Compilations => "Compilations".to_string(),
+    })
 }
 
 /// A name that identifies something, or nothing when it is empty or a

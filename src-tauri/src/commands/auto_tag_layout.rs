@@ -100,7 +100,7 @@ pub fn diagnose(
                     folder_artist: folder.clone(),
                 });
             }
-            if folder != credit && is_one_name(folder, credit) {
+            if !names_folder(credit, folder) && is_one_name(folder, credit) {
                 return Some(LayoutFinding::ArtistFolderMisspelt {
                     folder: folder.clone(),
                     provider_artist: credit.to_string(),
@@ -113,7 +113,9 @@ pub fn diagnose(
         .iter()
         .flat_map(|track| track.album_artist.iter().chain(&track.album_artists))
         .map(|value| value.trim())
-        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(expected))
+        .filter(|value| {
+            !value.is_empty() && !value.eq_ignore_ascii_case(expected) && !names_folder(value, expected)
+        })
         .map(str::to_string)
         .collect::<Vec<_>>();
     found.sort();
@@ -122,6 +124,12 @@ pub fn diagnose(
         expected: expected.to_string(),
         found,
     })
+}
+
+/// Whether `folder` is `name` spelled as closely as a disk allows: "AC/DC"
+/// can only be filed as `AC_DC`.
+fn names_folder(name: &str, folder: &str) -> bool {
+    name == folder || crate::staging::sanitize_component(name) == folder
 }
 
 /// Whether two differently written names are one name: the same up to case,
@@ -306,6 +314,14 @@ mod tests {
     #[test]
     fn an_identical_name_is_not_a_misspelling() {
         assert_eq!(diagnose(&artist("The Killers"), &[], Some(&candidate("The Killers"))), None);
+    }
+
+    // A folder cannot hold a slash. Reporting the closest legal spelling would
+    // ask for a rename that has already been made.
+    #[test]
+    fn a_folder_spelled_as_the_disk_allows_is_not_a_misspelling() {
+        let tracks = tagged(&[Some("AC/DC")]);
+        assert_eq!(diagnose(&artist("AC_DC"), &tracks, Some(&candidate("AC/DC"))), None);
     }
 
     // A clearly different artist is a different problem (wrong release

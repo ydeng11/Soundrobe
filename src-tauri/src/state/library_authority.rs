@@ -147,8 +147,9 @@ fn root_path(root: &Path) -> Result<PathBuf, AuthorityError> {
     Ok(root)
 }
 
+/// Rename that fails when `target` exists, even as an empty folder.
 #[cfg(unix)]
-fn publish_without_replacement(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn publish_without_replacement(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -190,6 +191,14 @@ fn publish_without_replacement(source: &Path, target: &Path) -> io::Result<()> {
             "atomic authority publication is unsupported",
         ))
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn publish_without_replacement(_source: &Path, _target: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "moving without replacement is unsupported",
+    ))
 }
 
 #[cfg(unix)]

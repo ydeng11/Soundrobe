@@ -15,6 +15,7 @@
  */
 
 import type {
+  FolderMove,
   BackgroundRun,
   RunFileCoverage,
   BackgroundRunItem,
@@ -122,6 +123,14 @@ export function findingLabel(finding: LayoutFinding): string {
     case "unplaceablePath":
       return REASON_LABEL.unplaceable_path;
   }
+}
+
+/** A move without the part of the path both places share. */
+export function describeMove({ from, to }: FolderMove): string {
+  const source = from.split("/");
+  const target = to.split("/");
+  const shared = source.findIndex((part, index) => part !== target[index]);
+  return `${source.slice(shared).join("/")} → ${target.slice(shared).join("/")}`;
 }
 
 const LAYOUT_REASONS = new Set([

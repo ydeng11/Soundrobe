@@ -238,6 +238,80 @@ describe("Monitoring", () => {
     await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
   });
 
+  const misspelt = {
+    path: "/library/The killer/Hot Fuss",
+    status: "needs_review" as const,
+    finding: {
+      kind: "artistFolderMisspelt" as const,
+      folder: "The killer",
+      providerArtist: "The Killers",
+    },
+  };
+  const renamePlan = {
+    moves: [{ from: "/library/The killer", to: "/library/The Killers" }],
+    albums: ["Hot Fuss", "Sam's Town"],
+  };
+
+  // Renaming an artist folder moves albums the operator did not click on. They
+  // must be listed first, and what is approved is the list that was shown.
+  it("moves folders only after showing every album the move takes along", async () => {
+    const planFolders = vi.fn(async () => renamePlan);
+    const moveFolders = vi.fn(async () => ({ path: "/library/The Killers/Hot Fuss" }));
+    await openReleases([misspelt], { planFolders, moveFolders });
+    expect(planFolders).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    const move = await screen.findByTestId("release-move-folders");
+    const panel = screen.getByTestId("release-resolve-panel").textContent;
+    expect(panel).toContain("The killer → The Killers");
+    expect(panel).toContain("Sam's Town");
+    expect(moveFolders).not.toHaveBeenCalled();
+    fireEvent.click(move);
+    await waitFor(() => expect(moveFolders).toHaveBeenCalledWith(misspelt.path, renamePlan));
+    await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
+  });
+
+  // An artist can have dozens of albums; naming each would bury the result.
+  it("sums up a move of several folders by where they went", async () => {
+    const moves = ["Hot Fuss", "Sawdust"].map((name) => ({
+      from: `/library/Killers/${name}`,
+      to: `/library/The Killers/${name}`,
+    }));
+    const planFolders = vi.fn(async () => ({ moves, albums: ["Hot Fuss", "Sawdust"] }));
+    const moveFolders = vi.fn(async () => ({}));
+    await openReleases([misspelt], { planFolders, moveFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    fireEvent.click(await screen.findByTestId("release-move-folders"));
+    expect(await screen.findByText(/^Moved 2 albums to The Killers;/)).toBeTruthy();
+  });
+
+  // A refusal means the folders changed. Offering the same plan again would be
+  // refused again, and the operator has not seen the new one.
+  it("shows the new plan after a move was refused", async () => {
+    const newer = { ...renamePlan, albums: ["Hot Fuss", "Sam's Town", "Sawdust"] };
+    const planFolders = vi.fn(async () => newer).mockResolvedValueOnce(renamePlan);
+    const moveFolders = vi.fn(async () => {
+      throw new Error("the folders have changed since the preview");
+    });
+    await openReleases([misspelt], { planFolders, moveFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    fireEvent.click(await screen.findByTestId("release-move-folders"));
+    expect(await screen.findByText(/Sawdust/)).toBeTruthy();
+    expect(screen.getByText("the folders have changed since the preview")).toBeTruthy();
+  });
+
+  // When the right place is taken there is nothing to approve, and the operator
+  // needs to know which folder is in the way.
+  it("says why when the folder cannot be moved, and offers no move", async () => {
+    const planFolders = vi.fn(async () => {
+      throw new Error("/library/The Killers/Hot Fuss already exists");
+    });
+    await openReleases([misspelt], { planFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    expect(await screen.findByText(/Hot Fuss already exists/)).toBeTruthy();
+    expect(screen.queryByTestId("release-move-folders")).toBeNull();
+    expect(screen.getByTestId("release-mark-stems")).toBeTruthy();
+  });
+
   // The server only accepts the value of an album artist conflict, so offering
   // the write for any other reason would be a button that always fails.
   it("offers only the marks when no album artist conflict was found", async () => {

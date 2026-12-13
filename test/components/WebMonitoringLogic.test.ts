@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 import type { BackgroundRun, MonitoredRelease } from "../../src/shared/web-adapter";
 import {
+  describeMove,
   describeCron,
   describeRunItemReason,
   runFileCoverage,
@@ -412,5 +413,18 @@ describe("reasonLabel", () => {
     ]) {
       expect(reasonLabel(code)).not.toBe(code);
     }
+  });
+});
+
+// A library path is long and both sides share most of it. Only the part that
+// changes tells the operator what the move does.
+describe("describeMove", () => {
+  it("shows only where the two places differ", () => {
+    expect(describeMove({ from: "/m/Lib/The killer", to: "/m/Lib/The Killers" })).toBe(
+      "The killer → The Killers",
+    );
+    expect(describeMove({ from: "/m/Lib/Moby/Cafe Mix", to: "/m/Lib/Compilations/Cafe Mix" })).toBe(
+      "Moby/Cafe Mix → Compilations/Cafe Mix",
+    );
   });
 });

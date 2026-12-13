@@ -486,6 +486,18 @@ export type LayoutFinding =
   | { kind: "albumArtistConflict"; expected: string; found: string[] }
   | { kind: "unplaceablePath" };
 
+export interface FolderMove {
+  from: string;
+  to: string;
+}
+
+/** What a folder fix moves; mirrors the Rust `FolderPlan`. */
+export interface FolderPlan {
+  moves: FolderMove[];
+  /** The album folders that end up somewhere else, by name. */
+  albums: string[];
+}
+
 export interface MonitoredRelease {
   path: string;
   status: ReleaseHealthStatus;
@@ -620,6 +632,25 @@ export function setMonitoringAlbumArtist(
 ): Promise<{ path: string; tracksWritten: number }> {
   const { fetchImpl, baseUrl } = webRequestOptions(options);
   return requestCommand(fetchImpl, baseUrl, "monitoring:set-album-artist", { albumPath, value });
+}
+
+/** The folders that fixing an album's layout finding would move. Moves nothing. */
+export function planMonitoringFolders(
+  albumPath: string,
+  options: WebRequestOptions = {},
+): Promise<FolderPlan> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:folder-plan", { albumPath });
+}
+
+/** Carry out a plan; the server refuses it when the folders have changed since. */
+export function moveMonitoringFolders(
+  albumPath: string,
+  plan: FolderPlan,
+  options: WebRequestOptions = {},
+): Promise<{ path: string }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:move-folders", { albumPath, plan });
 }
 
 /** Mark an album as having no catalogue release, or take the mark off with `null`. */

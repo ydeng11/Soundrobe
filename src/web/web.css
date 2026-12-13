@@ -1131,6 +1131,7 @@
 }
 .sr-release-fixes > div { display: grid; gap: var(--sr-space-6); justify-items: start; }
 .sr-release-fixes .sr-btn { max-width: 100%; white-space: normal; }
+.sr-release-fixes__moves { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .sr-release-fixes__marks { display: flex; flex-wrap: wrap; gap: var(--sr-space-4); }
 /* A duplicate group: a heading, then the copy that stays and every copy
    flagged against it, held together by a rule in the primary tint on the

@@ -115,6 +115,23 @@ CREATE TABLE IF NOT EXISTS review_target_writers (
 );
 "#;
 
+/// Every table keyed by an album or track path; `relocate` re-keys them all.
+#[cfg(feature = "server")]
+const PATH_KEYED_TABLES: &[&str] = &[
+    "worker_items",
+    "worker_retries",
+    "worker_lineage",
+    "worker_evidence",
+    "review_flags",
+    "release_marks",
+    "field_review_obligations",
+    "write_intents",
+    "authority_write_bindings",
+    "write_recovery_decisions",
+    "review_target_owners",
+    "review_target_writers",
+];
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FieldReviewObligation {
     pub path: PathBuf,
@@ -2721,6 +2738,76 @@ impl WorkerStore {
             .transaction()
             .map_err(|error| error.to_string())?;
         Self::clear_layout_flag(&transaction, path)?;
+        transaction.commit().map_err(|error| error.to_string())
+    }
+
+    /// Follow folders that move: every record under `from` is re-keyed to the
+    /// same place under `to`. `move_files` runs after the records have proved
+    /// movable and before they are saved, so a failure on either side leaves
+    /// both as they were. Run evidence and finished undo manifests are history
+    /// and keep the paths they were written with.
+    #[cfg(feature = "server")]
+    pub(crate) fn relocate(
+        &self,
+        moves: &[(PathBuf, PathBuf)],
+        move_files: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let transaction = guard
+            .as_mut()
+            .ok_or("worker state not initialized")?
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        for (from, to) in moves {
+            require_clear_write_recovery(&transaction, from)?;
+            let (old, new) = (storage_key(from), storage_key(to));
+            // Compared by prefix, not LIKE: names may hold `%` and `_`, and
+            // `The killer` must not match `The killer b-sides`.
+            let under = "(path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/')";
+            let unfinished: bool = transaction
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM write_intents WHERE {under}
+                         AND state IN ('prepared', 'applying', 'written', 'partial'))"
+                    ),
+                    [&old],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if unfinished {
+                return Err(format!("{old} has an unfinished write"));
+            }
+            // The relative path starts where it always did: the library root
+            // is the part of `path` in front of it.
+            transaction
+                .execute(
+                    &format!(
+                        "UPDATE authority_write_bindings
+                         SET relative_path = substr(?2 || substr(path, length(?1) + 1),
+                                                    length(path) - length(relative_path) + 1)
+                         WHERE {under}"
+                    ),
+                    params![old, new],
+                )
+                .map_err(|error| error.to_string())?;
+            for table in PATH_KEYED_TABLES {
+                transaction
+                    .execute(
+                        &format!(
+                            "UPDATE {table} SET path = ?2 || substr(path, length(?1) + 1)
+                             WHERE {under}"
+                        ),
+                        params![old, new],
+                    )
+                    .map_err(|error| match error.sqlite_error_code() {
+                        Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                            format!("the app already has records for an album under {new}")
+                        }
+                        _ => error.to_string(),
+                    })?;
+            }
+        }
+        move_files()?;
         transaction.commit().map_err(|error| error.to_string())
     }
 
@@ -5796,6 +5883,144 @@ mod tests {
         let open = store.actionable_reviews().unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].path, ai);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn opened_store() -> (PathBuf, WorkerStore) {
+        let root = root();
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        (root, store)
+    }
+
+    /// Rows for one album and its track, in every table that names a path.
+    fn seed_records(store: &WorkerStore, library: &str, album: &str) {
+        let guard = store.inner.lock().unwrap();
+        let connection = guard.as_ref().unwrap();
+        let track = format!("{album}/01.flac");
+        let relative = track.strip_prefix(&format!("{library}/")).unwrap().to_string();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO worker_items (path, trigger, status, updated_at) VALUES ('{album}','manual','needs_review',1);
+                 INSERT INTO worker_retries VALUES ('{album}','run',1,1);
+                 INSERT INTO worker_lineage VALUES ('{album}','run');
+                 INSERT INTO worker_evidence VALUES ('{album}','run','{{}}');
+                 INSERT INTO review_flags (path, reason, run_id, created_at) VALUES ('{album}','artist_folder_misspelt','run',1);
+                 INSERT INTO release_marks VALUES ('{album}','stems',1);
+                 INSERT INTO field_review_obligations VALUES ('{track}','genre','run','1','1','1','[]','open',1,NULL);
+                 INSERT INTO write_intents VALUES ('run','{track}',NULL,NULL,NULL,NULL,'{{}}','verified',1);
+                 INSERT INTO authority_write_bindings VALUES ('run','{track}','lib','owner','{relative}');
+                 INSERT INTO write_recovery_decisions VALUES ('run','{track}','kept_current','x',1);
+                 INSERT INTO review_target_owners (path, revision) VALUES ('{track}','run');
+                 INSERT INTO review_target_writers VALUES ('{track}','run',1,'token');"
+            ))
+            .unwrap();
+    }
+
+    /// Every table with a `path` column, and the paths it holds.
+    fn recorded_paths(store: &WorkerStore) -> Vec<(String, Vec<String>)> {
+        let guard = store.inner.lock().unwrap();
+        let connection = guard.as_ref().unwrap();
+        let tables = connection
+            .prepare(
+                "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c
+                 WHERE m.type='table' AND c.name='path' ORDER BY m.name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        tables
+            .into_iter()
+            .map(|table| {
+                let paths = connection
+                    .prepare(&format!("SELECT path FROM {table} ORDER BY path"))
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                (table, paths)
+            })
+            .collect()
+    }
+
+    // A record left under the old path describes an album that no longer
+    // exists, and a restart would report its tracks as lost writes. The table
+    // list comes from the schema, so a new path-keyed table fails here.
+    #[test]
+    fn relocating_a_folder_moves_every_record_under_it_and_no_other() {
+        let (root, store) = opened_store();
+        let (old, new, near) = ("/m/The killer", "/m/The Killers", "/m/The killer b-sides");
+        seed_records(&store, "/m", &format!("{old}/Hot Fuss"));
+        seed_records(&store, "/m", &format!("{near}/Rarities"));
+        let mut moved = false;
+        store
+            .relocate(&[(old.into(), new.into())], || {
+                moved = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(moved);
+        for (table, paths) in recorded_paths(&store) {
+            assert_eq!(paths.len(), 2, "{table}");
+            assert!(paths[0].starts_with(&format!("{new}/Hot Fuss")), "{table}: {paths:?}");
+            assert!(paths[1].starts_with(&format!("{near}/Rarities")), "{table}: {paths:?}");
+        }
+        let guard = store.inner.lock().unwrap();
+        let relative: String = guard
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT relative_path FROM authority_write_bindings WHERE path LIKE '%Hot Fuss%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(relative, "The Killers/Hot Fuss/01.flac");
+        drop(guard);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Disk and records change together or not at all.
+    #[test]
+    fn a_failed_move_leaves_the_records_where_they_were() {
+        let (root, store) = opened_store();
+        seed_records(&store, "/m", "/m/Old/Album");
+        let before = recorded_paths(&store);
+        let error = store
+            .relocate(&[("/m/Old".into(), "/m/New".into())], || Err("disk said no".into()))
+            .unwrap_err();
+        assert!(error.contains("disk said no"), "{error}");
+        assert_eq!(recorded_paths(&store), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A half-finished write is recovered by its path, and another album's
+    // records must not be overwritten. Neither may reach the files.
+    #[test]
+    fn a_folder_with_an_unfinished_write_or_a_taken_target_is_not_moved() {
+        let (root, store) = opened_store();
+        seed_records(&store, "/m", "/m/Old/Album");
+        seed_records(&store, "/m", "/m/Taken/Album");
+        let never = || -> Result<(), String> { panic!("the files must not move") };
+        assert!(store.relocate(&[("/m/Old".into(), "/m/Taken".into())], never).is_err());
+        store
+            .inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "UPDATE write_intents SET state='applying' WHERE path LIKE '/m/Old/%'",
+                [],
+            )
+            .unwrap();
+        let error = store
+            .relocate(&[("/m/Old".into(), "/m/New".into())], never)
+            .unwrap_err();
+        assert!(error.contains("unfinished"), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
 
