@@ -1068,6 +1068,7 @@ fn start_background_library_tagging(state: ServerState) {
             tracing::error!(%error, "background tagging disabled because durable state is unavailable");
             return;
         }
+        reconnect_renamed_folders(&state).await;
         // Record what every covered release looks like before touching
         // anything, so Monitoring can show which ones need tagging even when a
         // run has nothing to do.
@@ -1120,6 +1121,7 @@ fn start_background_library_tagging(state: ServerState) {
             tokio::time::sleep(BACKGROUND_POLL).await;
             let now = wall_clock(local_now());
             spawn_staging_pass(&state, None);
+            reconnect_renamed_folders(&state).await;
 
             if state.background.settings().enabled
                 && state
@@ -2004,6 +2006,7 @@ async fn background_status(state: &ServerState) -> serde_json::Value {
 
 /// Per-release tagging state, newest survey plus durable review flags.
 async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, String> {
+    reconnect_renamed_folders(state).await;
     let reviews = match state.worker.actionable_reviews() {
         Ok(reviews) => reviews,
         Err(error) => return Err(format!("durable worker review state unavailable: {error}")),
@@ -2139,40 +2142,68 @@ async fn move_approved_folders(state: &ServerState, album: &Path, approved: Fold
     if let Err(error) = moved {
         return error_response(StatusCode::CONFLICT, &error);
     }
+    match follow_moved_folders(state, &approved).await {
+        Ok(()) => Json(serde_json::json!({ "path": approved.destination(album) })).into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("the folders were moved, but not sent back for tagging: {error}"),
+        ),
+    }
+}
+
+/// Bring the survey and the open findings in line with folders that moved. A
+/// finding in one of them describes its old place, so it is dropped and the
+/// album is queued to be checked again.
+async fn follow_moved_folders(state: &ServerState, moved: &FolderPlan) -> Result<(), String> {
     {
         let mut health = state.health.write().await;
         *health = health
             .drain()
             .map(|(path, status)| {
-                let path = approved.destination(Path::new(&path));
+                let path = moved.destination(Path::new(&path));
                 (path.to_string_lossy().into_owned(), status)
             })
             .collect();
     }
-    // Every open finding in a folder that moved describes its old place.
-    let requeued = state.worker.actionable_reviews().and_then(|reviews| {
-        let stale = reviews
-            .into_iter()
-            .filter(|review| review.detail.is_some())
-            .map(|review| review.path)
-            .filter(|path| approved.moves.iter().any(|step| path.starts_with(&step.to)))
-            .collect::<Vec<_>>();
-        for path in &stale {
-            state.worker.settle_layout_finding(path)?;
-        }
-        state.worker.enqueue(&stale, "manual")
-    });
-    match requeued {
-        Ok(requeued) => {
-            for path in &requeued {
-                refresh_release_health(state, path).await;
+    let stale = state
+        .worker
+        .actionable_reviews()?
+        .into_iter()
+        .filter(|review| review.detail.is_some())
+        .map(|review| review.path)
+        .filter(|path| moved.moves.iter().any(|step| path.starts_with(&step.to)))
+        .collect::<Vec<_>>();
+    for path in &stale {
+        state.worker.settle_layout_finding(path)?;
+    }
+    for path in state.worker.enqueue(&stale, "manual")? {
+        refresh_release_health(state, &path).await;
+    }
+    Ok(())
+}
+
+/// Let the records of artist folders renamed outside the app follow them.
+/// Runs before anything queues albums: an album queued under its new name has
+/// a record of its own there, and the old ones could no longer be matched.
+async fn reconnect_renamed_folders(state: &ServerState) {
+    let Ok(libraries) = &state.libraries else { return };
+    for library in libraries.roots() {
+        let (worker, path) = (state.worker.clone(), PathBuf::from(&library.path));
+        let followed = tokio::task::spawn_blocking(move || layout_move::reconnect(&worker, &path))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        let followed = match followed {
+            Ok(followed) if followed.moves.is_empty() => continue,
+            Ok(followed) => followed,
+            Err(error) => {
+                // Asked on every poll, and a disk can stay unplugged for days.
+                tracing::debug!(library = %library.path, %error, "renamed folders could not be checked");
+                continue;
             }
-            Json(serde_json::json!({ "path": approved.destination(album) })).into_response()
+        };
+        if let Err(error) = follow_moved_folders(state, &followed).await {
+            tracing::warn!(library = %library.path, %error, "albums in a renamed folder were not sent back for tagging");
         }
-        Err(error) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("the folders were moved, but not sent back for tagging: {error}"),
-        ),
     }
 }
 
@@ -3585,10 +3616,13 @@ async fn command(
             Ok(runs) => Json(runs).into_response(),
             Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error),
         },
-        "background:run-now" => match start_background_run(&state, RunTrigger::Manual) {
-            Ok(task_id) => Json(serde_json::json!({ "taskId": task_id })).into_response(),
-            Err(error) => error_response(StatusCode::CONFLICT, &error),
-        },
+        "background:run-now" => {
+            reconnect_renamed_folders(&state).await;
+            match start_background_run(&state, RunTrigger::Manual) {
+                Ok(task_id) => Json(serde_json::json!({ "taskId": task_id })).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, &error),
+            }
+        }
         "background:retry-failed" => {
             let request = match decode_command_payload::<BackgroundRetryRequest>(payload) {
                 Ok(request) => request,
@@ -8507,6 +8541,50 @@ mod tests {
         let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
         let paths = value["releases"].as_array().unwrap().iter().map(|row| row["path"].clone()).collect::<Vec<_>>();
         assert_eq!(paths, [json!(moved)]);
+    }
+
+    // Opening Monitoring after renaming a folder in Finder: the album is listed
+    // once, under its new name, and the finding about the old name is dropped
+    // and checked again. The files are not touched.
+    #[tokio::test]
+    async fn monitoring_follows_an_artist_folder_renamed_outside_the_app() {
+        let config = library_config("renamed-outside");
+        let (worker, album) = misspelt_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let releases = || post_command(app.clone(), cookie.clone(), "monitoring:releases", json!({}));
+        assert_eq!(releases().await.1["releases"][0]["path"], json!(album));
+
+        let before = fs::read(album.join("01.mp3")).unwrap();
+        let artist = album.parent().unwrap();
+        fs::rename(artist, artist.with_file_name("Keane")).unwrap();
+        let moved = artist.with_file_name("Keane").join("Live");
+        let (_, value) = releases().await;
+        let paths = value["releases"].as_array().unwrap().iter().map(|row| row["path"].clone()).collect::<Vec<_>>();
+        assert_eq!(paths, [json!(moved)]);
+        assert_eq!(value["missingFolders"], json!(0));
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert_eq!(worker.pending_result().unwrap(), vec![moved.clone()]);
+        assert_eq!(fs::read(moved.join("01.mp3")).unwrap(), before);
+    }
+
+    // A run started from the page must not give the renamed album a second
+    // record, and a mark has to keep holding after the rename.
+    #[tokio::test]
+    async fn a_run_started_after_a_rename_keeps_the_mark() {
+        let config = library_config("renamed-run");
+        let (worker, album) = misfiled_release(&config).await;
+        worker.mark_release(&album, ReleaseMark::Unofficial).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let artist = album.parent().unwrap();
+        fs::rename(artist, artist.with_file_name("Keane")).unwrap();
+        let settings = json!({"skipUnchanged": false});
+        post_command(app.clone(), cookie.clone(), "background:set-settings", settings).await;
+        let (status, value) = post_command(app, cookie, "background:run-now", json!({})).await;
+        assert!(value.to_string().contains("marked as unofficial"), "{status}: {value}");
+        let moved = artist.with_file_name("Keane").join("Live");
+        assert_eq!(worker.release_marks().unwrap().into_keys().collect::<Vec<_>>(), [moved]);
     }
 
     // The operator approved moving the albums they saw. One added since is a

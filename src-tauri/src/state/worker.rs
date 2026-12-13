@@ -132,6 +132,14 @@ const PATH_KEYED_TABLES: &[&str] = &[
     "review_target_writers",
 ];
 
+/// An album the app holds a record of, whether or not its folder exists.
+#[cfg(feature = "server")]
+pub(crate) struct RecordedAlbum {
+    pub path: PathBuf,
+    /// A live process is tagging it now.
+    pub running: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FieldReviewObligation {
     pub path: PathBuf,
@@ -2739,6 +2747,37 @@ impl WorkerStore {
             .map_err(|error| error.to_string())?;
         Self::clear_layout_flag(&transaction, path)?;
         transaction.commit().map_err(|error| error.to_string())
+    }
+
+    /// Every album the app holds a record of, in path order.
+    #[cfg(feature = "server")]
+    pub(crate) fn recorded_albums(&self) -> Result<Vec<RecordedAlbum>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut statement = connection
+            .prepare(
+                "SELECT path, MAX(owner) FROM (
+                   SELECT path, CASE WHEN status = 'running' THEN owner END AS owner FROM worker_items
+                   UNION ALL SELECT path, NULL FROM review_flags
+                   UNION ALL SELECT path, NULL FROM release_marks
+                 ) GROUP BY path ORDER BY path",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|(path, owner)| RecordedAlbum {
+                path: PathBuf::from(path),
+                running: owner.is_some_and(|owner| {
+                    worker_owner_pid(&owner)
+                        .is_none_or(crate::commands::auto_tag_review::process_alive)
+                }),
+            })
+            .collect())
     }
 
     /// Follow folders that move: every record under `from` is re-keyed to the

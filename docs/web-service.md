@@ -356,6 +356,18 @@ Consequently a release that appears in the same moment watching is enabled is
 treated as pre-existing; the next scheduled run still covers it because it is
 untagged, and it is never tagged twice.
 
+### Renaming folders yourself
+
+Renaming an artist folder outside Soundrobe, or moving all its albums into
+another artist folder, keeps their reviews, marks and write records. The check
+runs at startup, on every 20-second evaluation, when Monitoring loads and before
+a run starts. Records move only when exactly one folder in the same library
+holds every album recorded under the missing one and none of those albums has
+records there yet. Otherwise they stay under the old name, hidden from
+Monitoring's list, and are used again if the folder returns. One album deleted
+from the artist is enough to stop the match. Renaming a single album folder is
+not followed. No file is changed.
+
 ### Observing it
 
 `~/.soundrobe/background-tagging.json` holds the settings and last 50 runs, while

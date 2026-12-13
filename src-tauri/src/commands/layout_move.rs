@@ -3,7 +3,11 @@
 //! The operator approves an exact plan, so planning and moving are separate:
 //! `plan` only reads the disk, and `apply` moves what a plan lists. A folder
 //! that already exists is never merged into or replaced.
+//!
+//! `reconnect` is the other direction: the folder was renamed outside the app,
+//! and only the records have to catch up.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::auto_tag_layout::LayoutFinding;
 use crate::state::library_authority::{publish_without_replacement, root_for_directory};
 use crate::state::library_layout::{album_folder, classify, home_dir, AlbumLayout, Home};
-use crate::state::worker::WorkerStore;
+use crate::state::worker::{RecordedAlbum, WorkerStore};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +137,67 @@ pub fn apply(worker: &WorkerStore, plan: &FolderPlan) -> Result<(), String> {
     Err(error)
 }
 
+/// Follow artist folders renamed outside the app: when exactly one folder in
+/// `library` holds every album recorded under a missing one, and none of those
+/// albums has records there yet, the records move to it. Anything less certain
+/// is left alone, so a folder that comes back finds its records. No file is
+/// touched. Returns the renames that were followed.
+pub fn reconnect(worker: &WorkerStore, library: &Path) -> Result<FolderPlan, String> {
+    let mut recorded = HashSet::new();
+    let mut artists = BTreeMap::<PathBuf, Vec<RecordedAlbum>>::new();
+    for album in worker.recorded_albums()? {
+        recorded.insert(album.path.clone());
+        let Ok(relative) = album.path.strip_prefix(library) else { continue };
+        // An album directly in the library has no artist folder to look for.
+        if relative.iter().count() > 1 {
+            let artist = relative.iter().take(1).collect();
+            artists.entry(artist).or_default().push(album);
+        }
+    }
+    // By exact name: on a case-insensitive disk the old spelling still opens
+    // a folder whose case was changed.
+    for entry in fs::read_dir(library).map_err(|error| error.to_string())? {
+        artists.remove(Path::new(&entry.map_err(|error| error.to_string())?.file_name()));
+    }
+    let mut followed = FolderPlan { moves: Vec::new(), albums: Vec::new() };
+    if artists.is_empty() {
+        return Ok(followed);
+    }
+    let homes = folder_names(library)?;
+    for (artist, albums) in artists {
+        if albums.iter().any(|album| album.running) {
+            continue;
+        }
+        let from = library.join(artist);
+        let names = albums
+            .iter()
+            .filter_map(|album| album.path.strip_prefix(&from).ok())
+            .collect::<Vec<_>>();
+        let mut fitting = homes
+            .iter()
+            .map(|home| library.join(home))
+            .filter(|home| names.iter().all(|name| is_spelled(&home.join(name))));
+        let (Some(to), None) = (fitting.next(), fitting.next()) else { continue };
+        if names.iter().any(|name| recorded.contains(&to.join(name))) {
+            continue;
+        }
+        if let Err(error) = worker.relocate(&[(from.clone(), to.clone())], || Ok(())) {
+            tracing::debug!(from = %from.display(), to = %to.display(), %error, "records of a renamed folder could not follow it");
+            continue;
+        }
+        tracing::info!(from = %from.display(), to = %to.display(), albums = names.len(), "records followed a folder renamed outside the app");
+        recorded.extend(names.iter().map(|name| to.join(name)));
+        followed.albums.extend(names.iter().map(|name| name.to_string_lossy().into_owned()));
+        followed.moves.push(FolderMove { from, to });
+    }
+    Ok(followed)
+}
+
+/// Whether `folder` exists under exactly this name, without links on the way.
+fn is_spelled(folder: &Path) -> bool {
+    folder.is_dir() && folder.canonicalize().is_ok_and(|real| real == folder)
+}
+
 /// Subfolders by name, without hidden ones or links to elsewhere.
 fn folder_names(folder: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
@@ -172,6 +237,7 @@ mod tests {
                 fs::write(root.join("Library").join(album).join("01.flac"), album).unwrap();
             }
             let library = root.join("Library");
+            fs::create_dir_all(&library).unwrap();
             crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
             Self(library.canonicalize().unwrap())
         }
@@ -316,5 +382,100 @@ mod tests {
         let library = Library::with(&["Blur/Parklife"]);
         assert!(plan(&library.at("Blur/Parklife"), &misspelt("The killer", "The Killers")).is_err());
         assert!(plan(&library.at("Blur/Parklife"), &LayoutFinding::UnplaceablePath).is_err());
+    }
+
+    /// Records for `albums`, as the app leaves them when a run needs a review.
+    fn reviewed(worker: &WorkerStore, albums: &[PathBuf]) {
+        worker.enqueue(albums, "manual").unwrap();
+        for album in albums {
+            worker.mark_finished(album, "needs_review", Some("ambiguous_edition"), None).unwrap();
+        }
+    }
+
+    fn recorded(worker: &WorkerStore) -> Vec<PathBuf> {
+        worker.recorded_albums().unwrap().into_iter().map(|album| album.path).collect()
+    }
+
+    // The case this exists for: the folder was renamed in Finder, so every
+    // review and mark was left behind under a name that is no longer there.
+    #[test]
+    fn records_follow_an_artist_folder_renamed_outside_the_app() {
+        let library = Library::with(&["The killer/Hot Fuss", "The killer/Sam's Town/CD1", "Blur/Parklife"]);
+        let worker = library.worker();
+        let (fuss, town) = (library.at("The killer/Hot Fuss"), library.at("The killer/Sam's Town/CD1"));
+        reviewed(&worker, &[fuss, library.at("Blur/Parklife")]);
+        worker.mark_release(&town, ReleaseMark::Stems).unwrap();
+        fs::rename(library.at("The killer"), library.at("The killers")).unwrap();
+
+        let followed = reconnect(&worker, &library.0).unwrap();
+        assert_eq!(
+            followed.moves,
+            [FolderMove { from: library.at("The killer"), to: library.at("The killers") }]
+        );
+        let (fuss, town) = (library.at("The killers/Hot Fuss"), library.at("The killers/Sam's Town/CD1"));
+        assert_eq!(recorded(&worker), [library.at("Blur/Parklife"), fuss, town.clone()]);
+        assert!(worker.release_marks().unwrap().contains_key(&town));
+        assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty(), "nothing is left to follow");
+    }
+
+    // On a case-insensitive disk the old name still opens the folder, but the
+    // scan reports the new one and would start the album's history over.
+    #[test]
+    fn records_follow_a_rename_that_only_changes_case() {
+        let library = Library::with(&["the killers/Hot Fuss"]);
+        let worker = library.worker();
+        reviewed(&worker, &[library.at("the killers/Hot Fuss")]);
+        fs::rename(library.at("the killers"), library.at("The Killers")).unwrap();
+        reconnect(&worker, &library.0).unwrap();
+        assert_eq!(recorded(&worker), [library.at("The Killers/Hot Fuss")]);
+    }
+
+    // Albums moved into an artist folder that has others of its own.
+    #[test]
+    fn records_follow_albums_into_a_folder_the_app_already_knows() {
+        let library = Library::with(&["Killers/Hot Fuss", "The Killers/Battle Born"]);
+        let worker = library.worker();
+        reviewed(&worker, &[library.at("Killers/Hot Fuss"), library.at("The Killers/Battle Born")]);
+        fs::rename(library.at("Killers/Hot Fuss"), library.at("The Killers/Hot Fuss")).unwrap();
+        fs::remove_dir(library.at("Killers")).unwrap();
+        reconnect(&worker, &library.0).unwrap();
+        assert_eq!(
+            recorded(&worker),
+            [library.at("The Killers/Battle Born"), library.at("The Killers/Hot Fuss")]
+        );
+    }
+
+    // A wrong match would hang one artist's marks and reviews on another, so
+    // anything short of certain leaves the records where they are.
+    #[test]
+    fn records_stay_when_the_new_home_is_not_certain() {
+        for (case, before, after, known) in [
+            ("an album is missing", vec!["Old/A", "Old/B"], vec!["New/A"], vec![]),
+            ("two folders fit", vec!["Old/Greatest Hits"], vec!["New/Greatest Hits", "Other/Greatest Hits"], vec![]),
+            ("the album has records already", vec!["Old/A"], vec!["New/A"], vec!["New/A"]),
+            ("the folder is still there", vec!["Old/A"], vec!["Old/C", "New/A"], vec![]),
+            ("the library is empty, as an unmounted disk is", vec!["Old/A"], vec![], vec![]),
+        ] {
+            let library = Library::with(&after);
+            let worker = library.worker();
+            let at = |albums: &[&str]| albums.iter().map(|album| library.at(album)).collect::<Vec<_>>();
+            reviewed(&worker, &at(&before));
+            reviewed(&worker, &at(&known));
+            let records = recorded(&worker);
+            assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty(), "{case}");
+            assert_eq!(recorded(&worker), records, "{case}");
+        }
+    }
+
+    // The run writes its result under the path it took the album by.
+    #[test]
+    fn records_stay_while_a_run_is_working_on_the_folder() {
+        let library = Library::with(&["New/A", "New/B"]);
+        let worker = library.worker();
+        worker.enqueue(&[library.at("Old/A"), library.at("Old/B")], "manual").unwrap();
+        worker.mark_running(&library.at("Old/A"), "run").unwrap();
+        assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty());
+        worker.mark_finished(&library.at("Old/A"), "failed", None, None).unwrap();
+        assert_eq!(reconnect(&worker, &library.0).unwrap().moves.len(), 1);
     }
 }
