@@ -5886,6 +5886,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(feature = "server")]
     fn opened_store() -> (PathBuf, WorkerStore) {
         let root = root();
         let store = WorkerStore::new_in(root.clone());
@@ -5893,6 +5894,7 @@ mod tests {
         (root, store)
     }
 
+    #[cfg(feature = "server")]
     /// Rows for one album and its track, in every table that names a path.
     fn seed_records(store: &WorkerStore, library: &str, album: &str) {
         let guard = store.inner.lock().unwrap();
@@ -5917,6 +5919,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "server")]
     /// Every table with a `path` column, and the paths it holds.
     fn recorded_paths(store: &WorkerStore) -> Vec<(String, Vec<String>)> {
         let guard = store.inner.lock().unwrap();
@@ -5949,6 +5952,7 @@ mod tests {
     // A record left under the old path describes an album that no longer
     // exists, and a restart would report its tracks as lost writes. The table
     // list comes from the schema, so a new path-keyed table fails here.
+    #[cfg(feature = "server")]
     #[test]
     fn relocating_a_folder_moves_every_record_under_it_and_no_other() {
         let (root, store) = opened_store();
@@ -5984,6 +5988,7 @@ mod tests {
     }
 
     // Disk and records change together or not at all.
+    #[cfg(feature = "server")]
     #[test]
     fn a_failed_move_leaves_the_records_where_they_were() {
         let (root, store) = opened_store();
@@ -5999,6 +6004,7 @@ mod tests {
 
     // A half-finished write is recovered by its path, and another album's
     // records must not be overwritten. Neither may reach the files.
+    #[cfg(feature = "server")]
     #[test]
     fn a_folder_with_an_unfinished_write_or_a_taken_target_is_not_moved() {
         let (root, store) = opened_store();
