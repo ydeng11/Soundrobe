@@ -7,6 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(not(all(test, unix)))]
 use std::fs;
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,11 @@ CREATE TABLE IF NOT EXISTS review_flags (
   created_at INTEGER NOT NULL,
   reviewed_at INTEGER,
   detail TEXT
+);
+CREATE TABLE IF NOT EXISTS release_marks (
+  path TEXT PRIMARY KEY,
+  mark TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS field_review_obligations (
   path TEXT NOT NULL,
@@ -178,6 +184,16 @@ pub enum LayoutFlag<'a> {
     /// The run diagnosed the layout and found nothing, so an earlier layout
     /// flag for this album is stale.
     Clear,
+}
+
+/// The operator's verdict that an album has no catalogue release to wait for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseMark {
+    /// A bootleg, fan-made or otherwise unpublished release.
+    Unofficial,
+    /// Separated instrument or vocal parts, not finished recordings.
+    Stems,
 }
 
 /// An album waiting on an operator, with why.
@@ -2631,6 +2647,81 @@ impl WorkerStore {
             }
         }
         Ok(reviews)
+    }
+
+    /// Record the operator's verdict and end every wait on this album: open
+    /// reviews are acknowledged and queued or scheduled tagging is dropped.
+    pub fn mark_release(&self, path: &Path, mark: ReleaseMark) -> Result<(), String> {
+        let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let transaction = guard
+            .as_mut()
+            .ok_or("worker state not initialized")?
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let key = storage_key(path);
+        let mark = serde_json::to_value(mark).map_err(|error| error.to_string())?;
+        for (statement, values) in [
+            (
+                "INSERT OR REPLACE INTO release_marks (path, mark, created_at) VALUES (?1, ?2, ?3)",
+                params![key, mark.as_str(), now_epoch()],
+            ),
+            (
+                "UPDATE review_flags SET reviewed_at = ?2 WHERE path = ?1 AND reviewed_at IS NULL",
+                params![key, now_epoch()],
+            ),
+            (
+                "UPDATE worker_items SET status = 'completed', reason = NULL, updated_at = ?2
+                 WHERE path = ?1 AND status IN ('needs_review', 'deferred', 'pending')",
+                params![key, now_epoch()],
+            ),
+            ("DELETE FROM worker_retries WHERE path = ?1", params![key]),
+        ] {
+            transaction
+                .execute(statement, values)
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn unmark_release(&self, path: &Path) -> Result<(), String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        connection
+            .execute("DELETE FROM release_marks WHERE path = ?1", [storage_key(path)])
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn release_marks(&self) -> Result<HashMap<PathBuf, ReleaseMark>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut statement = connection
+            .prepare("SELECT path, mark FROM release_marks")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        rows.into_iter()
+            .map(|(path, mark)| {
+                let mark = serde_json::from_value(Value::String(mark))
+                    .map_err(|error| error.to_string())?;
+                Ok((PathBuf::from(path), mark))
+            })
+            .collect()
+    }
+
+    /// Close the album's open layout finding, leaving any other review open.
+    pub fn settle_layout_finding(&self, path: &Path) -> Result<(), String> {
+        let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let transaction = guard
+            .as_mut()
+            .ok_or("worker state not initialized")?
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        Self::clear_layout_flag(&transaction, path)?;
+        transaction.commit().map_err(|error| error.to_string())
     }
 
     pub fn mark_reviewed(&self, path: &Path) -> Result<(), String> {
@@ -5646,6 +5737,65 @@ mod tests {
         assert_eq!(reviews.len(), 1);
         assert_eq!(reviews[0].reason.as_deref(), Some("provider_incomplete"));
         assert_eq!(reviews[0].detail.as_ref().unwrap()["kind"], "artistFolderMisspelt");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A bootleg or a stems folder will never have a catalogue release. The
+    // operator's verdict has to end the waiting for good: no open review, no
+    // scheduled retry, and still there after a restart.
+    #[test]
+    fn marking_a_release_ends_its_review_and_survives_restart() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        store.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        store.mark_running(&album, "run").unwrap();
+        store
+            .finish_deferred_with_evidence(
+                &album,
+                "run",
+                "origin",
+                None,
+                None,
+                &serde_json::json!({}),
+                LayoutFlag::Raise(&misspelt()),
+            )
+            .unwrap();
+        store.mark_release(&album, ReleaseMark::Stems).unwrap();
+        store.mark_release(&album, ReleaseMark::Unofficial).unwrap();
+        assert!(store.actionable_reviews().unwrap().is_empty());
+        assert!(store.pending_at(now_epoch() + 86_400).unwrap().is_empty());
+        drop(store);
+
+        let reopened = WorkerStore::new_in(root.clone());
+        assert!(reopened.initialize());
+        assert_eq!(
+            reopened.release_marks().unwrap(),
+            HashMap::from([(album.clone(), ReleaseMark::Unofficial)]),
+            "the latest verdict replaces the earlier one"
+        );
+        reopened.unmark_release(&album).unwrap();
+        assert!(reopened.release_marks().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Fixing the tags settles only the layout finding. An AI review is the
+    // operator's to acknowledge, so it must survive.
+    #[test]
+    fn settling_a_layout_finding_keeps_other_reviews() {
+        let root = root();
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        let misfiled = root.join("Misfiled");
+        let ai = root.join("Ai");
+        run_layout(&store, &misfiled, "run", "completed", LayoutFlag::Raise(&misspelt()));
+        store.record_review_flag(&ai, "ai_fallback", "run").unwrap();
+        store.settle_layout_finding(&misfiled).unwrap();
+        store.settle_layout_finding(&ai).unwrap();
+        let open = store.actionable_reviews().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].path, ai);
         fs::remove_dir_all(root).unwrap();
     }
 

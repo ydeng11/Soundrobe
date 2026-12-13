@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Monitoring offers fixes for an album that needs review, under Resolve. When its album artist tags disagree with the folder, one button writes the folder's artist to every track and sends the album back for tagging. An album no catalogue lists can be marked as unofficial or as stems: background tagging then leaves it alone, the list shows the mark, and the mark can be removed. Marks change no files.
 - When an album waits for review because it is filed wrongly in the library, Monitoring says so and names the specifics: a misspelt or missing-article artist folder against the catalogue name, a compilation filed under an artist folder, album artist tags that disagree with the folder, or a folder whose place in the library does not say who the album artist is. The run's own reason stays on the row beside it. Nothing on disk is moved, renamed or retagged.
 - Monitoring shows why each album needs review, in plain words, with the raw code on hover. Albums whose folder no longer exists are no longer listed; a line above the release list says how many are hidden. Nothing on disk is changed.
 - When a catalogue match names no album artist, auto-tag credits the library's artist folder, or Various Artists under a compilation folder. It no longer writes a wrapper folder such as `Singles` or a disc folder's parent album as the album artist. When the layout gives no credit, the existing album artist is left unchanged.

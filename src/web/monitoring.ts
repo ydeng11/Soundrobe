@@ -23,6 +23,7 @@ import type {
   LayoutFinding,
   MonitoredRelease,
   ReleaseHealthStatus,
+  ReleaseMark,
 } from "../shared/web-adapter";
 
 export const RELEASE_LABEL: Record<ReleaseHealthStatus, string> = {
@@ -32,6 +33,12 @@ export const RELEASE_LABEL: Record<ReleaseHealthStatus, string> = {
   tagging: "Tagging",
   needs_review: "Needs review",
   failed: "Failed",
+  marked: "Marked",
+};
+
+export const MARK_LABEL: Record<ReleaseMark, string> = {
+  unofficial: "Unofficial",
+  stems: "Stems",
 };
 
 export const RELEASE_CLASS: Record<ReleaseHealthStatus, string> = {
@@ -41,6 +48,7 @@ export const RELEASE_CLASS: Record<ReleaseHealthStatus, string> = {
   tagging: "sr-badge--info",
   needs_review: "sr-badge--warning",
   failed: "sr-badge--danger",
+  marked: "sr-badge--muted",
 };
 
 export const RUN_STATUS_LABEL: Record<BackgroundRunStatus, string> = {
@@ -74,6 +82,7 @@ const REASON_LABEL: Record<string, string> = {
   partial_collection: "Folder holds only part of the matched release",
   provider_incomplete: "Catalogue search did not finish; it can be resumed",
   provider_retryable: "Catalogue lookup failed; will retry",
+  provider_retry_scheduled: "Catalogue did not answer; a retry is scheduled",
   provider_retry_exhausted: "Catalogue lookup kept failing; retries used up",
   provider_unavailable: "Catalogue service was unavailable",
   recording_conflict: "Recordings disagree with the catalogue match",
@@ -185,6 +194,7 @@ const RELEASE_FACET_ORDER: ReleaseHealthStatus[] = [
   "needs_tagging",
   "tagging",
   "healthy",
+  "marked",
 ];
 
 const MINUTE = 60_000;

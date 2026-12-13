@@ -19,6 +19,7 @@ import { TrackTable } from "../../src/web/TrackTable";
 import { WebShell } from "../../src/web/WebShell";
 import type {
   BackgroundTaggingSettings,
+  MonitoredRelease,
   MonitoringLog,
   MonitoringStatus,
 } from "../../src/shared/web-adapter";
@@ -195,6 +196,86 @@ describe("Monitoring", () => {
     fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
     await screen.findByTestId("release-finding");
     expect(screen.queryByTestId("release-reason")).toBeNull();
+  });
+
+  const conflicted = {
+    path: "/library/Kean/Live",
+    status: "needs_review" as const,
+    reason: "ambiguous_edition",
+    finding: { kind: "albumArtistConflict" as const, expected: "Kean", found: ["Keane"] },
+  };
+
+  async function openReleases(
+    releases: MonitoredRelease[],
+    actions: Partial<React.ComponentProps<typeof MonitoringView>> = {},
+  ) {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases })}
+        readLog={async () => emptyLog()}
+        {...actions}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findAllByTestId("release-row");
+  }
+
+  // This write replaces tags in every file of the folder. One stray click on
+  // the list must not do it, and the operator has to see what is replaced.
+  it("writes the album artist only after the operator opens the fix and approves it", async () => {
+    const setAlbumArtist = vi.fn(async () => ({ tracksWritten: 1 }));
+    await openReleases([conflicted], { setAlbumArtist });
+    expect(screen.queryByTestId("release-set-album-artist")).toBeNull();
+
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    expect(setAlbumArtist).not.toHaveBeenCalled();
+    expect(screen.getByTestId("release-resolve-panel").textContent).toContain("Keane");
+
+    fireEvent.click(screen.getByTestId("release-set-album-artist"));
+    await waitFor(() => expect(setAlbumArtist).toHaveBeenCalledWith(conflicted.path, "Kean"));
+    await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
+  });
+
+  // The server only accepts the value of an album artist conflict, so offering
+  // the write for any other reason would be a button that always fails.
+  it("offers only the marks when no album artist conflict was found", async () => {
+    const markRelease = vi.fn(async () => ({}));
+    const release = { path: "/library/Bootlegs/Live", status: "needs_review" as const };
+    await openReleases([release], { markRelease });
+    fireEvent.click(screen.getByTestId(`release-resolve-${release.path}`));
+    expect(screen.queryByTestId("release-set-album-artist")).toBeNull();
+    fireEvent.click(screen.getByTestId("release-mark-stems"));
+    await waitFor(() => expect(markRelease).toHaveBeenCalledWith(release.path, "stems"));
+  });
+
+  // A refused write leaves the tags as they were; closing the panel would look
+  // like success.
+  it("keeps the fix open and says why when it is refused", async () => {
+    const setAlbumArtist = vi.fn(async () => {
+      throw new Error("this album's finding has changed");
+    });
+    await openReleases([conflicted], { setAlbumArtist });
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    fireEvent.click(screen.getByTestId("release-set-album-artist"));
+    expect(await screen.findByText("this album's finding has changed")).toBeTruthy();
+    expect(screen.getByTestId("release-resolve-panel")).toBeTruthy();
+  });
+
+  // Marking takes an album out of tagging for good, so the list has to show
+  // which albums those are and offer the way back.
+  it("names a marked release and lets the operator take the mark off", async () => {
+    const markRelease = vi.fn(async () => ({}));
+    const release = {
+      path: "/library/Bootlegs/Live",
+      status: "marked" as const,
+      mark: "unofficial" as const,
+    };
+    await openReleases([release], { markRelease });
+    expect(screen.getByTestId("release-row").textContent).toContain("Unofficial");
+    fireEvent.click(screen.getByTestId(`release-unmark-${release.path}`));
+    await waitFor(() => expect(markRelease).toHaveBeenCalledWith(release.path, null));
   });
 
   // The count is the only trace of albums that were dropped from the list, so

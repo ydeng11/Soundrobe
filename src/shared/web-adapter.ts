@@ -473,7 +473,11 @@ export type ReleaseHealthStatus =
   | "unreadable"
   | "tagging"
   | "needs_review"
-  | "failed";
+  | "failed"
+  | "marked";
+
+/** The operator's verdict that an album has no catalogue release to match. */
+export type ReleaseMark = "unofficial" | "stems";
 
 /** Why an album is filed wrongly in the library; mirrors the Rust `LayoutFinding`. */
 export type LayoutFinding =
@@ -489,6 +493,8 @@ export interface MonitoredRelease {
   reason?: string;
   /** The specifics behind a layout reason; absent for every other reason. */
   finding?: LayoutFinding;
+  /** Set exactly when `status` is `marked`. */
+  mark?: ReleaseMark;
 }
 
 export interface MonitoringReviewAcknowledgement extends MonitoredRelease {
@@ -601,6 +607,29 @@ export function markMonitoringReleaseReviewed(
     "monitoring:mark-reviewed",
     { albumPath },
   );
+}
+
+/**
+ * Write the album artist an album's open finding names to all of its tracks.
+ * The server refuses any other value.
+ */
+export function setMonitoringAlbumArtist(
+  albumPath: string,
+  value: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; tracksWritten: number }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:set-album-artist", { albumPath, value });
+}
+
+/** Mark an album as having no catalogue release, or take the mark off with `null`. */
+export function markMonitoringRelease(
+  albumPath: string,
+  mark: ReleaseMark | null,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; mark: ReleaseMark | null }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:mark-release", { albumPath, mark });
 }
 
 export function readMonitoringLog(

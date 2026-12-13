@@ -118,6 +118,8 @@ pub enum ReleaseHealth {
     NeedsReview,
     /// A run failed on it.
     Failed,
+    /// The operator marked it as having no catalogue release to match.
+    Marked,
 }
 
 impl ReleaseHealth {
@@ -126,7 +128,7 @@ impl ReleaseHealth {
     /// A healthy release is deliberately excluded: a retry that included it
     /// would re-tag the whole library instead of the part that failed.
     pub fn is_retryable(self) -> bool {
-        !matches!(self, Self::Healthy | Self::Tagging)
+        !matches!(self, Self::Healthy | Self::Tagging | Self::Marked)
     }
 }
 

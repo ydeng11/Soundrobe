@@ -344,6 +344,9 @@ describe("reasonLabel", () => {
   it("words a known code in plain English", () => {
     expect(reasonLabel("provider_incomplete")).not.toBe("provider_incomplete");
     expect(reasonLabel("recording_identity")).toMatch(/recording/i);
+    // Every album a provider outage touches waits under this code.
+    expect(reasonLabel("provider_retry_scheduled")).toMatch(/retry/i);
+    expect(reasonLabel("provider_retry_scheduled")).not.toContain("_");
   });
 
   // A code added to the tagger later must still show something truthful
