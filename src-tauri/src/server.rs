@@ -88,7 +88,7 @@ use crate::state::{
     sqlite::CacheState,
     staging::{StagingConfig, StagingHost, StagingService},
     tasks::{TaskProgress, TaskRegistry, TaskStatus},
-    worker::WorkerStore,
+    worker::{LayoutFlag, WorkerStore},
     write_queue::WriteQueue,
 };
 
@@ -772,6 +772,10 @@ fn start_background_batch(
                         .iter()
                         .any(|attempt| attempt.retryable)
             });
+            // A run that errored diagnosed nothing.
+            let layout = result
+                .as_ref()
+                .map_or(LayoutFlag::Keep, |result| result.layout_flag());
             let completion = guarded_background_completion(
                 &queue,
                 &worker,
@@ -798,15 +802,17 @@ fn start_background_batch(
                                 retry_after,
                                 authority.as_deref(),
                                 &evidence,
+                                layout,
                             )
                         } else {
-                            worker.finish_with_evidence(
+                            worker.finish_with_layout(
                                 album,
                                 &run_id,
                                 worker_status,
                                 reason.as_deref(),
                                 authority.as_deref(),
                                 &evidence,
+                                layout,
                             )
                         }
                     })
@@ -8002,6 +8008,51 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// `Kean/Live` in an enrolled library, tagged as Keane's: the folder and
+    /// the album artist tag disagree.
+    async fn misfiled_album(root: &Path) -> PathBuf {
+        let library = root.join("Library");
+        let album = library.join("Kean/Live");
+        fs::create_dir_all(&album).unwrap();
+        crate::state::library_authority::nominate(&library, Uuid::new_v4()).unwrap();
+        let file = album.join("01.mp3");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../test/fixtures/tauri/media-corpus/minimal.mp3"),
+            &file,
+        )
+        .unwrap();
+        let patch = serde_json::from_value(json!({"title":"Song", "artist":"Keane", "album":"Live", "albumArtist":"Keane", "albumArtists":["Keane"], "trackNumber":1, "trackTotal":1})).unwrap();
+        crate::commands::mutations::write_track_with_readback(&WriteQueue::default(), file, patch)
+            .await
+            .unwrap();
+        fs::canonicalize(album).unwrap()
+    }
+
+    // Scheduled runs are how almost every album is tagged. A finding that only
+    // the single-album command stored would never reach the operator.
+    #[tokio::test]
+    async fn a_background_run_stores_the_layout_finding_it_made() {
+        let root = std::env::temp_dir().join(format!("soundrobe-bg-layout-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let stub = StubProvider::start();
+        let state = smoke_state(&root, &stub.base);
+        let album = misfiled_album(&root).await;
+
+        let task_id =
+            start_background_run_for(&state, RunTrigger::Manual, vec![album.clone()]).unwrap();
+        await_task(&state, &task_id).await;
+
+        let reviews = state.worker.actionable_reviews().unwrap();
+        assert_eq!(reviews.len(), 1, "{reviews:?}");
+        assert_eq!(
+            reviews[0].detail,
+            Some(json!({"kind":"albumArtistConflict","expected":"Kean","found":["Keane"]})),
+            "{reviews:?}"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[tokio::test]
     async fn monitoring_status_reports_the_schedule_and_drops_missing_directories() {
         let config = isolated_config("status");
@@ -8335,7 +8386,6 @@ mod tests {
     #[tokio::test]
     async fn monitoring_releases_return_the_layout_finding_next_to_the_reason() {
         use crate::commands::auto_tag_layout::LayoutFinding;
-        use crate::state::worker::LayoutFlag;
         let config = isolated_config("layout-finding");
         let flagged = config.library_root_dir.join("Library/The killer/Album");
         let plain = config.library_root_dir.join("Library/Other/Album");

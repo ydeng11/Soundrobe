@@ -18,7 +18,6 @@ use crate::state::library_layout::{
 };
 pub(crate) use crate::state::library_layout::AlbumLayout;
 use crate::state::tasks::{TaskRegistry, TaskStatus};
-use crate::state::worker::LayoutFlag;
 use crate::{
     commands::{
         covers::{download_album_artwork_at, download_artist_artwork_at},
@@ -6985,13 +6984,6 @@ pub(crate) async fn complete_auto_tag_run(
             .map(|reason| format!("Needs review: {reason}"))
             .unwrap_or_else(|| "Needs review".into())
     };
-    // A run that reached its verdict has diagnosed the layout, so no finding
-    // retires an earlier one. A cancelled run diagnosed nothing.
-    let layout = match (&result.layout_finding, result.reason_code.as_deref()) {
-        (Some(finding), _) => LayoutFlag::Raise(finding),
-        (None, Some("cancelled")) => LayoutFlag::Keep,
-        (None, _) => LayoutFlag::Clear,
-    };
     let saved = queue
         .run_exclusive_checked(async {
             tasks.with_running(run_id, |progress| {
@@ -7002,7 +6994,7 @@ pub(crate) async fn complete_auto_tag_run(
                     result.reason_code.as_deref(),
                     result.authority.map(lookup_source_name),
                     &data,
-                    layout,
+                    result.layout_flag(),
                 )?;
                 progress.status = status;
                 progress.progress = progress.total;

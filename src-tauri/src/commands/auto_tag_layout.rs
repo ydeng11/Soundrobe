@@ -13,6 +13,7 @@ use super::tracks::TrackData;
 use crate::infra::text::normalized_release_identity;
 use crate::state::library_layout::{is_compilation_folder, AlbumLayout};
 use crate::state::providers::fuzzy_similarity;
+use crate::state::worker::LayoutFlag;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -55,6 +56,23 @@ pub(crate) fn attach_finding(album_path: &Path, request: &LookupRequest, result:
         .map(|album| album.tracks)
         .unwrap_or_default();
     result.layout_finding = diagnose(layout, &tracks, result.candidate.as_ref());
+}
+
+impl AutoTagRunResult {
+    /// What saving this run does to the album's layout flag. No finding
+    /// retires an earlier one only when the run could have made it again: a
+    /// cancelled run, or one still waiting on a provider, could not.
+    pub(crate) fn layout_flag(&self) -> LayoutFlag<'_> {
+        match &self.layout_finding {
+            Some(finding) => LayoutFlag::Raise(finding),
+            None if self.reason_code.as_deref() == Some("cancelled")
+                || self.provider_attempts.iter().any(|attempt| attempt.retryable) =>
+            {
+                LayoutFlag::Keep
+            }
+            None => LayoutFlag::Clear,
+        }
+    }
 }
 
 /// Names this close (percent, by `fuzzy_similarity`) are one name misspelt.
@@ -121,7 +139,7 @@ fn without_article(name: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::auto_tag::complete_auto_tag_run;
+    use crate::commands::auto_tag::{complete_auto_tag_run, ProviderAttempt, ProviderAttemptStatus};
     use crate::commands::tracks::unreadable_track_data;
     use std::path::Path;
 
@@ -209,6 +227,24 @@ mod tests {
         attach_finding(&album, &request_in(Some(AlbumLayout::Unknown)), &mut cancelled);
         assert_eq!(cancelled.layout_finding, None);
         std::fs::remove_dir_all(album).unwrap();
+    }
+
+    // A misspelling is only visible with a catalogue match. A run the
+    // catalogue did not answer cannot say the folder is fixed, so it must not
+    // retire what an earlier run found.
+    #[test]
+    fn a_run_still_waiting_on_a_provider_does_not_retire_a_finding() {
+        let mut waiting = needs_review(None);
+        assert!(matches!(waiting.layout_flag(), LayoutFlag::Clear));
+        waiting.provider_attempts = vec![ProviderAttempt {
+            retryable: true,
+            provider: "musicbrainz",
+            status: ProviderAttemptStatus::Unavailable,
+            diagnostic: None,
+            retry_count: 0,
+            retry_after_seconds: None,
+        }];
+        assert!(matches!(waiting.layout_flag(), LayoutFlag::Keep));
     }
 
     // The operator sees the finding only if terminal persistence stores it,

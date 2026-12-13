@@ -768,6 +768,7 @@ impl WorkerStore {
     }
 
     /// Scheduling, terminal state and retry diagnostics must survive as one unit.
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_deferred_with_evidence(
         &self,
         path: &Path,
@@ -776,6 +777,7 @@ impl WorkerStore {
         retry_after: Option<u64>,
         authority: Option<&str>,
         evidence: &serde_json::Value,
+        layout: LayoutFlag<'_>,
     ) -> Result<serde_json::Value, String> {
         let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
         let transaction = guard
@@ -811,6 +813,7 @@ impl WorkerStore {
                 params![storage_key(path), run_id, evidence.to_string()],
             )
             .map_err(|error| error.to_string())?;
+        Self::apply_layout_flag(&transaction, path, run_id, layout)?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(evidence)
     }
@@ -989,13 +992,22 @@ impl WorkerStore {
             transaction.execute("DELETE FROM review_flags WHERE path=?1 AND run_id=?2 AND reason='recording_identity' AND reviewed_at IS NULL",
                 params![storage_key(path), run_id]).map_err(|error| error.to_string())?;
         }
-        match layout {
-            LayoutFlag::Keep => {}
-            LayoutFlag::Raise(finding) => Self::raise_layout_flag(&transaction, path, run_id, finding)?,
-            LayoutFlag::Clear => Self::clear_layout_flag(&transaction, path)?,
-        }
+        Self::apply_layout_flag(&transaction, path, run_id, layout)?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(evidence)
+    }
+
+    fn apply_layout_flag(
+        transaction: &rusqlite::Transaction<'_>,
+        path: &Path,
+        run_id: &str,
+        layout: LayoutFlag<'_>,
+    ) -> Result<(), String> {
+        match layout {
+            LayoutFlag::Keep => Ok(()),
+            LayoutFlag::Raise(finding) => Self::raise_layout_flag(transaction, path, run_id, finding),
+            LayoutFlag::Clear => Self::clear_layout_flag(transaction, path),
+        }
     }
 
     /// Open a flag for a layout finding unless another open flag already holds
@@ -4908,7 +4920,7 @@ mod tests {
         }
         let evidence = serde_json::json!({"reasonCode":"provider_retryable"});
         assert!(store
-            .finish_deferred_with_evidence(&album, "run", "origin", Some(300), None, &evidence)
+            .finish_deferred_with_evidence(&album, "run", "origin", Some(300), None, &evidence, LayoutFlag::Keep)
             .is_err());
         {
             let guard = store.inner.lock().unwrap();
@@ -4929,7 +4941,7 @@ mod tests {
                 .unwrap();
         }
         let saved = store
-            .finish_deferred_with_evidence(&album, "run", "origin", Some(300), None, &evidence)
+            .finish_deferred_with_evidence(&album, "run", "origin", Some(300), None, &evidence, LayoutFlag::Keep)
             .unwrap();
         let due = saved["retry"]["nextAttemptAt"].as_i64().unwrap();
         assert!(due >= now_epoch() + 299);
@@ -4941,11 +4953,11 @@ mod tests {
         assert_eq!(store.pending_at(due).unwrap(), vec![album.clone()]);
         for _ in 0..2 {
             store
-                .finish_deferred_with_evidence(&album, "run", "origin", None, None, &evidence)
+                .finish_deferred_with_evidence(&album, "run", "origin", None, None, &evidence, LayoutFlag::Keep)
                 .unwrap();
         }
         let exhausted = store
-            .finish_deferred_with_evidence(&album, "run", "origin", None, None, &evidence)
+            .finish_deferred_with_evidence(&album, "run", "origin", None, None, &evidence, LayoutFlag::Keep)
             .unwrap();
         assert_eq!(exhausted["retry"]["exhausted"], true);
         assert_eq!(store.evidence(&album, "run").unwrap(), Some(exhausted));
