@@ -284,6 +284,31 @@ describe("Monitoring", () => {
     expect(await screen.findByText(/^Moved 2 albums to The Killers;/)).toBeTruthy();
   });
 
+  // Either side can hold the typo, and only the operator knows which. Offering
+  // just the tag write would push a misspelt folder name into every file.
+  it("offers the folder rename beside the tag write when the tags suggest one", async () => {
+    const planFolders = vi.fn(async () => renamePlan);
+    const unclear = {
+      path: "/library/Kings of Leone/Youth",
+      status: "needs_review" as const,
+      finding: {
+        kind: "albumArtistConflict" as const,
+        expected: "Kings of Leone",
+        found: ["Kings of Leon"],
+        folderRename: "Kings of Leon",
+      },
+    };
+    await openReleases([unclear, conflicted], { planFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${unclear.path}`));
+    expect(await screen.findByTestId("release-move-folders")).toBeTruthy();
+    expect(screen.getByTestId("release-set-album-artist")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    expect(screen.getByTestId("release-set-album-artist")).toBeTruthy();
+    expect(screen.queryByTestId("release-move-folders")).toBeNull();
+    expect(planFolders).toHaveBeenCalledTimes(1);
+  });
+
   // A refusal means the folders changed. Offering the same plan again would be
   // refused again, and the operator has not seen the new one.
   it("shows the new plan after a move was refused", async () => {

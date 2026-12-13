@@ -51,16 +51,19 @@ pub fn plan(album: &Path, finding: &LayoutFinding) -> Result<FolderPlan, String>
         return Err(outside());
     };
     let plan = match finding {
-        LayoutFinding::ArtistFolderMisspelt { folder, provider_artist } if *folder == current => {
+        LayoutFinding::ArtistFolderMisspelt { folder, provider_artist: name }
+        | LayoutFinding::AlbumArtistConflict { expected: folder, folder_rename: Some(name), .. }
+            if *folder == current =>
+        {
             let category = album
                 .strip_prefix(&library)
                 .ok()
                 .and_then(|relative| relative.iter().next())
                 .ok_or_else(outside)?;
             let source = library.join(category);
-            let target = home_dir(&library, Home::Artist(provider_artist));
+            let target = home_dir(&library, Home::Artist(name));
             if !matches!(classify(&library, &target.join("album")), AlbumLayout::Artist(_)) {
-                return Err(format!("“{provider_artist}” cannot be used as an artist folder"));
+                return Err(format!("“{name}” cannot be used as an artist folder"));
             }
             if target == source {
                 return Err("the artist folder already has this name".into());
@@ -241,6 +244,22 @@ mod tests {
         assert_eq!(plan.albums, ["Day & Age", "Hot Fuss"]);
         apply(&library.worker(), &plan).unwrap();
         assert_eq!(library.names("The Killers"), ["Battle Born", "Day & Age", "Hot Fuss"]);
+    }
+
+    // The tags can show the typo when the catalogue does not answer, but a
+    // conflict without that evidence must not move anything.
+    #[test]
+    fn a_conflict_moves_the_folder_only_when_its_tags_suggest_a_name() {
+        let library = Library::with(&["Kings of Leone/Youth"]);
+        let conflict = |folder_rename| LayoutFinding::AlbumArtistConflict {
+            expected: "Kings of Leone".into(),
+            found: vec!["Kings of Leon".into()],
+            folder_rename,
+        };
+        let album = library.at("Kings of Leone/Youth");
+        assert!(plan(&album, &conflict(None)).is_err());
+        let plan = plan(&album, &conflict(Some("Kings of Leon".into()))).unwrap();
+        assert_eq!(plan.moves[0].to, library.at("Kings of Leon"));
     }
 
     // Two copies of one album are the operator's to sort out; merging them

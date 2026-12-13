@@ -8402,6 +8402,7 @@ mod tests {
         let finding = crate::commands::auto_tag_layout::LayoutFinding::AlbumArtistConflict {
             expected: "Kean".into(),
             found: vec!["Keane".into()],
+            folder_rename: None,
         };
         worker
             .finish_with_layout(

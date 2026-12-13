@@ -483,7 +483,7 @@ export type ReleaseMark = "unofficial" | "stems";
 export type LayoutFinding =
   | { kind: "artistFolderMisspelt"; folder: string; providerArtist: string }
   | { kind: "compilationInArtistFolder"; folderArtist: string }
-  | { kind: "albumArtistConflict"; expected: string; found: string[] }
+  | { kind: "albumArtistConflict"; expected: string; found: string[]; folderRename?: string }
   | { kind: "unplaceablePath" };
 
 export interface FolderMove {

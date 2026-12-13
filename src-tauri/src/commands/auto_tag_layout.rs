@@ -20,7 +20,14 @@ use crate::state::worker::LayoutFlag;
 pub enum LayoutFinding {
     ArtistFolderMisspelt { folder: String, provider_artist: String },
     CompilationInArtistFolder { folder_artist: String },
-    AlbumArtistConflict { expected: String, found: Vec<String> },
+    AlbumArtistConflict {
+        expected: String,
+        found: Vec<String>,
+        /// The name every tag agrees on, when the folder looks like a
+        /// misspelling of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_rename: Option<String>,
+    },
     UnplaceablePath,
 }
 
@@ -109,20 +116,30 @@ pub fn diagnose(
         }
     }
     let expected = layout.album_artist_credit()?;
-    let mut found = tracks
+    let credits = tracks
         .iter()
         .flat_map(|track| track.album_artist.iter().chain(&track.album_artists))
         .map(|value| value.trim())
-        .filter(|value| {
-            !value.is_empty() && !value.eq_ignore_ascii_case(expected) && !names_folder(value, expected)
-        })
-        .map(str::to_string)
+        .filter(|value| !value.is_empty())
         .collect::<Vec<_>>();
+    let mut found = credits
+        .iter()
+        .filter(|value| !value.eq_ignore_ascii_case(expected) && !names_folder(value, expected))
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>();
+    let unanimous = found.len() == credits.len();
     found.sort();
     found.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let folder_rename = match (layout, found.as_slice()) {
+        (AlbumLayout::Artist(folder), [name]) if unanimous && is_one_name(folder, name) => {
+            Some(name.clone())
+        }
+        _ => None,
+    };
     (!found.is_empty()).then(|| LayoutFinding::AlbumArtistConflict {
         expected: expected.to_string(),
         found,
+        folder_rename,
     })
 }
 
@@ -364,6 +381,7 @@ mod tests {
             Some(LayoutFinding::AlbumArtistConflict {
                 expected: "Folder Artist".into(),
                 found: vec!["Adam".into(), "Zed".into()],
+                folder_rename: None,
             })
         );
     }
@@ -376,6 +394,7 @@ mod tests {
             Some(LayoutFinding::AlbumArtistConflict {
                 expected: "Various Artists".into(),
                 found: vec!["Someone".into()],
+                folder_rename: None,
             })
         );
     }
@@ -403,7 +422,7 @@ mod tests {
         let findings = [
             misspelt("a", "b").unwrap(),
             LayoutFinding::CompilationInArtistFolder { folder_artist: "a".into() },
-            LayoutFinding::AlbumArtistConflict { expected: "a".into(), found: vec![] },
+            LayoutFinding::AlbumArtistConflict { expected: "a".into(), found: vec![], folder_rename: None },
             LayoutFinding::UnplaceablePath,
         ];
         let codes = findings.iter().map(LayoutFinding::code).collect::<Vec<_>>();
@@ -425,5 +444,43 @@ mod tests {
             serde_json::to_value(LayoutFinding::UnplaceablePath).unwrap(),
             serde_json::json!({"kind":"unplaceablePath"})
         );
+    }
+
+    fn folder_rename(folder: &str, tags: &[Option<&str>]) -> Option<String> {
+        match diagnose(&artist(folder), &tagged(tags), None) {
+            Some(LayoutFinding::AlbumArtistConflict { folder_rename, .. }) => folder_rename,
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+    }
+
+    // Without a catalogue answer the only fix would write the folder's typo
+    // into every tag. Tags that agree on a near-identical name are the better
+    // witness.
+    #[test]
+    fn tags_agreeing_on_a_near_identical_name_suggest_renaming_the_folder() {
+        assert_eq!(
+            folder_rename("Kings of Leone", &[Some("Kings of Leon"), Some("Kings of Leon"), None]),
+            Some("Kings of Leon".into())
+        );
+    }
+
+    // A different artist, or tags that do not agree, say nothing about how the
+    // folder is spelled; renaming it would move every album to a wrong name.
+    #[test]
+    fn unlike_or_disagreeing_tags_do_not_suggest_a_rename() {
+        assert_eq!(folder_rename("Blur", &[Some("Oasis")]), None);
+        assert_eq!(folder_rename("Kings of Leone", &[Some("Kings of Leon"), Some("Kings of Leona")]), None);
+        assert_eq!(folder_rename("Kings of Leone", &[Some("Kings of Leon"), Some("Kings of Leone")]), None);
+    }
+
+    // `Various Artists` is the credit of the Compilations folder, not a name
+    // an artist folder could be renamed from.
+    #[test]
+    fn a_compilation_folder_is_never_renamed_from_its_tags() {
+        let found = diagnose(&AlbumLayout::Compilation, &tagged(&[Some("Various Artist")]), None);
+        assert!(matches!(
+            found,
+            Some(LayoutFinding::AlbumArtistConflict { folder_rename: None, .. })
+        ));
     }
 }

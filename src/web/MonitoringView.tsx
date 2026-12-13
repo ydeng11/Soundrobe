@@ -255,10 +255,13 @@ function ReleaseFixes({
   onMark: (mark: ReleaseMark) => void;
 }) {
   const { finding } = release;
+  const movable =
+    finding?.kind === "artistFolderMisspelt" ||
+    finding?.kind === "compilationInArtistFolder" ||
+    (finding?.kind === "albumArtistConflict" && Boolean(finding.folderRename));
   return (
     <div className="sr-release-fixes" data-testid="release-resolve-panel">
-      {(finding?.kind === "artistFolderMisspelt" ||
-        finding?.kind === "compilationInArtistFolder") && (
+      {movable && (
         <FolderFix path={release.path} busy={busy} planFolders={planFolders} onMove={onMoveFolders} />
       )}
       {finding?.kind === "albumArtistConflict" && (
