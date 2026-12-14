@@ -4,9 +4,7 @@
 //! The one place that reads an album's position in that layout, or names a
 //! position in it.
 
-use std::path::Path;
-#[cfg(feature = "server")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
@@ -77,14 +75,23 @@ pub(crate) fn album_folder(library: &Path, album: &Path) -> Option<PathBuf> {
     Some(library.join(without_disc(album.strip_prefix(library).ok()?)))
 }
 
-#[cfg(feature = "server")]
 pub(crate) enum Home<'a> {
     Artist(&'a str),
     Compilations,
 }
 
+impl<'a> Home<'a> {
+    /// Where albums credited to `album_artist` belong.
+    pub(crate) fn of(album_artist: &'a str) -> Self {
+        if is_compilation_folder(album_artist) {
+            Self::Compilations
+        } else {
+            Self::Artist(album_artist)
+        }
+    }
+}
+
 /// The folder in `library` that holds the albums of `home`.
-#[cfg(feature = "server")]
 pub(crate) fn home_dir(library: &Path, home: Home) -> PathBuf {
     library.join(match home {
         Home::Artist(name) => crate::staging::sanitize_component(name),

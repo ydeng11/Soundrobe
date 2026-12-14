@@ -5,6 +5,7 @@
 use super::extract::ArchiveKind;
 use super::sheet::{parse_cue, parse_eac_track_list, TrackSheet};
 use super::{extension_lower, is_audio, is_lossless_audio, sanitize_component};
+use crate::state::library_layout::{home_dir, is_compilation_folder, Home};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -342,7 +343,10 @@ fn strip_edition_noise(album: &str) -> String {
     text
 }
 
+/// A compilation has one artist key whatever its tags or folder call it, so
+/// "VA" and `Compilations` meet "Various Artists".
 pub fn release_key(artist: &str, album: &str) -> ReleaseKey {
+    let artist = if is_compilation_folder(artist) { "Various Artists" } else { artist };
     ReleaseKey {
         artist: fold(artist),
         album: fold(&strip_edition_noise(album)),
@@ -601,6 +605,11 @@ pub fn detect_releases(root: &Path, files: &[ScannedFile]) -> ReleaseScan {
     scan
 }
 
+/// Where a release of `artist` goes in the library rooted at `target`.
+pub fn destination(target: &Path, artist: &str, folder: &str) -> PathBuf {
+    home_dir(target, Home::of(artist)).join(sanitize_component(folder))
+}
+
 /// Decides what to do with each release, in input order.
 ///
 /// Same key and same track count: the better [`Quality`] imports and the rest
@@ -618,11 +627,8 @@ pub fn plan(
         by_key.entry(&release.key).or_default().push(index);
     }
     let dest_of = |release: &Release| -> Option<PathBuf> {
-        release.artist.as_deref().map(|artist| {
-            target
-                .join(sanitize_component(artist))
-                .join(sanitize_component(&release.folder))
-        })
+        let artist = release.artist.as_deref()?;
+        Some(destination(target, artist, &release.folder))
     };
     let review = |release: &Release, reason, detail| Decision::Review {
         release: release.clone(),
@@ -1170,6 +1176,26 @@ mod tests {
         assert!(
             matches!(&decisions[2], Decision::Duplicate { kept, .. } if kept == &p("/w/b/Faith SACD"))
         );
+    }
+
+    // Approved moves put compilations here too. Two homes for them would split
+    // the library, whatever the tags call the artist.
+    #[test]
+    fn a_compilation_is_filed_under_compilations() {
+        for (artist, home) in [
+            ("Various Artists", "Compilations"),
+            ("VA", "Compilations"),
+            ("Various", "Compilations"),
+            ("AC/DC", "AC_DC"),
+            ("Various Cruelties", "Various Cruelties"),
+        ] {
+            let incoming = release("/w/Mix", Some(artist), "Mix", 10, q(true, 16, 44_100, false));
+            let decisions = plan(vec![incoming], &HashMap::new(), Path::new("/lib"));
+            assert!(
+                matches!(&decisions[0], Decision::Import { dest, .. } if *dest == p("/lib").join(home).join("Mix")),
+                "{artist}: {decisions:?}"
+            );
+        }
     }
 
     #[test]

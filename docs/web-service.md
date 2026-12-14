@@ -141,7 +141,7 @@ It is off until `SOUNDROBE_STAGING_DIR` is set.
 | --- | --- |
 | `SOUNDROBE_STAGING_DIR` | Absolute path of the staging folder. Unset leaves the feature off, and every `staging:*` command answers "staging is not configured". It must not sit under, or contain, `SOUNDROBE_LIBRARY_ROOT_DIR`, or the service refuses to start: a folder under the library base would be mounted as a library. |
 | `SOUNDROBE_STAGING_AUTO_IMPORT` | Experimental. `true` imports a clean release (an artist, no clash, no better or equal copy anywhere) without asking, as earlier versions did. Default `false`: a clean release waits as **Ready to import**. Any value other than true/false/yes/no/1/0 stops the service at startup. |
-| `SOUNDROBE_STAGING_TARGET` | Id (directory name) of the library root releases import into, as `<root>/<Artist>/<release folder>`. Defaults to the only root. With several roots and no target the service refuses to start. |
+| `SOUNDROBE_STAGING_TARGET` | Id (directory name) of the library root releases import into, as `<root>/<Artist>/<release folder>`, or `<root>/Compilations/<release folder>` when the artist is Various Artists, VA or similar. Defaults to the only root. With several roots and no target the service refuses to start. |
 
 What is in the staging folder:
 
