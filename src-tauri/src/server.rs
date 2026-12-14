@@ -2123,7 +2123,7 @@ fn plan_folder_fix(state: &ServerState, album: &Path) -> Result<FolderPlan, Stri
 async fn move_approved_folders(state: &ServerState, album: &Path, approved: FolderPlan) -> Response {
     let _lease = match state.write_queue.admit_album(album) {
         Ok(lease) => lease,
-        Err(error) => return error_response(StatusCode::CONFLICT, &error.to_string()),
+        Err(error) => return error_response(StatusCode::CONFLICT, error.to_string()),
     };
     let (worker, plan) = (state.worker.clone(), approved.clone());
     let moved = state
@@ -2146,7 +2146,7 @@ async fn move_approved_folders(state: &ServerState, album: &Path, approved: Fold
         Ok(()) => Json(serde_json::json!({ "path": approved.destination(album) })).into_response(),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("the folders were moved, but not sent back for tagging: {error}"),
+            format!("the folders were moved, but not sent back for tagging: {error}"),
         ),
     }
 }
@@ -2249,7 +2249,7 @@ async fn set_approved_album_artist(state: &ServerState, album: &Path, value: Str
         // The finding stays open, so the same action can be repeated.
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!(
+            format!(
                 "{} of {total} tracks were not updated: {}",
                 written.failures.len(),
                 failure.error
@@ -8668,7 +8668,7 @@ mod tests {
         let stub = StubProvider::start();
         let state = smoke_state(&root, &stub.base);
         let album = misfiled_album(&root).await;
-        let albums = state.worker.enqueue(&[album.clone()], "manual").unwrap();
+        let albums = state.worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
         state.worker.mark_release(&album, ReleaseMark::Stems).unwrap();
         let task_id = start_background_batch(&state, RunTrigger::Manual, albums).unwrap();
         await_task(&state, &task_id).await;
