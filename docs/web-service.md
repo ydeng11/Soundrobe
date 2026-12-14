@@ -364,9 +364,14 @@ runs at startup, on every 20-second evaluation, when Monitoring loads and before
 a run starts. Records move only when exactly one folder in the same library
 holds every album recorded under the missing one and none of those albums has
 records there yet. Otherwise they stay under the old name, hidden from
-Monitoring's list, and are used again if the folder returns. One album deleted
-from the artist is enough to stop the match. Renaming a single album folder is
-not followed. No file is changed.
+Monitoring's list, and are used again if the folder returns. Renaming a single
+album folder is not followed. No file is changed.
+
+An album deleted from the artist does not stop a later match, provided
+Soundrobe saw the artist folder without it at one of these checks before the
+rename. Its records are kept and move along with the others. If any artist
+folder holds an album by the same name, the deleted one still has to match,
+since it may have been moved there.
 
 ### Observing it
 

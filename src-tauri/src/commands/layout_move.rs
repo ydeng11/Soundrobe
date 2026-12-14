@@ -142,6 +142,11 @@ pub fn apply(worker: &WorkerStore, plan: &FolderPlan) -> Result<(), String> {
 /// albums has records there yet, the records move to it. Anything less certain
 /// is left alone, so a folder that comes back finds its records. No file is
 /// touched. Returns the renames that were followed.
+///
+/// An album that went missing while its artist folder was still there is noted
+/// as deleted, and no longer has to be in the new folder. It may have been
+/// moved instead, so it still counts when any folder holds an album by its
+/// name, or when no other album is left to recognise the artist by.
 pub fn reconnect(worker: &WorkerStore, library: &Path) -> Result<FolderPlan, String> {
     let mut recorded = HashSet::new();
     let mut artists = BTreeMap::<PathBuf, Vec<RecordedAlbum>>::new();
@@ -157,13 +162,24 @@ pub fn reconnect(worker: &WorkerStore, library: &Path) -> Result<FolderPlan, Str
     // By exact name: on a case-insensitive disk the old spelling still opens
     // a folder whose case was changed.
     for entry in fs::read_dir(library).map_err(|error| error.to_string())? {
-        artists.remove(Path::new(&entry.map_err(|error| error.to_string())?.file_name()));
+        let artist = entry.map_err(|error| error.to_string())?.file_name();
+        let Some(albums) = artists.remove(Path::new(&artist)) else { continue };
+        for album in albums {
+            // An error is no proof that the album is gone.
+            let Ok(exists) = album.path.try_exists() else { continue };
+            if album.deleted == exists {
+                worker.note_deleted(&album.path, !exists)?;
+            }
+        }
     }
     let mut followed = FolderPlan { moves: Vec::new(), albums: Vec::new() };
     if artists.is_empty() {
         return Ok(followed);
     }
-    let homes = folder_names(library)?;
+    let homes = folder_names(library)?
+        .iter()
+        .map(|home| library.join(home))
+        .collect::<Vec<_>>();
     for (artist, albums) in artists {
         if albums.iter().any(|album| album.running) {
             continue;
@@ -173,10 +189,18 @@ pub fn reconnect(worker: &WorkerStore, library: &Path) -> Result<FolderPlan, Str
             .iter()
             .filter_map(|album| album.path.strip_prefix(&from).ok())
             .collect::<Vec<_>>();
+        let all_deleted = albums.iter().all(|album| album.deleted);
+        let required = albums
+            .iter()
+            .zip(&names)
+            .filter(|(album, name)| {
+                all_deleted || !album.deleted || homes.iter().any(|home| is_spelled(&home.join(name)))
+            })
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
         let mut fitting = homes
             .iter()
-            .map(|home| library.join(home))
-            .filter(|home| names.iter().all(|name| is_spelled(&home.join(name))));
+            .filter(|home| required.iter().all(|name| is_spelled(&home.join(name))));
         let (Some(to), None) = (fitting.next(), fitting.next()) else { continue };
         if names.iter().any(|name| recorded.contains(&to.join(name))) {
             continue;
@@ -188,7 +212,7 @@ pub fn reconnect(worker: &WorkerStore, library: &Path) -> Result<FolderPlan, Str
         tracing::info!(from = %from.display(), to = %to.display(), albums = names.len(), "records followed a folder renamed outside the app");
         recorded.extend(names.iter().map(|name| to.join(name)));
         followed.albums.extend(names.iter().map(|name| name.to_string_lossy().into_owned()));
-        followed.moves.push(FolderMove { from, to });
+        followed.moves.push(FolderMove { from, to: to.clone() });
     }
     Ok(followed)
 }
@@ -465,6 +489,111 @@ mod tests {
             assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty(), "{case}");
             assert_eq!(recorded(&worker), records, "{case}");
         }
+    }
+
+    /// Delete or move `album` while the app is running, so it sees the artist
+    /// folder without it.
+    fn seen_without(library: &Library, worker: &WorkerStore, album: &str, moved_to: Option<&str>) {
+        match moved_to {
+            Some(to) => {
+                fs::create_dir_all(library.at(to).parent().unwrap()).unwrap();
+                fs::rename(library.at(album), library.at(to)).unwrap();
+            }
+            None => fs::remove_dir_all(library.at(album)).unwrap(),
+        }
+        assert!(reconnect(worker, &library.0).unwrap().moves.is_empty());
+    }
+
+    // Deleting a duplicate is routine. It must not cost the artist's other
+    // albums their reviews and marks when the folder is renamed later.
+    #[test]
+    fn an_album_deleted_earlier_does_not_block_the_rename() {
+        let library = Library::with(&["Old/A", "Old/B", "Old/Double"]);
+        let worker = library.worker();
+        let albums = ["A", "B", "Double"];
+        reviewed(&worker, &albums.map(|album| library.at("Old").join(album)));
+        seen_without(&library, &worker, "Old/Double", None);
+        fs::rename(library.at("Old"), library.at("New")).unwrap();
+
+        assert_eq!(reconnect(&worker, &library.0).unwrap().moves.len(), 1);
+        // The deleted album's record is kept with the others, not purged.
+        assert_eq!(recorded(&worker), albums.map(|album| library.at("New").join(album)));
+
+        // It is still known to be deleted under the new name.
+        fs::rename(library.at("New"), library.at("Newer")).unwrap();
+        assert_eq!(reconnect(&worker, &library.0).unwrap().moves.len(), 1);
+    }
+
+    // Once the album is back it is evidence again: a folder without it is not
+    // the renamed one.
+    #[test]
+    fn a_deleted_album_that_came_back_has_to_match_again() {
+        let library = Library::with(&["Old/A", "Old/B"]);
+        let worker = library.worker();
+        reviewed(&worker, &[library.at("Old/A"), library.at("Old/B")]);
+        seen_without(&library, &worker, "Old/B", None);
+        fs::create_dir_all(library.at("Old/B")).unwrap();
+        reconnect(&worker, &library.0).unwrap();
+        fs::remove_dir_all(library.at("Old/B")).unwrap();
+        fs::rename(library.at("Old"), library.at("New")).unwrap();
+        assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty());
+    }
+
+    // Moving albums out one at a time looks like deleting them until the last
+    // one has left.
+    #[test]
+    fn albums_moved_one_at_a_time_are_not_taken_for_deleted() {
+        for (case, second_home, last_seen, follows) in [
+            ("all to one folder", "New/B", false, true),
+            ("all to one folder, the emptied one seen", "New/B", true, true),
+            ("to two folders", "Other/B", false, false),
+            ("to two folders, the emptied one seen", "Other/B", true, false),
+        ] {
+            let library = Library::with(&["Old/A", "Old/B"]);
+            let worker = library.worker();
+            reviewed(&worker, &[library.at("Old/A"), library.at("Old/B")]);
+            seen_without(&library, &worker, "Old/A", Some("New/A"));
+            if last_seen {
+                seen_without(&library, &worker, "Old/B", Some(second_home));
+            } else {
+                fs::create_dir_all(library.at(second_home).parent().unwrap()).unwrap();
+                fs::rename(library.at("Old/B"), library.at(second_home)).unwrap();
+            }
+            fs::remove_dir(library.at("Old")).unwrap();
+            let moves = reconnect(&worker, &library.0).unwrap().moves;
+            assert_eq!(moves.len(), usize::from(follows), "{case}");
+        }
+    }
+
+    // With every album deleted nothing is left to recognise the artist by, and
+    // a common title elsewhere must not attract the records.
+    #[test]
+    fn an_artist_deleted_album_by_album_matches_no_folder() {
+        for other in ["Other/Else", "Other/Greatest Hits"] {
+            let library = Library::with(&["Old/A", "Old/Greatest Hits", other]);
+            let worker = library.worker();
+            reviewed(&worker, &[library.at("Old/A"), library.at("Old/Greatest Hits")]);
+            seen_without(&library, &worker, "Old/A", None);
+            seen_without(&library, &worker, "Old/Greatest Hits", None);
+            fs::remove_dir(library.at("Old")).unwrap();
+            assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty(), "{other}");
+        }
+    }
+
+    // An album that cannot be looked at is not a deleted one.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_artist_folder_has_no_deleted_albums() {
+        use std::os::unix::fs::PermissionsExt;
+        let library = Library::with(&["Old/A"]);
+        let worker = library.worker();
+        reviewed(&worker, &[library.at("Old/A")]);
+        let mode = |mode| fs::set_permissions(library.at("Old"), fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let result = reconnect(&worker, &library.0);
+        mode(0o755);
+        result.unwrap();
+        assert!(worker.recorded_albums().unwrap().iter().all(|album| !album.deleted));
     }
 
     // The run writes its result under the path it took the album by.

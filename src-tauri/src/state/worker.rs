@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS release_marks (
   mark TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deleted_albums (path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS field_review_obligations (
   path TEXT NOT NULL,
   field TEXT NOT NULL,
@@ -124,6 +125,7 @@ const PATH_KEYED_TABLES: &[&str] = &[
     "worker_evidence",
     "review_flags",
     "release_marks",
+    "deleted_albums",
     "field_review_obligations",
     "write_intents",
     "authority_write_bindings",
@@ -138,6 +140,8 @@ pub(crate) struct RecordedAlbum {
     pub path: PathBuf,
     /// A live process is tagging it now.
     pub running: bool,
+    /// Its folder was missing while the artist folder was still there.
+    pub deleted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -2756,7 +2760,7 @@ impl WorkerStore {
         let connection = guard.as_ref().ok_or("worker state not initialized")?;
         let mut statement = connection
             .prepare(
-                "SELECT path, MAX(owner) FROM (
+                "SELECT path, MAX(owner), path IN (SELECT path FROM deleted_albums) FROM (
                    SELECT path, CASE WHEN status = 'running' THEN owner END AS owner FROM worker_items
                    UNION ALL SELECT path, NULL FROM review_flags
                    UNION ALL SELECT path, NULL FROM release_marks
@@ -2764,20 +2768,40 @@ impl WorkerStore {
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?))
+            })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         Ok(rows
             .into_iter()
-            .map(|(path, owner)| RecordedAlbum {
+            .map(|(path, owner, deleted)| RecordedAlbum {
                 path: PathBuf::from(path),
                 running: owner.is_some_and(|owner| {
                     worker_owner_pid(&owner)
                         .is_none_or(crate::commands::auto_tag_review::process_alive)
                 }),
+                deleted,
             })
             .collect())
+    }
+
+    /// Note that a recorded album's folder is gone, or that it is back. Its
+    /// status and other records stay as they are.
+    #[cfg(feature = "server")]
+    pub(crate) fn note_deleted(&self, path: &Path, deleted: bool) -> Result<(), String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let statement = if deleted {
+            "INSERT OR IGNORE INTO deleted_albums (path) VALUES (?1)"
+        } else {
+            "DELETE FROM deleted_albums WHERE path = ?1"
+        };
+        connection
+            .execute(statement, [storage_key(path)])
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     /// Follow folders that move: every record under `from` is re-keyed to the
@@ -5948,6 +5972,7 @@ mod tests {
                  INSERT INTO worker_evidence VALUES ('{album}','run','{{}}');
                  INSERT INTO review_flags (path, reason, run_id, created_at) VALUES ('{album}','artist_folder_misspelt','run',1);
                  INSERT INTO release_marks VALUES ('{album}','stems',1);
+                 INSERT INTO deleted_albums VALUES ('{album}');
                  INSERT INTO field_review_obligations VALUES ('{track}','genre','run','1','1','1','[]','open',1,NULL);
                  INSERT INTO write_intents VALUES ('run','{track}',NULL,NULL,NULL,NULL,'{{}}','verified',1);
                  INSERT INTO authority_write_bindings VALUES ('run','{track}','lib','owner','{relative}');
