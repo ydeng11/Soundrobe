@@ -1967,7 +1967,7 @@ pub(super) async fn apply(
         .collect();
     let clear = configured_clear_tag_ids(config);
     let folder_artist = if let Some(layout) = &request.layout {
-        layout.folder_credit()
+        layout.album_artist_credit()
     } else {
         safe_text(request.folder_artist_hint.as_deref()).map(|artist| {
             if is_compilation_folder(artist) {

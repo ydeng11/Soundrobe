@@ -473,11 +473,40 @@ export type ReleaseHealthStatus =
   | "unreadable"
   | "tagging"
   | "needs_review"
-  | "failed";
+  | "failed"
+  | "marked";
+
+/** The operator's verdict that an album has no catalogue release to match. */
+export type ReleaseMark = "unofficial" | "stems";
+
+/** Why an album is filed wrongly in the library; mirrors the Rust `LayoutFinding`. */
+export type LayoutFinding =
+  | { kind: "artistFolderMisspelt"; folder: string; providerArtist: string }
+  | { kind: "compilationInArtistFolder"; folderArtist: string }
+  | { kind: "albumArtistConflict"; expected: string; found: string[]; folderRename?: string }
+  | { kind: "unplaceablePath" };
+
+export interface FolderMove {
+  from: string;
+  to: string;
+}
+
+/** What a folder fix moves; mirrors the Rust `FolderPlan`. */
+export interface FolderPlan {
+  moves: FolderMove[];
+  /** The album folders that end up somewhere else, by name. */
+  albums: string[];
+}
 
 export interface MonitoredRelease {
   path: string;
   status: ReleaseHealthStatus;
+  /** Why the album needs review, as a worker reason code; absent when unknown. */
+  reason?: string;
+  /** The specifics behind a layout reason; absent for every other reason. */
+  finding?: LayoutFinding;
+  /** Set exactly when `status` is `marked`. */
+  mark?: ReleaseMark;
 }
 
 export interface MonitoringReviewAcknowledgement extends MonitoredRelease {
@@ -566,15 +595,17 @@ export function getMonitoringStatus(
   return requestCommand<MonitoringStatus>(fetchImpl, baseUrl, "monitoring:status");
 }
 
-export function listMonitoringReleases(
+export async function listMonitoringReleases(
   options: WebRequestOptions = {},
-): Promise<{ releases: MonitoredRelease[] }> {
+): Promise<{ releases: MonitoredRelease[]; missingFolders: number }> {
   const { fetchImpl, baseUrl } = webRequestOptions(options);
-  return requestCommand<{ releases: MonitoredRelease[] }>(
+  const result = await requestCommand<{ releases: MonitoredRelease[]; missingFolders?: number }>(
     fetchImpl,
     baseUrl,
     "monitoring:releases",
   );
+  // An older server omits the count.
+  return { releases: result.releases, missingFolders: result.missingFolders ?? 0 };
 }
 
 export function markMonitoringReleaseReviewed(
@@ -588,6 +619,48 @@ export function markMonitoringReleaseReviewed(
     "monitoring:mark-reviewed",
     { albumPath },
   );
+}
+
+/**
+ * Write the album artist an album's open finding names to all of its tracks.
+ * The server refuses any other value.
+ */
+export function setMonitoringAlbumArtist(
+  albumPath: string,
+  value: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; tracksWritten: number }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:set-album-artist", { albumPath, value });
+}
+
+/** The folders that fixing an album's layout finding would move. Moves nothing. */
+export function planMonitoringFolders(
+  albumPath: string,
+  options: WebRequestOptions = {},
+): Promise<FolderPlan> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:folder-plan", { albumPath });
+}
+
+/** Carry out a plan; the server refuses it when the folders have changed since. */
+export function moveMonitoringFolders(
+  albumPath: string,
+  plan: FolderPlan,
+  options: WebRequestOptions = {},
+): Promise<{ path: string }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:move-folders", { albumPath, plan });
+}
+
+/** Mark an album as having no catalogue release, or take the mark off with `null`. */
+export function markMonitoringRelease(
+  albumPath: string,
+  mark: ReleaseMark | null,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; mark: ReleaseMark | null }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:mark-release", { albumPath, mark });
 }
 
 export function readMonitoringLog(

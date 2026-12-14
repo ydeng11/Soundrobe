@@ -22,12 +22,14 @@ import { albumNameOf } from "./review";
 import {
   LOG_LEVEL_LABEL,
   LOG_LEVEL_ORDER,
+  MARK_LABEL,
   RELEASE_CLASS,
   RELEASE_LABEL,
   RUN_STATUS_CLASS,
   RUN_STATUS_LABEL,
   TRIGGER_LABEL,
   describeCron,
+  describeMove,
   describeRunItemReason,
   runFileCoverage,
   runEvidenceLines,
@@ -39,22 +41,31 @@ import {
   itemsNeedingAction,
   levelCounts,
   parseLog,
+  findingLabel,
+  isLayoutReason,
+  reasonLabel,
   relativeTime,
   type LogLevel,
 } from "./monitoring";
 import {
   getMonitoringStatus,
   listMonitoringReleases,
+  markMonitoringRelease,
   markMonitoringReleaseReviewed,
+  moveMonitoringFolders,
+  planMonitoringFolders,
   readMonitoringLog,
   retryFailedBackgroundTagging,
   runBackgroundTagging,
+  setMonitoringAlbumArtist,
   type BackgroundRun,
+  type FolderPlan,
   type BackgroundRunTrigger,
   type MonitoredRelease,
   type MonitoringLogSource,
   type MonitoringStatus,
   type ReleaseHealthStatus,
+  type ReleaseMark,
   type WebTask,
 } from "../shared/web-adapter";
 import type { MonitoringLog } from "../shared/web-adapter";
@@ -78,7 +89,7 @@ function RunSummary({ run }: { run: BackgroundRun }) {
 export interface MonitoringViewProps {
   /** Injected for tests. */
   loadStatus?: () => Promise<MonitoringStatus>;
-  loadReleases?: () => Promise<{ releases: MonitoredRelease[] }>;
+  loadReleases?: () => Promise<{ releases: MonitoredRelease[]; missingFolders?: number }>;
   readLog?: (source: MonitoringLogSource, lines?: number) => Promise<MonitoringLog>;
   runNow?: () => Promise<{ taskId: string }>;
   /**
@@ -88,6 +99,14 @@ export interface MonitoringViewProps {
   retryFailed?: (runId: string) => Promise<{ taskId: string }>;
   /** Acknowledge an AI-written release after the operator has reviewed it. */
   markReviewed?: (path: string) => Promise<unknown>;
+  /** Write the album artist a finding names to every track of the album. */
+  setAlbumArtist?: (path: string, value: string) => Promise<{ tracksWritten: number }>;
+  /** What fixing an album's folder would move; moves nothing. */
+  planFolders?: (path: string) => Promise<FolderPlan>;
+  /** Carry out the plan the operator was shown. */
+  moveFolders?: (path: string, plan: FolderPlan) => Promise<unknown>;
+  /** Mark an album as having no catalogue release; `null` takes the mark off. */
+  markRelease?: (path: string, mark: ReleaseMark | null) => Promise<unknown>;
   /** The operation log is a tab of this view rather than a destination. */
   loadTasks?: () => Promise<WebTask[]>;
   cancelTask?: (taskId: string) => Promise<unknown>;
@@ -154,8 +173,143 @@ const defaultReadLog = (source: MonitoringLogSource, lines?: number) => readMoni
 const defaultRunNow = () => runBackgroundTagging();
 const defaultRetryFailed = (runId: string) => retryFailedBackgroundTagging(runId);
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
+const defaultSetAlbumArtist = (path: string, value: string) => setMonitoringAlbumArtist(path, value);
+const defaultPlanFolders = (path: string) => planMonitoringFolders(path);
+const defaultMoveFolders = (path: string, plan: FolderPlan) => moveMonitoringFolders(path, plan);
+const defaultMarkRelease = (path: string, mark: ReleaseMark | null) =>
+  markMonitoringRelease(path, mark);
 const defaultLoadTasks = () => import("../shared/web-adapter").then((m) => m.listWebTasks());
 const defaultCancelTask = (taskId: string) => window.api.cancelTask(taskId);
+
+/** The folders a fix would move, read when the fix is opened. */
+function FolderFix({
+  path,
+  busy,
+  planFolders,
+  onMove,
+}: {
+  path: string;
+  busy: boolean;
+  planFolders: (path: string) => Promise<FolderPlan>;
+  onMove: (plan: FolderPlan) => Promise<void>;
+}) {
+  const [plan, setPlan] = React.useState<FolderPlan | null>(null);
+  const [problem, setProblem] = React.useState<string | null>(null);
+  // A finished move closes this panel, so a second look only follows a refusal.
+  const [refusals, setRefusals] = React.useState(0);
+  React.useEffect(() => {
+    let current = true;
+    planFolders(path).then(
+      (loaded) => current && setPlan(loaded),
+      (reason) => current && setProblem(reason instanceof Error ? reason.message : String(reason)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [path, planFolders, refusals]);
+  if (problem) {
+    return <p className="sr-field__static">The folder cannot be moved: {problem}.</p>;
+  }
+  if (!plan) return <p className="sr-field__static">Checking which folders would move…</p>;
+  const albums = plan.albums.length === 1 ? "1 album" : `${plan.albums.length} albums`;
+  return (
+    <div>
+      <p className="sr-field__static">
+        If the folder is wrong, move it. {albums} will move: {plan.albums.join(", ")}. The albums
+        waiting because of this folder are then tagged again.
+      </p>
+      <ul className="sr-release-fixes__moves" data-testid="release-folder-moves">
+        {plan.moves.map((move) => (
+          <li key={move.from} title={`${move.from} → ${move.to}`}>
+            {describeMove(move)}
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="sr-btn sr-btn--primary"
+        disabled={busy}
+        data-testid="release-move-folders"
+        onClick={() => void onMove(plan).then(() => setRefusals((count) => count + 1))}
+      >
+        Move {albums}
+      </button>
+    </div>
+  );
+}
+
+/** The fixes an operator can approve for one album waiting for review. */
+function ReleaseFixes({
+  release,
+  busy,
+  planFolders,
+  onMoveFolders,
+  onSetAlbumArtist,
+  onMark,
+}: {
+  release: MonitoredRelease;
+  busy: boolean;
+  planFolders: (path: string) => Promise<FolderPlan>;
+  onMoveFolders: (plan: FolderPlan) => Promise<void>;
+  onSetAlbumArtist: (value: string) => void;
+  onMark: (mark: ReleaseMark) => void;
+}) {
+  const { finding } = release;
+  const movable =
+    finding?.kind === "artistFolderMisspelt" ||
+    finding?.kind === "compilationInArtistFolder" ||
+    (finding?.kind === "albumArtistConflict" && Boolean(finding.folderRename));
+  return (
+    <div className="sr-release-fixes" data-testid="release-resolve-panel">
+      {movable && (
+        <FolderFix path={release.path} busy={busy} planFolders={planFolders} onMove={onMoveFolders} />
+      )}
+      {finding?.kind === "albumArtistConflict" && (
+        <div>
+          <p className="sr-field__static">
+            If the folder is right, replace the album artist “{finding.found.join("”, “")}” with “
+            {finding.expected}” on every track in it. The album is then tagged again.
+          </p>
+          <button
+            type="button"
+            className="sr-btn sr-btn--primary"
+            disabled={busy}
+            data-testid="release-set-album-artist"
+            onClick={() => onSetAlbumArtist(finding.expected)}
+          >
+            Set album artist to “{finding.expected}”
+          </button>
+        </div>
+      )}
+      <div>
+        <p className="sr-field__static">
+          If no catalogue lists this album, mark it. Background tagging then leaves it alone until
+          the mark is removed. Its files are not changed.
+        </p>
+        <div className="sr-release-fixes__marks">
+          <button
+            type="button"
+            className="sr-btn"
+            disabled={busy}
+            data-testid="release-mark-unofficial"
+            onClick={() => onMark("unofficial")}
+          >
+            Mark as unofficial
+          </button>
+          <button
+            type="button"
+            className="sr-btn"
+            disabled={busy}
+            data-testid="release-mark-stems"
+            onClick={() => onMark("stems")}
+          >
+            Mark as stems
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function MonitoringView({
   loadStatus = defaultLoadStatus,
@@ -164,6 +318,10 @@ export function MonitoringView({
   runNow = defaultRunNow,
   retryFailed = defaultRetryFailed,
   markReviewed = defaultMarkReviewed,
+  setAlbumArtist = defaultSetAlbumArtist,
+  planFolders = defaultPlanFolders,
+  moveFolders = defaultMoveFolders,
+  markRelease = defaultMarkRelease,
   loadTasks = defaultLoadTasks,
   cancelTask = defaultCancelTask,
   onOpenAlbum,
@@ -173,9 +331,12 @@ export function MonitoringView({
 }: MonitoringViewProps) {
   const [status, setStatus] = React.useState<MonitoringStatus | null>(null);
   const [releases, setReleases] = React.useState<MonitoredRelease[]>([]);
+  const [missingFolders, setMissingFolders] = React.useState(0);
   const [log, setLog] = React.useState<MonitoringLog | null>(null);
   const [source, setSource] = React.useState<MonitoringLogSource>("app");
   const [error, setError] = React.useState<string | null>(null);
+  /** The release whose fixes are open; one at a time, so an approval is never ambiguous. */
+  const [resolvingPath, setResolvingPath] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<{ message: string; failed?: boolean } | null>(null);
   const [refreshing, setRefreshing] = React.useState(true);
   const refreshRequest = React.useRef(0);
@@ -214,6 +375,7 @@ export function MonitoringView({
       if (request !== refreshRequest.current) return;
       setStatus(next);
       setReleases(monitored.releases);
+      setMissingFolders(monitored.missingFolders ?? 0);
       setError(null);
       setLastUpdated(new Date());
     } catch (reason) {
@@ -347,6 +509,49 @@ export function MonitoringView({
     [markReviewed, refresh],
   );
 
+  const resolveRelease = React.useCallback(
+    async (action: () => Promise<string>) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        const message = await action();
+        setResolvingPath(null);
+        setNotice({ message });
+        await refresh();
+      } catch (reason) {
+        setNotice({ message: reason instanceof Error ? reason.message : String(reason), failed: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+
+  const handleSetAlbumArtist = (path: string, value: string) =>
+    resolveRelease(async () => {
+      const { tracksWritten } = await setAlbumArtist(path, value);
+      const tracks = tracksWritten === 1 ? "1 track" : `${tracksWritten} tracks`;
+      return `Album artist set to “${value}” on ${tracks} of ${albumNameOf(path)}; it will be tagged again.`;
+    });
+
+  const handleMoveFolders = (path: string, plan: FolderPlan) =>
+    resolveRelease(async () => {
+      await moveFolders(path, plan);
+      const [first, ...others] = plan.moves;
+      const moved = others.length
+        ? `${plan.moves.length} albums to ${albumNameOf(first.to.slice(0, first.to.lastIndexOf("/")))}`
+        : describeMove(first);
+      return `Moved ${moved}; albums waiting because of the old folder will be tagged again.`;
+    });
+
+  const handleMarkRelease = (path: string, mark: ReleaseMark | null) =>
+    resolveRelease(async () => {
+      await markRelease(path, mark);
+      return mark
+        ? `${albumNameOf(path)} marked as ${MARK_LABEL[mark].toLowerCase()}; background tagging will leave it alone.`
+        : `Mark removed from ${albumNameOf(path)}.`;
+    });
+
   const runs = status?.recentRuns ?? [];
   const running = status?.running ?? [];
   const facets = React.useMemo(() => facetCounts(releases), [releases]);
@@ -358,7 +563,10 @@ export function MonitoringView({
   );
   const visibleReleases = shownReleases.slice(0, releaseLimit);
   const releaseActions = Boolean(
-    onOpenAlbum || visibleReleases.some((release) => release.status === "needs_review"),
+    onOpenAlbum ||
+      visibleReleases.some(
+        (release) => release.status === "needs_review" || release.status === "marked",
+      ),
   );
 
   const parsedLog = React.useMemo(() => parseLog(log?.lines ?? []), [log]);
@@ -738,6 +946,14 @@ export function MonitoringView({
               {filtersActive ? ` matching (${facetTotal} surveyed)` : " releases"}
             </p>
 
+            {missingFolders > 0 && (
+              <p className="sr-field__static sr-cell--muted" data-testid="release-missing-folders">
+                {missingFolders === 1
+                  ? "1 album folder no longer exists and is hidden."
+                  : `${missingFolders} album folders no longer exist and are hidden.`}
+              </p>
+            )}
+
             {facetTotal === 0 ? (
               <p className="sr-empty__body">
                 No release has been surveyed yet. The first background run or startup survey
@@ -760,62 +976,127 @@ export function MonitoringView({
                     </thead>
                     <tbody>
                       {visibleReleases.map((release) => (
-                        <tr key={release.path} data-testid="release-row">
-                          <td className="sr-release-identity">
-                            <span className="sr-release-name-wrap">
-                              <span
-                                role={onOpenAlbum ? "button" : undefined}
-                                tabIndex={onOpenAlbum ? 0 : undefined}
-                                className="sr-cell--primary"
-                                onClick={() => onOpenAlbum?.(release.path)}
-                                onKeyDown={(event) => {
-                                  if (!onOpenAlbum) return;
-                                  if (event.key === "Enter" || event.key === " ") {
-                                    event.preventDefault();
-                                    onOpenAlbum(release.path);
-                                  }
-                                }}
-                              >
-                                {albumNameOf(release.path)}
+                        <React.Fragment key={release.path}>
+                          <tr data-testid="release-row">
+                            <td className="sr-release-identity">
+                              <span className="sr-release-name-wrap">
+                                <span
+                                  role={onOpenAlbum ? "button" : undefined}
+                                  tabIndex={onOpenAlbum ? 0 : undefined}
+                                  className="sr-cell--primary"
+                                  onClick={() => onOpenAlbum?.(release.path)}
+                                  onKeyDown={(event) => {
+                                    if (!onOpenAlbum) return;
+                                    if (event.key === "Enter" || event.key === " ") {
+                                      event.preventDefault();
+                                      onOpenAlbum(release.path);
+                                    }
+                                  }}
+                                >
+                                  {albumNameOf(release.path)}
+                                </span>
+                                <span className="sr-cell--muted sr-release-path" title={release.path}>
+                                  {release.path}
+                                </span>
                               </span>
-                              <span className="sr-cell--muted sr-release-path" title={release.path}>
-                                {release.path}
-                              </span>
-                            </span>
-                          </td>
-                          <td className="sr-release-state">
-                            <span className={`sr-badge ${RELEASE_CLASS[release.status]}`}>
-                              {RELEASE_LABEL[release.status] ?? release.status}
-                            </span>
-                          </td>
-                          {releaseActions && (
-                            <td className="sr-release-actions">
-                              <div>
-                                {release.status === "needs_review" && (
-                                  <button
-                                    type="button"
-                                    className="sr-btn"
-                                    disabled={busy}
-                                    data-testid={`release-review-${release.path}`}
-                                    onClick={() => void handleMarkReviewed(release.path)}
-                                  >
-                                    Mark reviewed
-                                  </button>
-                                )}
-                                {onOpenAlbum && (
-                                  <button
-                                    type="button"
-                                    className="sr-btn"
-                                    data-testid={`release-open-${release.path}`}
-                                    onClick={() => onOpenAlbum(release.path)}
-                                  >
-                                    Open
-                                  </button>
-                                )}
-                              </div>
                             </td>
+                            <td className="sr-release-state">
+                              <span className={`sr-badge ${RELEASE_CLASS[release.status]}`}>
+                                {release.mark
+                                  ? MARK_LABEL[release.mark]
+                                  : (RELEASE_LABEL[release.status] ?? release.status)}
+                              </span>
+                              {release.status === "needs_review" && release.finding && (
+                                <span
+                                  className="sr-cell--muted sr-release-reason"
+                                  data-testid="release-finding"
+                                >
+                                  {findingLabel(release.finding)}
+                                </span>
+                              )}
+                              {release.status === "needs_review" &&
+                                release.reason &&
+                                !(release.finding && isLayoutReason(release.reason)) && (
+                                  <span
+                                    className="sr-cell--muted sr-release-reason"
+                                    data-testid="release-reason"
+                                    title={release.reason}
+                                  >
+                                    {reasonLabel(release.reason)}
+                                  </span>
+                                )}
+                            </td>
+                            {releaseActions && (
+                              <td className="sr-release-actions">
+                                <div>
+                                  {release.status === "needs_review" && (
+                                    <button
+                                      type="button"
+                                      className="sr-btn"
+                                      disabled={busy}
+                                      data-testid={`release-review-${release.path}`}
+                                      onClick={() => void handleMarkReviewed(release.path)}
+                                    >
+                                      Mark reviewed
+                                    </button>
+                                  )}
+                                  {release.status === "needs_review" && (
+                                    <button
+                                      type="button"
+                                      className="sr-btn"
+                                      aria-expanded={resolvingPath === release.path}
+                                      data-testid={`release-resolve-${release.path}`}
+                                      onClick={() =>
+                                        setResolvingPath((open) =>
+                                          open === release.path ? null : release.path,
+                                        )
+                                      }
+                                    >
+                                      Resolve…
+                                    </button>
+                                  )}
+                                  {release.status === "marked" && (
+                                    <button
+                                      type="button"
+                                      className="sr-btn"
+                                      disabled={busy}
+                                      data-testid={`release-unmark-${release.path}`}
+                                      onClick={() => void handleMarkRelease(release.path, null)}
+                                    >
+                                      Remove mark
+                                    </button>
+                                  )}
+                                  {onOpenAlbum && (
+                                    <button
+                                      type="button"
+                                      className="sr-btn"
+                                      data-testid={`release-open-${release.path}`}
+                                      onClick={() => onOpenAlbum(release.path)}
+                                    >
+                                      Open
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                          {resolvingPath === release.path && release.status === "needs_review" && (
+                            <tr>
+                              <td colSpan={3}>
+                                <ReleaseFixes
+                                  release={release}
+                                  busy={busy}
+                                  planFolders={planFolders}
+                                  onMoveFolders={(plan) => handleMoveFolders(release.path, plan)}
+                                  onSetAlbumArtist={(value) =>
+                                    void handleSetAlbumArtist(release.path, value)
+                                  }
+                                  onMark={(mark) => void handleMarkRelease(release.path, mark)}
+                                />
+                              </td>
+                            </tr>
                           )}
-                        </tr>
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>

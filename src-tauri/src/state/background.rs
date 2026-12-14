@@ -106,7 +106,7 @@ impl Default for BackgroundSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseHealth {
-    /// Core tags and a provider id are present.
+    /// Core tags, an album artist and a provider id are present.
     Healthy,
     /// Surveyed and incomplete; a run would pick it up.
     NeedsTagging,
@@ -118,6 +118,8 @@ pub enum ReleaseHealth {
     NeedsReview,
     /// A run failed on it.
     Failed,
+    /// The operator marked it as having no catalogue release to match.
+    Marked,
 }
 
 impl ReleaseHealth {
@@ -126,7 +128,7 @@ impl ReleaseHealth {
     /// A healthy release is deliberately excluded: a retry that included it
     /// would re-tag the whole library instead of the part that failed.
     pub fn is_retryable(self) -> bool {
-        !matches!(self, Self::Healthy | Self::Tagging)
+        !matches!(self, Self::Healthy | Self::Tagging | Self::Marked)
     }
 }
 

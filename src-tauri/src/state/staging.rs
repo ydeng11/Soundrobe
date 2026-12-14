@@ -22,8 +22,8 @@ use crate::staging::duplicates::{judge, Evidence, Held, Verdict};
 use crate::staging::import::{import_dir, index_library};
 use crate::staging::pipeline::{adopt, prepare_entry, scan_dir};
 use crate::staging::plan::{
-    detect_releases, plan, release_key, Decision, ItemStatus, LibraryRelease, Quality, Release,
-    ReleaseKey, ReviewReason,
+    destination, detect_releases, plan, release_key, Decision, ItemStatus, LibraryRelease, Quality,
+    Release, ReleaseKey, ReviewReason,
 };
 use crate::staging::{move_path, sanitize_component, Passwords, StagingError, Tools};
 use crate::state::events::EventBus;
@@ -1460,11 +1460,7 @@ impl StagingService {
             "nothing in this item can be approved",
         )?;
         let artist = record.artist.as_deref().expect("approvable has an artist");
-        let dest = self
-            .config
-            .target
-            .join(sanitize_component(artist))
-            .join(sanitize_component(&record.folder));
+        let dest = destination(&self.config.target, artist, &record.folder);
         match self.import_parked(id, host, &record.name, &dest).await {
             Ok(()) => Ok(dest),
             Err(ImportFailure::Exists) => {
@@ -1954,11 +1950,7 @@ impl StagingService {
             .artist
             .clone()
             .ok_or_else(|| "this release names no artist, so it cannot be imported".to_string())?;
-        let dest = self
-            .config
-            .target
-            .join(sanitize_component(&artist))
-            .join(sanitize_component(&record.folder));
+        let dest = destination(&self.config.target, &artist, &record.folder);
         let release = rescan(&parked, &record)?;
         let kept = record.kept.clone();
         self.update(id, host, |item| {
@@ -2022,11 +2014,7 @@ impl StagingService {
             .artist
             .clone()
             .ok_or_else(|| "this release names no artist, so it cannot be imported".to_string())?;
-        let dest = self
-            .config
-            .target
-            .join(sanitize_component(&artist))
-            .join(sanitize_component(&record.folder));
+        let dest = destination(&self.config.target, &artist, &record.folder);
         let release = rescan(&parked, &record)?;
         let detail = record.detail.clone().unwrap_or_default();
         self.update(id, host, |item| {
@@ -3403,6 +3391,42 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
                 "{folder}"
             );
         }
+    }
+
+    // The place shown before approval, the place it goes, and the place later
+    // copies are compared with have to be one place.
+    #[tokio::test]
+    async fn a_compilation_imports_under_compilations_and_its_next_copy_is_recognised() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        let drop_mix = |entry: &str, tags: &[(&str, &str)]| {
+            let folder = rig.staging.join(entry);
+            crate::staging::test_support::track_folder(&folder, 1, 16);
+            crate::staging::test_support::tag_flac(&folder.join("01.flac"), tags);
+        };
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let listed = |folder: &str| release_named(&service, folder)["detail"].to_string();
+
+        drop_mix("first", &[("ALBUMARTIST", "Various Artists"), ("ALBUM", "Cafe Mix")]);
+        pass(&service).await;
+        let dest = rig.music.join("Compilations/Cafe Mix");
+        assert!(listed("Cafe Mix").contains(&*dest.to_string_lossy()), "{}", listed("Cafe Mix"));
+        let id = item_of(&service, "Cafe Mix");
+        assert_eq!(service.approve(&id, None, &hosting.host(&noop)).await.unwrap(), dest);
+
+        drop_mix("second", &[("ALBUMARTIST", "VA"), ("ALBUM", "Cafe Mix"), ("DATE", "2001")]);
+        pass(&service).await;
+        let copy = release_named(&service, "2001 - Cafe Mix");
+        assert_eq!(copy["reason"], "duplicate-release", "{copy}");
+        assert_eq!(copy["kept"], dest.to_string_lossy().as_ref(), "{copy}");
+
+        let id = item_of(&service, "2001 - Cafe Mix");
+        service.keep_both(&id, None, &hosting.host(&noop)).await.unwrap();
+        let dest = rig.music.join("Compilations/2001 - Cafe Mix");
+        assert!(listed("2001 - Cafe Mix").contains(&*dest.to_string_lossy()));
+        assert_eq!(service.approve(&id, None, &hosting.host(&noop)).await.unwrap(), dest);
+        assert!(!rig.music.join("Various Artists").exists() && !rig.music.join("VA").exists());
     }
 
     #[tokio::test]

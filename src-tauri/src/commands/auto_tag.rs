@@ -12,6 +12,11 @@ use std::time::Duration;
 #[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::infra::text::{normalized_release_identity, release_annotation_pattern};
+use crate::state::library_layout::{
+    self, clean_folder_name, is_album_container, is_compilation_folder, usable_identity_hint,
+};
+pub(crate) use crate::state::library_layout::AlbumLayout;
 use crate::state::tasks::{TaskRegistry, TaskStatus};
 use crate::{
     commands::{
@@ -556,53 +561,6 @@ impl AlbumCandidate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum AlbumLayout {
-    Artist(String),
-    Compilation,
-    Unknown,
-}
-
-impl AlbumLayout {
-    fn folder_credit(&self) -> Option<&str> {
-        match self {
-            Self::Artist(artist) => Some(artist),
-            Self::Compilation => Some("Various Artists"),
-            Self::Unknown => None,
-        }
-    }
-}
-
-fn rooted_album_layout(library: &Path, album: &Path) -> AlbumLayout {
-    let Some(relative) = album.strip_prefix(library).ok() else {
-        return AlbumLayout::Unknown;
-    };
-    let mut parts = relative.iter();
-    let Some(category) = parts.next().and_then(|part| part.to_str()) else {
-        return AlbumLayout::Unknown;
-    };
-    let Some(album_or_wrapper) = parts.next().and_then(|part| part.to_str()) else {
-        return AlbumLayout::Unknown;
-    };
-    if is_album_container(category)
-        || (parts.next().is_some() && (!is_album_container(album_or_wrapper) || parts.next().is_some()))
-    {
-        return AlbumLayout::Unknown;
-    }
-    if is_compilation_folder(category) {
-        return AlbumLayout::Compilation;
-    }
-    usable_identity_hint(Some(clean_folder_name(category)))
-        .map(AlbumLayout::Artist)
-        .unwrap_or(AlbumLayout::Unknown)
-}
-
-fn is_album_container(name: &str) -> bool {
-    ["single", "singles", "albums", "keep"]
-        .iter()
-        .any(|container| name.eq_ignore_ascii_case(container))
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LookupRequest {
@@ -738,7 +696,7 @@ pub fn build_lookup_request(album_path: &Path) -> Result<LookupRequest, ApiError
     let layout = crate::state::library_authority::root_for_directory(identity_album_path)
         .ok()
         .and_then(|root| identity_album_path.canonicalize().ok()
-            .map(|album| rooted_album_layout(&root, &album)));
+            .map(|album| library_layout::classify(&root, &album)));
     let folder_artist_hint = match &layout {
         Some(AlbumLayout::Compilation) => Some("Compilations".into()),
         Some(AlbumLayout::Artist(name)) => Some(name.clone()),
@@ -843,30 +801,6 @@ fn non_empty(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn usable_identity_hint(value: Option<String>) -> Option<String> {
-    value.filter(|value| {
-        let normalized = normalized_release_identity(value);
-        !normalized.is_empty()
-            && !matches!(
-                normalized.as_str(),
-                "unknown"
-                    | "unknown artist"
-                    | "unknown album"
-                    | "untitled"
-                    | "no artist"
-                    | "no album"
-                    | "artist"
-                    | "album"
-                    | "tracks"
-                    | "audio"
-                    | "music"
-                    | "n a"
-                    | "none"
-                    | "null"
-            )
-    })
-}
-
 fn has_tagging_identity(request: &LookupRequest) -> bool {
     request.musicbrainz_album_id.is_some()
         || request.musicbrainz_artist_id.is_some()
@@ -948,27 +882,6 @@ fn clean_folder_album_hint(
         }
     }
     non_empty(value)
-}
-
-fn clean_folder_name(name: &str) -> String {
-    let mut cleaned = name.to_string();
-    cleaned = Regex::new(r"^\d{4}\s*[.-]\s*")
-        .expect("valid folder year prefix regex")
-        .replace(&cleaned, "")
-        .to_string();
-    cleaned = cleaned.replace(['《', '》', '「', '」', '【', '】', '[', ']'], "");
-    cleaned = Regex::new(
-        r"(?i)\s*(?:香港首版|台湾首版|引进版|日本版|欧版|美版|内地版|中国大陆版|大陆版|德国版|澳洲版|新加坡版|马来西亚版|韩版)\s*",
-    )
-    .expect("valid edition regex")
-    .replace_all(&cleaned, " ")
-    .to_string();
-    cleaned = Regex::new(r"(?i)\s*[,\-]?\s*(?:flac|mp3|wav|aac|ogg|m4a|wma|ape)(?:\s*分轨)?\s*$")
-        .expect("valid format suffix regex")
-        .replace(&cleaned, "")
-        .trim()
-        .to_string();
-    cleaned
 }
 
 pub fn parse_folder_album_evidence(
@@ -1078,27 +991,6 @@ pub fn parse_folder_album_evidence(
 
 fn is_compilation_category(name: &str) -> bool {
     matches!(name.trim().to_ascii_lowercase().as_str(), "compilation" | "compilations")
-}
-
-fn is_compilation_folder(name: &str) -> bool {
-    let normalized = Regex::new(r"[ _]+")
-        .expect("valid compilation whitespace regex")
-        .replace_all(name.trim(), " ")
-        .to_lowercase();
-    matches!(
-        normalized.as_str(),
-        "compilations"
-            | "compilation"
-            | "various artists"
-            | "various"
-            | "va"
-            | "soundtracks"
-            | "soundtrack"
-            | "ost"
-            | "samplers"
-            | "sampler"
-            | "christmas"
-    )
 }
 
 fn filename_track_number(stem: &str) -> Option<u32> {
@@ -2913,16 +2805,6 @@ fn provider_authority_decision(
     }
 }
 
-fn release_annotation_pattern() -> &'static Regex {
-    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(
-            r"(?i)[\[【(（][^\]】)）]*(?:edition|pressing|remaster|deluxe|explicit|digibook|shm(?:[- ]?cd)?|maxi[- ]?single|cd\s*\d+|disc\s*\d+|disk\s*\d+|日本|japan|精選|精选)[^\]】)）]*[\]】)）]",
-        )
-        .expect("valid release annotation regex")
-    })
-}
-
 fn can_keep_captured_deluxe_title(captured: &str, provider: &str) -> bool {
     static QUALIFIER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let captured = crate::infra::text::comparison_text(captured);
@@ -2939,28 +2821,6 @@ fn can_keep_captured_deluxe_title(captured: &str, provider: &str) -> bool {
                     .expect("valid edition qualifier regex")
             })
             .is_match(base)
-}
-
-fn normalized_release_identity(value: &str) -> String {
-    let prepared = crate::infra::text::comparison_text(value);
-    let without_annotations = release_annotation_pattern().replace_all(&prepared, " ");
-    Regex::new(r"(?i)\s+(?:cd|disc|disk)\s*\d+\s*$")
-        .expect("valid trailing disc suffix regex")
-        .replace_all(&without_annotations, " ")
-        .chars()
-        .filter(|character| !matches!(character, '\'' | '’' | '‘'))
-        .flat_map(char::to_lowercase)
-        .map(|character| {
-            if character.is_alphanumeric() || character.is_whitespace() {
-                character
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn has_cjk_text(value: &str) -> bool {
@@ -3828,6 +3688,10 @@ pub struct AutoTagRunResult {
     pub field_review: Vec<fields::FieldReviewResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
+    /// Set only when the run ended in review and the library layout looks
+    /// like the reason. Read-only: nothing is moved or retagged for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_finding: Option<super::auto_tag_layout::LayoutFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3856,6 +3720,7 @@ impl Default for AutoTagRunResult {
             written: 0,
             field_review: Vec::new(),
             reason_code: None,
+            layout_finding: None,
             diagnostics: Vec::new(),
             provider_attempts: Vec::new(),
             ai_status: None,
@@ -5424,7 +5289,9 @@ async fn resolve_album_with_sources(
     )
     .await?;
     if config.album_first_fallback {
-        return album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await;
+        let mut result = album_first::apply(album_path, &request, &evidence, config, services, cancelled, research_retry, result).await?;
+        super::auto_tag_layout::attach_finding(album_path, &request, &mut result);
+        return Ok(result);
     }
     // Accepted sibling core writes have new source hashes. Only a verified
     // writer receipt can bind later field research to that changed file.
@@ -5444,7 +5311,7 @@ async fn resolve_album_with_sources(
         }
     }
     finalize_album_coverage(&request, &mut result, cancelled.load(Ordering::Acquire));
-    let folder_credit = request.layout.as_ref().and_then(AlbumLayout::folder_credit);
+    let folder_credit = request.layout.as_ref().and_then(AlbumLayout::album_artist_credit);
     if result.outcome == AutoTagOutcome::NeedsReview
         && !cancelled.load(Ordering::Acquire)
     {
@@ -5578,6 +5445,7 @@ async fn resolve_album_with_sources(
     result.diagnostics.push(
         serde_json::json!({"stage":"configuration", "settings":diagnostic_configuration(config)}),
     );
+    super::auto_tag_layout::attach_finding(album_path, &request, &mut result);
     Ok(result)
 }
 
@@ -6706,6 +6574,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             written: 0,
             field_review: Vec::new(),
             reason_code: Some(reason_code.to_string()),
+            layout_finding: None,
             diagnostics: provider_diagnostics
                 .into_iter()
                 .chain(std::iter::once(serde_json::json!({"reason": reason})))
@@ -7042,6 +6911,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
         candidate: Some(candidate),
         written,
         reason_code: reason_code.map(str::to_string),
+        layout_finding: None,
         diagnostics: provider_diagnostics,
         provider_attempts,
         ai_status,
@@ -7117,13 +6987,14 @@ pub(crate) async fn complete_auto_tag_run(
     let saved = queue
         .run_exclusive_checked(async {
             tasks.with_running(run_id, |progress| {
-                data = worker.finish_with_evidence(
+                data = worker.finish_with_layout(
                     path,
                     run_id,
                     if applied { "completed" } else { "needs_review" },
                     result.reason_code.as_deref(),
                     result.authority.map(lookup_source_name),
                     &data,
+                    result.layout_flag(),
                 )?;
                 progress.status = status;
                 progress.progress = progress.total;
@@ -7825,6 +7696,17 @@ fn has_writable_track_fields(track: &TrackCandidate) -> bool {
         || track.musicbrainz_track_id.is_some()
 }
 
+/// The album artist the folder layout implies. Inside an enrolled library the
+/// layout is read from its root; elsewhere the album is taken to sit in an
+/// `{artist}/{album}` pair.
+fn folder_album_artist_credit(album_path: &Path) -> Option<String> {
+    let layout = match crate::state::library_authority::root_for_directory(album_path) {
+        Ok(root) => library_layout::classify(&root, &album_path.canonicalize().ok()?),
+        Err(_) => library_layout::classify(album_path.parent()?.parent()?, album_path),
+    };
+    layout.album_artist_credit().map(str::to_owned)
+}
+
 async fn apply_candidate_tags_reported(
     album_path: &Path,
     candidate: &AlbumCandidate,
@@ -7849,21 +7731,18 @@ async fn apply_candidate_tags_reported(
         crate::infra::bounded_eval::paired_event(serde_json::json!({"kind":"application_scope", "selectedIndices":selected, "clearTags":clear_tags}))
             .map_err(ApiError::Message)?;
     }
-    let fallback_artist = album_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
     let album_artists = if candidate.album_artists.is_empty() {
-        vec![fallback_artist.to_string()]
+        folder_album_artist_credit(album_path).into_iter().collect()
     } else {
         candidate.album_artists.clone()
     };
-    let album_artist = album_artists.join(" & ");
     let mut album_fields = serde_json::Map::new();
     insert_option(&mut album_fields, "album", &candidate.album);
-    album_fields.insert("albumArtist".into(), album_artist.into());
-    album_fields.insert("albumArtists".into(), serde_json::json!(album_artists));
+    // No provider credit and no layout credit: leave any existing album artist alone.
+    if !album_artists.is_empty() {
+        album_fields.insert("albumArtist".into(), album_artists.join(" & ").into());
+        album_fields.insert("albumArtists".into(), serde_json::json!(album_artists));
+    }
     // Only write year when the candidate has one; a missing year must not
     // remove an existing YEAR tag (insert_option would emit `null` → Patch::Null).
     let content_only = candidate.verification.as_deref() == Some("album_content");
@@ -12041,6 +11920,65 @@ mod tests {
         assert_eq!(first.title.as_deref(), Some("First"));
         assert_eq!(second.title.as_deref(), Some("Second"));
         assert_eq!(second.artist.as_deref(), Some("Album Artist feat. Guest"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A provider match that names no album artist must credit the library's
+    /// artist folder (or Various Artists under Compilations), never a wrapper
+    /// folder that happens to be the album's parent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn candidate_without_album_artist_takes_the_credit_from_the_library_layout() {
+        let root = temp_root();
+        let library = root.join("Library");
+        let queue = crate::state::write_queue::WriteQueue::default();
+        let candidate = AlbumCandidate {
+            album: Some("Canonical Album".into()),
+            tracks: vec![track("First", "Performer")],
+            source: LookupSource::Musicbrainz,
+            ..AlbumCandidate::default()
+        };
+        let albums = [
+            ("Enya/Singles/Orinoco Flow", Some("Enya")),
+            ("Compilations/TV OST", Some("Various Artists")),
+            ("Enya/Watermark/CD1", Some("Enya")),
+            // No layout credit: the fixture's own album artist is left alone.
+            ("Loose Album", Some("Corpus Album Artist")),
+        ];
+        for (relative, _) in albums {
+            let album = library.join(relative);
+            fs::create_dir_all(&album).unwrap();
+            fs::copy(corpus_mp3(), album.join("01.mp3")).unwrap();
+        }
+        crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
+        for (relative, expected) in albums {
+            let album = library.join(relative);
+            apply_candidate_tags(&album, &candidate, &queue).await.unwrap();
+            let tags = crate::commands::tracks::read_track_metadata(&album.join("01.mp3")).unwrap();
+            assert_eq!(tags.album_artist.as_deref(), expected, "{relative}");
+            assert_eq!(tags.album.as_deref(), Some("Canonical Album"), "{relative}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Outside an enrolled library the artist folder is still the best credit.
+    #[tokio::test]
+    async fn candidate_without_album_artist_credits_the_artist_folder_outside_a_library() {
+        let root = temp_root();
+        let album = root.join("Enya/Watermark");
+        fs::create_dir_all(&album).unwrap();
+        fs::copy(corpus_mp3(), album.join("01.mp3")).unwrap();
+        let candidate = AlbumCandidate {
+            album: Some("Watermark".into()),
+            tracks: vec![track("First", "Enya")],
+            source: LookupSource::Musicbrainz,
+            ..AlbumCandidate::default()
+        };
+        apply_candidate_tags(&album, &candidate, &crate::state::write_queue::WriteQueue::default())
+            .await
+            .unwrap();
+        let tags = crate::commands::tracks::read_track_metadata(&album.join("01.mp3")).unwrap();
+        assert_eq!(tags.album_artist.as_deref(), Some("Enya"));
         fs::remove_dir_all(root).unwrap();
     }
 

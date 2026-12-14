@@ -438,4 +438,27 @@ mod tests {
         assert!(index.contains_key(&release_key("George Michael", "Listen Without Prejudice")));
         assert_eq!(index.len(), 2, "{index:?}");
     }
+
+    // A compilation the library holds must be found wherever it was filed,
+    // under this layout or the older artist folder, or a second copy imports.
+    #[test]
+    fn the_library_index_finds_compilations_by_any_of_their_names() {
+        let dir = TempDir::new();
+        let tagged = dir.join("Compilations/Cafe Mix");
+        track_folder(&tagged, 1, 16);
+        tag_flac(&tagged.join("01.flac"), &[("ALBUMARTIST", "VA"), ("ALBUM", "Cafe Mix")]);
+        track_folder(&dir.join("Compilations/Untagged Mix"), 1, 16);
+        track_folder(&dir.join("Various Artists/Older Mix"), 1, 16);
+        track_folder(&dir.join("George Michael/Faith"), 1, 16);
+
+        let index = index_library(
+            dir.path(),
+            &HashSet::from([release_key("Various Artists", "").artist]),
+        )
+        .unwrap();
+        for album in ["Cafe Mix", "Untagged Mix", "Older Mix"] {
+            assert!(index.contains_key(&release_key("Various Artists", album)), "{album}: {index:?}");
+        }
+        assert_eq!(index.len(), 3, "{index:?}");
+    }
 }

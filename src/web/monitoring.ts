@@ -15,13 +15,16 @@
  */
 
 import type {
+  FolderMove,
   BackgroundRun,
   RunFileCoverage,
   BackgroundRunItem,
   BackgroundRunStatus,
   BackgroundRunTrigger,
+  LayoutFinding,
   MonitoredRelease,
   ReleaseHealthStatus,
+  ReleaseMark,
 } from "../shared/web-adapter";
 
 export const RELEASE_LABEL: Record<ReleaseHealthStatus, string> = {
@@ -31,6 +34,12 @@ export const RELEASE_LABEL: Record<ReleaseHealthStatus, string> = {
   tagging: "Tagging",
   needs_review: "Needs review",
   failed: "Failed",
+  marked: "Marked",
+};
+
+export const MARK_LABEL: Record<ReleaseMark, string> = {
+  unofficial: "Unofficial",
+  stems: "Stems",
 };
 
 export const RELEASE_CLASS: Record<ReleaseHealthStatus, string> = {
@@ -40,6 +49,7 @@ export const RELEASE_CLASS: Record<ReleaseHealthStatus, string> = {
   tagging: "sr-badge--info",
   needs_review: "sr-badge--warning",
   failed: "sr-badge--danger",
+  marked: "sr-badge--muted",
 };
 
 export const RUN_STATUS_LABEL: Record<BackgroundRunStatus, string> = {
@@ -63,6 +73,82 @@ export const TRIGGER_LABEL: Record<BackgroundRunTrigger, string> = {
   manual: "Manual",
   watch: "Watched folder",
 };
+
+/**
+ * Plain-English wording for the reason codes the tagger records when an album
+ * waits for review. Unknown codes fall back to the raw code in `reasonLabel`.
+ */
+const REASON_LABEL: Record<string, string> = {
+  verified_track_core: "Track titles/artists verified; edition unresolved",
+  partial_collection: "Folder holds only part of the matched release",
+  provider_incomplete: "Catalogue search did not finish; it can be resumed",
+  provider_retryable: "Catalogue lookup failed; will retry",
+  provider_retry_scheduled: "Catalogue did not answer; a retry is scheduled",
+  provider_retry_exhausted: "Catalogue lookup kept failing; retries used up",
+  provider_unavailable: "Catalogue service was unavailable",
+  recording_conflict: "Recordings disagree with the catalogue match",
+  recording_identity: "A recording could not be identified with confidence",
+  duplicate_metadata_conflict: "Duplicate tracks carry conflicting metadata",
+  provider_credit_conflict: "Catalogue credits conflict with the file tags",
+  ambiguous_edition: "More than one edition matches",
+  edition_unresolved: "Could not tell which edition this is",
+  provider_left_gaps: "Catalogue match left some fields empty",
+  missing_identity: "Tracks lack the identity needed to match them",
+  ai_validation_failed: "AI suggestion failed validation",
+  ai_circuit_open: "AI lookups paused after repeated failures",
+  discovery_budget_limited: "Research stopped at its time or request budget",
+  ai_fallback: "AI-suggested values need review",
+  interrupted_checkpoint: "A run was interrupted before this album finished",
+  artist_folder_misspelt: "Artist folder may be misspelt",
+  compilation_in_artist_folder: "Compilation filed under an artist folder",
+  album_artist_conflict: "Album artist tags disagree with the folder",
+  unplaceable_path: "The folder's position in the library does not say who the album artist is",
+};
+
+/** The sentence for a layout finding, naming the folder and names involved. */
+export function findingLabel(finding: LayoutFinding): string {
+  switch (finding.kind) {
+    case "artistFolderMisspelt":
+      return `Artist folder "${finding.folder}" may be misspelt; the catalogue says "${finding.providerArtist}"`;
+    case "compilationInArtistFolder":
+      return `Compilation filed under the artist folder "${finding.folderArtist}"`;
+    case "albumArtistConflict": {
+      // "Various Artists" is the Compilations credit, not a folder's name.
+      const place =
+        finding.expected === "Various Artists"
+          ? "the Compilations folder"
+          : `the folder "${finding.expected}"`;
+      return `Album artist tags (${finding.found.join(", ")}) disagree with ${place}`;
+    }
+    case "unplaceablePath":
+      return REASON_LABEL.unplaceable_path;
+  }
+}
+
+/** A move without the part of the path both places share. */
+export function describeMove({ from, to }: FolderMove): string {
+  const source = from.split("/");
+  const target = to.split("/");
+  const shared = source.findIndex((part, index) => part !== target[index]);
+  return `${source.slice(shared).join("/")} → ${target.slice(shared).join("/")}`;
+}
+
+const LAYOUT_REASONS = new Set([
+  "artist_folder_misspelt",
+  "compilation_in_artist_folder",
+  "album_artist_conflict",
+  "unplaceable_path",
+]);
+
+/** Whether a reason code only names a layout finding's kind. */
+export function isLayoutReason(code: string): boolean {
+  return LAYOUT_REASONS.has(code);
+}
+
+/** The label for a worker reason code, or the code itself when it has none. */
+export function reasonLabel(code: string): string {
+  return REASON_LABEL[code] ?? code;
+}
 
 /**
  * The releases of a run an operator can still do something about.
@@ -98,7 +184,8 @@ export function describeRunItems(run: BackgroundRun): string {
  * supplied the tags, or both. Absent for a release that simply worked.
  */
 export function describeRunItemReason(item: BackgroundRunItem): string {
-  const reason = item.reason === "verified_track_core" ? "Track titles/artists verified; edition unresolved" : item.reason;
+  const reason =
+    item.reason === "verified_track_core" ? REASON_LABEL.verified_track_core : item.reason;
   const parts = [reason, item.authority ? `via ${item.authority}` : null].filter(
     (part): part is string => Boolean(part),
   );
@@ -116,6 +203,7 @@ const RELEASE_FACET_ORDER: ReleaseHealthStatus[] = [
   "needs_tagging",
   "tagging",
   "healthy",
+  "marked",
 ];
 
 const MINUTE = 60_000;

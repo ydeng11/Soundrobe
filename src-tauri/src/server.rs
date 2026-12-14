@@ -50,12 +50,15 @@ use crate::commands::configuration::test_llm_connection_at;
 use crate::commands::covers::{
     download_album_artwork_at, download_artist_artwork_at, remote_client, ArtistArtResult,
 };
+use crate::commands::auto_tag_layout::LayoutFinding;
+use crate::commands::layout_move::{self, FolderPlan};
 use crate::commands::dataset::dataset_status_at;
 use crate::commands::lyrics::{download_album_lyrics_at, fetch_lyrics_at, resolve_lyrics_base_url};
 use crate::commands::mutations::{
     batch_write_with_readback, delete_files_queued, rename_track_queued,
     write_extra_tags_batch_with_readback, write_extra_tags_with_readback,
-    write_track_with_readback, ExtraTagBatchUpdate, ExtraTagUpdate, TrackPatch, TrackUpdate,
+    write_track_with_readback, ExtraTagBatchUpdate, ExtraTagUpdate, Patch, StringList, TrackPatch,
+    TrackUpdate,
 };
 use crate::commands::organizer::{sort_by_album_guarded, SortByAlbumOptions};
 use crate::commands::tracks::{
@@ -88,7 +91,7 @@ use crate::state::{
     sqlite::CacheState,
     staging::{StagingConfig, StagingHost, StagingService},
     tasks::{TaskProgress, TaskRegistry, TaskStatus},
-    worker::WorkerStore,
+    worker::{LayoutFlag, ReleaseMark, WorkerStore},
     write_queue::WriteQueue,
 };
 
@@ -290,6 +293,10 @@ fn release_is_healthy(path: &Path) -> Result<bool, String> {
                     .as_deref()
                     .is_some_and(|value| !value.trim().is_empty());
             has_identity
+                && track
+                    .album_artist
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
                 && (track
                     .musicbrainz_album_id
                     .as_deref()
@@ -396,6 +403,13 @@ fn run_trigger_name(trigger: RunTrigger) -> &'static str {
     }
 }
 
+/// Drop albums the operator marked as having no catalogue release to match.
+fn without_marked(state: &ServerState, mut albums: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let marks = state.worker.release_marks()?;
+    albums.retain(|album| !marks.contains_key(album));
+    Ok(albums)
+}
+
 /// Enqueue one background request durably, then start it immediately when the
 /// single auto-tag operation is available. A busy operation leaves accepted
 /// albums pending for the next scheduler pass rather than dropping them.
@@ -406,6 +420,10 @@ fn start_background_run_for(
 ) -> Result<String, String> {
     if albums.is_empty() {
         return Err("no directories are available for background tagging".to_string());
+    }
+    let albums = without_marked(state, albums)?;
+    if albums.is_empty() {
+        return Err("every requested album is marked as unofficial or stems".to_string());
     }
     let albums = state.worker.enqueue(&albums, run_trigger_name(trigger))?;
     if albums.is_empty() {
@@ -577,6 +595,13 @@ fn start_background_batch(
         for (index, album) in albums.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
                 break;
+            }
+            // Marked after this run took the album.
+            if worker
+                .release_marks()
+                .is_ok_and(|marks| marks.contains_key(album))
+            {
+                continue;
             }
             let key = album.to_string_lossy().into_owned();
             let name = album
@@ -768,6 +793,10 @@ fn start_background_batch(
                         .iter()
                         .any(|attempt| attempt.retryable)
             });
+            // A run that errored diagnosed nothing.
+            let layout = result
+                .as_ref()
+                .map_or(LayoutFlag::Keep, |result| result.layout_flag());
             let completion = guarded_background_completion(
                 &queue,
                 &worker,
@@ -794,15 +823,17 @@ fn start_background_batch(
                                 retry_after,
                                 authority.as_deref(),
                                 &evidence,
+                                layout,
                             )
                         } else {
-                            worker.finish_with_evidence(
+                            worker.finish_with_layout(
                                 album,
                                 &run_id,
                                 worker_status,
                                 reason.as_deref(),
                                 authority.as_deref(),
                                 &evidence,
+                                layout,
                             )
                         }
                     })
@@ -1037,6 +1068,7 @@ fn start_background_library_tagging(state: ServerState) {
             tracing::error!(%error, "background tagging disabled because durable state is unavailable");
             return;
         }
+        reconnect_renamed_folders(&state).await;
         // Record what every covered release looks like before touching
         // anything, so Monitoring can show which ones need tagging even when a
         // run has nothing to do.
@@ -1089,6 +1121,7 @@ fn start_background_library_tagging(state: ServerState) {
             tokio::time::sleep(BACKGROUND_POLL).await;
             let now = wall_clock(local_now());
             spawn_staging_pass(&state, None);
+            reconnect_renamed_folders(&state).await;
 
             if state.background.settings().enabled
                 && state
@@ -1876,6 +1909,34 @@ struct MonitoringReviewRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetAlbumArtistRequest {
+    album_path: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FolderPlanRequest {
+    album_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MoveFoldersRequest {
+    album_path: String,
+    plan: FolderPlan,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MarkReleaseRequest {
+    album_path: String,
+    /// `null` takes the mark off.
+    mark: Option<ReleaseMark>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct MonitoringLogsRequest {
     source: Option<String>,
     lines: Option<usize>,
@@ -1945,40 +2006,284 @@ async fn background_status(state: &ServerState) -> serde_json::Value {
 
 /// Per-release tagging state, newest survey plus durable review flags.
 async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, String> {
-    let review_paths = match state.worker.actionable_review_paths() {
-        Ok(paths) => paths,
+    reconnect_renamed_folders(state).await;
+    let reviews = match state.worker.actionable_reviews() {
+        Ok(reviews) => reviews,
         Err(error) => return Err(format!("durable worker review state unavailable: {error}")),
+    };
+    let marks = match state.worker.release_marks() {
+        Ok(marks) => marks,
+        Err(error) => return Err(format!("durable release marks unavailable: {error}")),
+    };
+    // A review row whose folder is gone cannot be acted on; count it rather
+    // than list it. The worker row itself is left untouched.
+    let mut missing_folders = 0;
+    let mut review_reasons = HashMap::new();
+    for review in reviews {
+        if marks.contains_key(&review.path) {
+            continue;
+        }
+        if review.path.is_dir() {
+            review_reasons.insert(review.path.to_string_lossy().into_owned(), review);
+        } else {
+            missing_folders += 1;
+        }
     }
-    .into_iter()
-    .map(|path| path.to_string_lossy().into_owned())
-    .collect::<HashSet<_>>();
     let health = state.health.read().await;
     let mut known = HashSet::new();
     let mut releases = health
         .iter()
         .map(|(path, status)| {
             known.insert(path.clone());
-            let status = if review_paths.contains(path) {
+            if let Some(mark) = marks.get(Path::new(path)) {
+                return marked_entry(path, *mark);
+            }
+            let status = if review_reasons.contains_key(path) {
                 ReleaseHealth::NeedsReview
             } else {
                 *status
             };
-            serde_json::json!({
-                "path": path,
-                "status": status,
-            })
+            release_entry(path, status, review_reasons.get(path))
         })
         .collect::<Vec<_>>();
-    for path in review_paths {
+    for (path, review) in &review_reasons {
         if known.insert(path.clone()) {
-            releases.push(serde_json::json!({
-                "path": path,
-                "status": ReleaseHealth::NeedsReview,
-            }));
+            releases.push(release_entry(path, ReleaseHealth::NeedsReview, Some(review)));
+        }
+    }
+    for (path, mark) in &marks {
+        let key = path.to_string_lossy().into_owned();
+        if path.is_dir() && known.insert(key.clone()) {
+            releases.push(marked_entry(&key, *mark));
         }
     }
     releases.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
-    Ok(serde_json::json!({ "releases": releases }))
+    Ok(serde_json::json!({ "releases": releases, "missingFolders": missing_folders }))
+}
+
+/// The row of a marked release. The mark is the operator's last word, so it
+/// stands over whatever the survey or a later run says.
+fn marked_entry(path: &str, mark: ReleaseMark) -> serde_json::Value {
+    serde_json::json!({ "path": path, "status": ReleaseHealth::Marked, "mark": mark })
+}
+
+/// An album folder named by a request, confined to the mounted libraries.
+fn resolve_album_folder(state: &ServerState, path: &str) -> Result<PathBuf, Box<Response>> {
+    let roots = state.libraries.as_ref().map_err(|_| {
+        Box::new(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "library roots unavailable",
+        ))
+    })?;
+    let album = roots
+        .resolve_path(Path::new(path))
+        .map_err(|error| Box::new(scan_path_error(error)))?
+        .path;
+    if !album.is_dir() {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "album path not found",
+        )));
+    }
+    Ok(album)
+}
+
+async fn refresh_release_health(state: &ServerState, album: &Path) {
+    let status = match release_is_healthy(album) {
+        Ok(true) => ReleaseHealth::Healthy,
+        Ok(false) => ReleaseHealth::NeedsTagging,
+        Err(_) => ReleaseHealth::Unreadable,
+    };
+    state
+        .health
+        .write()
+        .await
+        .insert(album.to_string_lossy().into_owned(), status);
+}
+
+/// The layout finding still open for `album`, if any.
+fn open_layout_finding(state: &ServerState, album: &Path) -> Result<Option<LayoutFinding>, String> {
+    Ok(state
+        .worker
+        .actionable_reviews()?
+        .into_iter()
+        .find(|review| review.path == album)
+        .and_then(|review| serde_json::from_value(review.detail?).ok()))
+}
+
+fn plan_folder_fix(state: &ServerState, album: &Path) -> Result<FolderPlan, String> {
+    let finding = open_layout_finding(state, album)?
+        .ok_or("this album's finding has changed; refresh and review it again")?;
+    layout_move::plan(album, &finding)
+}
+
+/// Move the folders of the plan the operator approved, then send the albums
+/// whose folder was the problem back for tagging. The plan is worked out again
+/// first: anything that changed since the preview was not approved.
+async fn move_approved_folders(state: &ServerState, album: &Path, approved: FolderPlan) -> Response {
+    let _lease = match state.write_queue.admit_album(album) {
+        Ok(lease) => lease,
+        Err(error) => return error_response(StatusCode::CONFLICT, error.to_string()),
+    };
+    let (worker, plan) = (state.worker.clone(), approved.clone());
+    let moved = state
+        .write_queue
+        .run_exclusive_checked(async {
+            if plan_folder_fix(state, album)? != approved {
+                return Err("the folders have changed since the preview; review it again".into());
+            }
+            crate::state::write_queue::spawn_write_blocking(move || layout_move::apply(&worker, &plan))
+                .await
+                .map_err(|error| error.to_string())?
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|moved| moved);
+    if let Err(error) = moved {
+        return error_response(StatusCode::CONFLICT, &error);
+    }
+    match follow_moved_folders(state, &approved).await {
+        Ok(()) => Json(serde_json::json!({ "path": approved.destination(album) })).into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the folders were moved, but not sent back for tagging: {error}"),
+        ),
+    }
+}
+
+/// Bring the survey and the open findings in line with folders that moved. A
+/// finding in one of them describes its old place, so it is dropped and the
+/// album is queued to be checked again.
+async fn follow_moved_folders(state: &ServerState, moved: &FolderPlan) -> Result<(), String> {
+    {
+        let mut health = state.health.write().await;
+        *health = health
+            .drain()
+            .map(|(path, status)| {
+                let path = moved.destination(Path::new(&path));
+                (path.to_string_lossy().into_owned(), status)
+            })
+            .collect();
+    }
+    let stale = state
+        .worker
+        .actionable_reviews()?
+        .into_iter()
+        .filter(|review| review.detail.is_some())
+        .map(|review| review.path)
+        .filter(|path| moved.moves.iter().any(|step| path.starts_with(&step.to)))
+        .collect::<Vec<_>>();
+    for path in &stale {
+        state.worker.settle_layout_finding(path)?;
+    }
+    for path in state.worker.enqueue(&stale, "manual")? {
+        refresh_release_health(state, &path).await;
+    }
+    Ok(())
+}
+
+/// Let the records of artist folders renamed outside the app follow them.
+/// Runs before anything queues albums: an album queued under its new name has
+/// a record of its own there, and the old ones could no longer be matched.
+async fn reconnect_renamed_folders(state: &ServerState) {
+    let Ok(libraries) = &state.libraries else { return };
+    for library in libraries.roots() {
+        let (worker, path) = (state.worker.clone(), PathBuf::from(&library.path));
+        let followed = tokio::task::spawn_blocking(move || layout_move::reconnect(&worker, &path))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        let followed = match followed {
+            Ok(followed) if followed.moves.is_empty() => continue,
+            Ok(followed) => followed,
+            Err(error) => {
+                // Asked on every poll, and a disk can stay unplugged for days.
+                tracing::debug!(library = %library.path, %error, "renamed folders could not be checked");
+                continue;
+            }
+        };
+        if let Err(error) = follow_moved_folders(state, &followed).await {
+            tracing::warn!(library = %library.path, %error, "albums in a renamed folder were not sent back for tagging");
+        }
+    }
+}
+
+/// Write the album artist the operator approved to every track, then send the
+/// album back for tagging. Only the value named by the album's open finding is
+/// accepted: the page may be older than the finding.
+async fn set_approved_album_artist(state: &ServerState, album: &Path, value: String) -> Response {
+    let approved = match open_layout_finding(state, album) {
+        Ok(finding) => matches!(
+            finding,
+            Some(LayoutFinding::AlbumArtistConflict { expected, .. }) if expected == value
+        ),
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    };
+    if !approved {
+        return error_response(
+            StatusCode::CONFLICT,
+            "this album's finding has changed; refresh and review it again",
+        );
+    }
+    let tracks = match read_album(album) {
+        Ok(album) => album.tracks,
+        Err(error) => return media_error(error),
+    };
+    let updates = tracks
+        .into_iter()
+        .map(|track| TrackUpdate {
+            path: track.path,
+            fields: TrackPatch {
+                album_artist: Patch::Value(value.clone()),
+                album_artists: Patch::Value(StringList::Many(vec![value.clone()])),
+                ..TrackPatch::default()
+            },
+        })
+        .collect::<Vec<_>>();
+    let total = updates.len();
+    let sink = Some(Arc::new(state.events.clone()) as Arc<dyn crate::state::events::EventSink>);
+    let written = match batch_write_with_readback(&state.write_queue, updates, sink).await {
+        Ok(written) => written,
+        Err(error) => return media_error(error),
+    };
+    if let Some(failure) = written.failures.first() {
+        // The finding stays open, so the same action can be repeated.
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "{} of {total} tracks were not updated: {}",
+                written.failures.len(),
+                failure.error
+            ),
+        );
+    }
+    if let Err(error) = state
+        .worker
+        .settle_layout_finding(album)
+        .and_then(|()| state.worker.enqueue(&[album.to_path_buf()], "manual"))
+    {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
+    refresh_release_health(state, album).await;
+    Json(serde_json::json!({ "path": album, "tracksWritten": total })).into_response()
+}
+
+/// One monitoring row; `reason` is omitted unless the worker knows one, and
+/// `finding` unless a layout finding is open for the album.
+fn release_entry(
+    path: &str,
+    status: ReleaseHealth,
+    review: Option<&crate::state::worker::ActionableReview>,
+) -> serde_json::Value {
+    let mut entry = serde_json::json!({ "path": path, "status": status });
+    if let Some(review) = review {
+        if let Some(reason) = &review.reason {
+            entry["reason"] = serde_json::json!(reason);
+        }
+        if let Some(detail) = &review.detail {
+            entry["finding"] = detail.clone();
+        }
+    }
+    entry
 }
 
 /// The newest `auto-tag-debug-*.log`, which is the file the desktop and server
@@ -2036,6 +2341,10 @@ fn supported_web_command(command: &str) -> bool {
             | "monitoring:status"
             | "monitoring:releases"
             | "monitoring:mark-reviewed"
+            | "monitoring:mark-release"
+            | "monitoring:set-album-artist"
+            | "monitoring:folder-plan"
+            | "monitoring:move-folders"
             | "monitoring:logs"
             | "library:list-roots"
             | "library:scan"
@@ -3307,10 +3616,13 @@ async fn command(
             Ok(runs) => Json(runs).into_response(),
             Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error),
         },
-        "background:run-now" => match start_background_run(&state, RunTrigger::Manual) {
-            Ok(task_id) => Json(serde_json::json!({ "taskId": task_id })).into_response(),
-            Err(error) => error_response(StatusCode::CONFLICT, &error),
-        },
+        "background:run-now" => {
+            reconnect_renamed_folders(&state).await;
+            match start_background_run(&state, RunTrigger::Manual) {
+                Ok(task_id) => Json(serde_json::json!({ "taskId": task_id })).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, &error),
+            }
+        }
         "background:retry-failed" => {
             let request = match decode_command_payload::<BackgroundRetryRequest>(payload) {
                 Ok(request) => request,
@@ -3333,7 +3645,12 @@ async fn command(
             let Some(run) = run else {
                 return error_response(StatusCode::NOT_FOUND, "no background run to retry");
             };
-            let albums = retryable_albums(run);
+            let albums = match without_marked(&state, retryable_albums(run)) {
+                Ok(albums) => albums,
+                Err(error) => {
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+                }
+            };
             if albums.is_empty() {
                 return error_response(
                     StatusCode::BAD_REQUEST,
@@ -3406,6 +3723,69 @@ async fn command(
                 "reviewed": true,
             }))
             .into_response()
+        }
+        "monitoring:mark-release" => {
+            let request = match decode_command_payload::<MarkReleaseRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            let saved = match request.mark {
+                Some(mark) => state.worker.mark_release(&album, mark),
+                None => state.worker.unmark_release(&album),
+            };
+            if let Err(error) = saved {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+            }
+            refresh_release_health(&state, &album).await;
+            Json(serde_json::json!({ "path": album, "mark": request.mark })).into_response()
+        }
+        "monitoring:set-album-artist" => {
+            let request = match decode_command_payload::<SetAlbumArtistRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            set_approved_album_artist(&state, &album, request.value).await
+        }
+        "monitoring:folder-plan" => {
+            let request = match decode_command_payload::<FolderPlanRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            match plan_folder_fix(&state, &album) {
+                Ok(plan) => Json(plan).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, &error),
+            }
+        }
+        "monitoring:move-folders" => {
+            let request = match decode_command_payload::<MoveFoldersRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            move_approved_folders(&state, &album, request.plan).await
         }
         "monitoring:logs" => {
             let request = match decode_command_payload::<MonitoringLogsRequest>(payload) {
@@ -3906,7 +4286,9 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "volume:probe-write"
         | "volume:probe-write-real"
         | "debug:set-mode"
-        | "album:search-apply-candidate" => Some(OperationKind::Mutation),
+        | "album:search-apply-candidate"
+        | "monitoring:set-album-artist"
+        | "monitoring:move-folders" => Some(OperationKind::Mutation),
         _ => None,
     }
 }
@@ -6764,6 +7146,15 @@ mod tests {
             operation_kind(&Method::POST, "/api/v1/commands/album:auto-tag"),
             Some(OperationKind::AutoTag)
         );
+        // It rewrites tags, so it must not run beside a tagging run.
+        assert_eq!(
+            operation_kind(&Method::POST, "/api/v1/commands/monitoring:set-album-artist"),
+            Some(OperationKind::Mutation)
+        );
+        assert_eq!(
+            operation_kind(&Method::POST, "/api/v1/commands/monitoring:move-folders"),
+            Some(OperationKind::Mutation)
+        );
         assert_eq!(
             operation_kind(&Method::POST, "/api/v1/commands/assistant:cancel"),
             None
@@ -7977,6 +8368,316 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// `Kean/Live` in an enrolled library, tagged as Keane's: the folder and
+    /// the album artist tag disagree.
+    async fn misfiled_album(root: &Path) -> PathBuf {
+        let library = root.join("Library");
+        let album = library.join("Kean/Live");
+        fs::create_dir_all(&album).unwrap();
+        crate::state::library_authority::nominate(&library, Uuid::new_v4()).unwrap();
+        let file = album.join("01.mp3");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../test/fixtures/tauri/media-corpus/minimal.mp3"),
+            &file,
+        )
+        .unwrap();
+        let patch = serde_json::from_value(json!({"title":"Song", "artist":"Keane", "album":"Live", "albumArtist":"Keane", "albumArtists":["Keane"], "trackNumber":1, "trackTotal":1})).unwrap();
+        crate::commands::mutations::write_track_with_readback(&WriteQueue::default(), file, patch)
+            .await
+            .unwrap();
+        fs::canonicalize(album).unwrap()
+    }
+
+    // Scheduled runs are how almost every album is tagged. A finding that only
+    // the single-album command stored would never reach the operator.
+    #[tokio::test]
+    async fn a_background_run_stores_the_layout_finding_it_made() {
+        let root = std::env::temp_dir().join(format!("soundrobe-bg-layout-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let stub = StubProvider::start();
+        let state = smoke_state(&root, &stub.base);
+        let album = misfiled_album(&root).await;
+
+        let task_id =
+            start_background_run_for(&state, RunTrigger::Manual, vec![album.clone()]).unwrap();
+        await_task(&state, &task_id).await;
+
+        let reviews = state.worker.actionable_reviews().unwrap();
+        assert_eq!(reviews.len(), 1, "{reviews:?}");
+        assert_eq!(
+            reviews[0].detail,
+            Some(json!({"kind":"albumArtistConflict","expected":"Kean","found":["Keane"]})),
+            "{reviews:?}"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The app without its startup sweep, which would tag the fixtures.
+    fn quiet_router(config: ServerConfig) -> Router {
+        let queue = WriteQueue::for_profile(&config.data_dir, None).unwrap();
+        let state =
+            build_server_state(&config, ServerLifecycle::default(), queue, EventBus::default());
+        router_for_state(state, &config)
+    }
+
+    fn library_config(tag: &str) -> ServerConfig {
+        let mut config = isolated_config(tag);
+        config.library_root_dir = config.data_dir.join("libraries");
+        config
+    }
+
+    async fn misfiled_release(config: &ServerConfig) -> (WorkerStore, PathBuf) {
+        let album = misfiled_album(&config.library_root_dir).await;
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        worker.mark_running(&album, "run").unwrap();
+        let finding = crate::commands::auto_tag_layout::LayoutFinding::AlbumArtistConflict {
+            expected: "Kean".into(),
+            found: vec!["Keane".into()],
+            folder_rename: None,
+        };
+        worker
+            .finish_with_layout(
+                &album,
+                "run",
+                "needs_review",
+                Some("ambiguous_edition"),
+                None,
+                &json!({}),
+                LayoutFlag::Raise(&finding),
+            )
+            .unwrap();
+        (worker, album)
+    }
+
+    // The operator approves one specific value. The write must use it, settle
+    // the finding, and send the album back for tagging.
+    #[tokio::test]
+    async fn setting_the_album_artist_writes_the_approved_value_and_requeues() {
+        let config = library_config("set-album-artist");
+        let (worker, album) = misfiled_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, value) = post_command(
+            app,
+            cookie,
+            "monitoring:set-album-artist",
+            json!({"albumPath": album, "value": "Kean"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["tracksWritten"], json!(1));
+        let track = read_track_metadata(&album.join("01.mp3")).unwrap();
+        assert_eq!(track.album_artist.as_deref(), Some("Kean"));
+        assert_eq!(track.album_artists, vec!["Kean".to_string()]);
+        assert_eq!(track.artist.as_deref(), Some("Keane"), "the track credit is not the album's");
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert_eq!(worker.pending_result().unwrap(), vec![album]);
+    }
+
+    // The page may be showing yesterday's finding. Writing a value the current
+    // finding does not name would retag an album nobody approved.
+    #[tokio::test]
+    async fn setting_the_album_artist_refuses_a_value_the_finding_does_not_name() {
+        let config = library_config("set-album-artist-stale");
+        let (worker, album) = misfiled_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, _) = post_command(
+            app,
+            cookie,
+            "monitoring:set-album-artist",
+            json!({"albumPath": album, "value": "Someone Else"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let track = read_track_metadata(&album.join("01.mp3")).unwrap();
+        assert_eq!(track.album_artist.as_deref(), Some("Keane"));
+        assert_eq!(worker.actionable_reviews().unwrap().len(), 1);
+    }
+
+    /// `misfiled_release`, waiting because its artist folder is misspelt.
+    async fn misspelt_release(config: &ServerConfig) -> (WorkerStore, PathBuf) {
+        let (worker, album) = misfiled_release(config).await;
+        worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        worker.mark_running(&album, "later").unwrap();
+        let finding = LayoutFinding::ArtistFolderMisspelt {
+            folder: "Kean".into(),
+            provider_artist: "Keane".into(),
+        };
+        let flag = LayoutFlag::Raise(&finding);
+        worker
+            .finish_with_layout(&album, "later", "needs_review", Some("ambiguous_edition"), None, &json!({}), flag)
+            .unwrap();
+        (worker, album)
+    }
+
+    // The whole path: preview, approve that preview, and the album is waiting
+    // for tagging under its new name with its tags and audio untouched.
+    #[tokio::test]
+    async fn an_approved_plan_renames_the_artist_folder_and_requeues() {
+        let config = library_config("move-folders");
+        let (worker, album) = misspelt_release(&config).await;
+        let before = fs::read(album.join("01.mp3")).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, plan) =
+            post_command(app.clone(), cookie.clone(), "monitoring:folder-plan", json!({"albumPath": album})).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(plan["albums"], json!(["Live"]));
+        assert!(album.is_dir(), "a preview must not move anything");
+
+        let request = json!({"albumPath": album, "plan": plan});
+        let (status, value) = post_command(app.clone(), cookie.clone(), "monitoring:move-folders", request).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let moved = album.parent().unwrap().with_file_name("Keane").join("Live");
+        assert_eq!(value["path"], json!(moved));
+        assert!(!album.exists());
+        assert_eq!(fs::read(moved.join("01.mp3")).unwrap(), before);
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert_eq!(worker.pending_result().unwrap(), vec![moved.clone()]);
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let paths = value["releases"].as_array().unwrap().iter().map(|row| row["path"].clone()).collect::<Vec<_>>();
+        assert_eq!(paths, [json!(moved)]);
+    }
+
+    // Opening Monitoring after renaming a folder in Finder: the album is listed
+    // once, under its new name, and the finding about the old name is dropped
+    // and checked again. The files are not touched.
+    #[tokio::test]
+    async fn monitoring_follows_an_artist_folder_renamed_outside_the_app() {
+        let config = library_config("renamed-outside");
+        let (worker, album) = misspelt_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let releases = || post_command(app.clone(), cookie.clone(), "monitoring:releases", json!({}));
+        assert_eq!(releases().await.1["releases"][0]["path"], json!(album));
+
+        let before = fs::read(album.join("01.mp3")).unwrap();
+        let artist = album.parent().unwrap();
+        fs::rename(artist, artist.with_file_name("Keane")).unwrap();
+        let moved = artist.with_file_name("Keane").join("Live");
+        let (_, value) = releases().await;
+        let paths = value["releases"].as_array().unwrap().iter().map(|row| row["path"].clone()).collect::<Vec<_>>();
+        assert_eq!(paths, [json!(moved)]);
+        assert_eq!(value["missingFolders"], json!(0));
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert_eq!(worker.pending_result().unwrap(), vec![moved.clone()]);
+        assert_eq!(fs::read(moved.join("01.mp3")).unwrap(), before);
+    }
+
+    // A run started from the page must not give the renamed album a second
+    // record, and a mark has to keep holding after the rename.
+    #[tokio::test]
+    async fn a_run_started_after_a_rename_keeps_the_mark() {
+        let config = library_config("renamed-run");
+        let (worker, album) = misfiled_release(&config).await;
+        worker.mark_release(&album, ReleaseMark::Unofficial).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let artist = album.parent().unwrap();
+        fs::rename(artist, artist.with_file_name("Keane")).unwrap();
+        let settings = json!({"skipUnchanged": false});
+        post_command(app.clone(), cookie.clone(), "background:set-settings", settings).await;
+        let (status, value) = post_command(app, cookie, "background:run-now", json!({})).await;
+        assert!(value.to_string().contains("marked as unofficial"), "{status}: {value}");
+        let moved = artist.with_file_name("Keane").join("Live");
+        assert_eq!(worker.release_marks().unwrap().into_keys().collect::<Vec<_>>(), [moved]);
+    }
+
+    // The operator approved moving the albums they saw. One added since is a
+    // different plan, and a plan of the caller's own making is never run.
+    #[tokio::test]
+    async fn a_plan_that_no_longer_matches_the_disk_moves_nothing() {
+        let config = library_config("move-folders-stale");
+        let (_worker, album) = misspelt_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, plan) =
+            post_command(app.clone(), cookie.clone(), "monitoring:folder-plan", json!({"albumPath": album})).await;
+        fs::create_dir_all(album.with_file_name("Another")).unwrap();
+        let request = json!({"albumPath": album, "plan": plan});
+        let (status, _) = post_command(app, cookie, "monitoring:move-folders", request).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(album.is_dir());
+    }
+
+    // A marked release is settled but not hidden: it is listed under its mark,
+    // and taking the mark off gives the survey's verdict back.
+    #[tokio::test]
+    async fn a_marked_release_is_listed_by_its_mark_until_it_is_removed() {
+        let config = library_config("mark-release");
+        let (_worker, album) = misfiled_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let mut seen = Vec::new();
+        for mark in [json!("unofficial"), json!(null)] {
+            let (status, value) = post_command(
+                app.clone(),
+                cookie.clone(),
+                "monitoring:mark-release",
+                json!({"albumPath": album, "mark": mark}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let (_, value) =
+                post_command(app.clone(), cookie.clone(), "monitoring:releases", json!({})).await;
+            seen.push((
+                value["releases"][0]["status"].clone(),
+                value["releases"][0]["mark"].clone(),
+                value["releases"][0]["reason"].clone(),
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                (json!("marked"), json!("unofficial"), json!(null)),
+                (json!("healthy"), json!(null), json!(null)),
+            ]
+        );
+    }
+
+    // Every way a run starts must respect the mark, or the nightly run would
+    // bring the album straight back to review.
+    #[tokio::test]
+    async fn a_background_run_leaves_marked_releases_alone() {
+        let root = std::env::temp_dir().join(format!("soundrobe-bg-mark-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let stub = StubProvider::start();
+        let state = smoke_state(&root, &stub.base);
+        let album = misfiled_album(&root).await;
+        state
+            .worker
+            .mark_release(&album, crate::state::worker::ReleaseMark::Stems)
+            .unwrap();
+        for trigger in [RunTrigger::Manual, RunTrigger::Schedule, RunTrigger::Watch] {
+            assert!(start_background_run_for(&state, trigger, vec![album.clone()]).is_err());
+        }
+        assert!(state.worker.pending_result().unwrap().is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // An album can be marked while a run that already holds it is under way.
+    // That is the operator's decision, not a failure of the run.
+    #[tokio::test]
+    async fn an_album_marked_while_it_waits_in_a_run_is_skipped_without_failing_it() {
+        let root = std::env::temp_dir().join(format!("soundrobe-bg-late-mark-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let stub = StubProvider::start();
+        let state = smoke_state(&root, &stub.base);
+        let album = misfiled_album(&root).await;
+        let albums = state.worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        state.worker.mark_release(&album, ReleaseMark::Stems).unwrap();
+        let task_id = start_background_batch(&state, RunTrigger::Manual, albums).unwrap();
+        await_task(&state, &task_id).await;
+        let runs = state.background.runs();
+        assert_eq!(runs[0].status, RunStatus::Completed, "{}", runs[0].message);
+        assert!(runs[0].items.is_empty(), "{:?}", runs[0].items);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[tokio::test]
     async fn monitoring_status_reports_the_schedule_and_drops_missing_directories() {
         let config = isolated_config("status");
@@ -8172,7 +8873,7 @@ mod tests {
         )
         .unwrap();
         let queue = WriteQueue::default();
-        let patch = serde_json::from_value(json!({"title":"Song", "artist":"Singer", "album":"Album", "musicbrainzAlbumId":"release", "trackNumber":1, "trackTotal":12})).unwrap();
+        let patch = serde_json::from_value(json!({"title":"Song", "artist":"Singer", "album":"Album", "albumArtist":null, "musicbrainzAlbumId":"release", "trackNumber":1, "trackTotal":12})).unwrap();
         crate::commands::mutations::write_track_queued(&queue, file.clone(), patch)
             .await
             .unwrap();
@@ -8181,6 +8882,14 @@ mod tests {
             "one of twelve recordings remains a partial collection even after successful tags"
         );
         let patch = serde_json::from_value(json!({"trackTotal":1})).unwrap();
+        crate::commands::mutations::write_track_queued(&queue, file.clone(), patch)
+            .await
+            .unwrap();
+        assert!(
+            !release_is_healthy(&album).unwrap(),
+            "without an album artist the release still needs tagging, so a run fills it in"
+        );
+        let patch = serde_json::from_value(json!({"albumArtist":"Singer"})).unwrap();
         crate::commands::mutations::write_track_queued(&queue, file, patch)
             .await
             .unwrap();
@@ -8212,6 +8921,128 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(value["releases"][0]["path"], json!(album));
         assert_eq!(value["releases"][0]["status"], json!("needs_review"));
+    }
+
+    // An operator cannot act on "Needs review" without knowing why the album
+    // waits, so the worker's reason has to reach the screen.
+    #[tokio::test]
+    async fn monitoring_releases_say_why_an_album_needs_review() {
+        let config = isolated_config("review-reason");
+        let album = config.library_root_dir.join("Library/Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker
+            .enqueue(std::slice::from_ref(&album), "manual")
+            .unwrap();
+        worker
+            .mark_finished(&album, "needs_review", Some("provider_incomplete"), None)
+            .unwrap();
+
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["releases"][0]["reason"], json!("provider_incomplete"));
+        assert_eq!(value["missingFolders"], json!(0));
+    }
+
+    // A folder removed from disk can never be reviewed; listing it forever
+    // hides the albums that can, so it is counted instead of listed.
+    #[tokio::test]
+    async fn monitoring_releases_count_review_rows_whose_folder_is_gone() {
+        let config = isolated_config("review-missing-folder");
+        let present = config.library_root_dir.join("Library/Artist/Present");
+        let gone = config.library_root_dir.join("Library/Artist/Gone");
+        fs::create_dir_all(&present).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        for album in [&present, &gone] {
+            worker
+                .enqueue(std::slice::from_ref(album), "manual")
+                .unwrap();
+            worker
+                .mark_finished(album, "needs_review", Some("provider_incomplete"), None)
+                .unwrap();
+        }
+
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let releases = value["releases"].as_array().unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0]["path"], json!(present));
+        assert_eq!(value["missingFolders"], json!(1));
+        assert!(
+            worker
+                .actionable_reviews()
+                .unwrap()
+                .iter()
+                .any(|review| review.path == gone),
+            "reporting must not delete the worker row"
+        );
+    }
+
+    #[tokio::test]
+    async fn monitoring_releases_prefer_the_open_review_flag_reason() {
+        let config = isolated_config("review-flag-reason");
+        let album = config.library_root_dir.join("Library/Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker
+            .enqueue(std::slice::from_ref(&album), "manual")
+            .unwrap();
+        worker
+            .mark_finished(&album, "needs_review", Some("provider_incomplete"), None)
+            .unwrap();
+        worker
+            .record_review_flag(&album, "recording_identity", "run")
+            .unwrap();
+
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        assert_eq!(value["releases"][0]["reason"], json!("recording_identity"));
+    }
+
+    // The Monitoring screen words the reason from the finding's specifics, so
+    // the endpoint must hand them over, and only for rows that have them.
+    #[tokio::test]
+    async fn monitoring_releases_return_the_layout_finding_next_to_the_reason() {
+        use crate::commands::auto_tag_layout::LayoutFinding;
+        let config = isolated_config("layout-finding");
+        let flagged = config.library_root_dir.join("Library/The killer/Album");
+        let plain = config.library_root_dir.join("Library/Other/Album");
+        fs::create_dir_all(&flagged).unwrap();
+        fs::create_dir_all(&plain).unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        let finding = LayoutFinding::ArtistFolderMisspelt {
+            folder: "The killer".into(),
+            provider_artist: "The Killers".into(),
+        };
+        for album in [&flagged, &plain] {
+            worker.enqueue(std::slice::from_ref(album), "manual").unwrap();
+            worker.mark_running(album, "run").unwrap();
+            let layout = if album == &flagged { LayoutFlag::Raise(&finding) } else { LayoutFlag::Keep };
+            worker
+                .finish_with_layout(album, "run", "needs_review", Some("ambiguous_edition"), None, &json!({}), layout)
+                .unwrap();
+        }
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let releases = value["releases"].as_array().unwrap();
+        let flagged_entry = releases.iter().find(|r| r["path"] == json!(flagged)).unwrap();
+        assert_eq!(flagged_entry["reason"], json!("ambiguous_edition"));
+        assert_eq!(
+            flagged_entry["finding"],
+            json!({"kind":"artistFolderMisspelt","folder":"The killer","providerArtist":"The Killers"})
+        );
+        let plain_entry = releases.iter().find(|r| r["path"] == json!(plain)).unwrap();
+        assert_eq!(plain_entry["reason"], json!("ambiguous_edition"));
+        assert!(plain_entry.get("finding").is_none());
     }
 
     // -----------------------------------------------------------------------

@@ -19,6 +19,7 @@ import { TrackTable } from "../../src/web/TrackTable";
 import { WebShell } from "../../src/web/WebShell";
 import type {
   BackgroundTaggingSettings,
+  MonitoredRelease,
   MonitoringLog,
   MonitoringStatus,
 } from "../../src/shared/web-adapter";
@@ -108,6 +109,302 @@ describe("Monitoring", () => {
     await waitFor(() =>
       expect(screen.queryByTestId(`release-review-${albumPath}`)).toBeNull(),
     );
+  });
+
+  // "Needs review" with no explanation leaves the operator guessing; the
+  // reason code stays reachable for support in the tooltip.
+  it("says why a release needs review", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            { path: "/library/A/One", status: "needs_review", reason: "provider_incomplete" },
+            { path: "/library/A/Two", status: "needs_review" },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    const reason = await screen.findByTestId("release-reason");
+    expect(reason.textContent).not.toBe("provider_incomplete");
+    expect(reason.getAttribute("title")).toBe("provider_incomplete");
+    expect(screen.getAllByTestId("release-reason")).toHaveLength(1);
+  });
+
+  // The screen is where the diagnosis reaches the operator: the specific
+  // sentence shows, with the raw code kept for support.
+  it("shows the specifics of a layout finding", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            {
+              path: "/library/The killer/Hot Fuss",
+              status: "needs_review",
+              reason: "provider_incomplete",
+              finding: {
+                kind: "artistFolderMisspelt",
+                folder: "The killer",
+                providerArtist: "The Killers",
+              },
+            },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    const finding = await screen.findByTestId("release-finding");
+    expect(finding.textContent).toBe(
+      'Artist folder "The killer" may be misspelt; the catalogue says "The Killers"',
+    );
+    // The finding is a likely cause, not the run's verdict: the run's own
+    // reason stays on screen beside it.
+    expect(screen.getByTestId("release-reason").getAttribute("title")).toBe(
+      "provider_incomplete",
+    );
+  });
+
+  // With no run reason the server sends the finding's own code; wording it a
+  // second time under the specific sentence would only repeat it.
+  it("does not repeat a layout finding as its own reason", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            {
+              path: "/library/Odd/Deep/Album",
+              status: "needs_review",
+              reason: "unplaceable_path",
+              finding: { kind: "unplaceablePath" },
+            },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findByTestId("release-finding");
+    expect(screen.queryByTestId("release-reason")).toBeNull();
+  });
+
+  const conflicted = {
+    path: "/library/Kean/Live",
+    status: "needs_review" as const,
+    reason: "ambiguous_edition",
+    finding: { kind: "albumArtistConflict" as const, expected: "Kean", found: ["Keane"] },
+  };
+
+  async function openReleases(
+    releases: MonitoredRelease[],
+    actions: Partial<React.ComponentProps<typeof MonitoringView>> = {},
+  ) {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases })}
+        readLog={async () => emptyLog()}
+        {...actions}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findAllByTestId("release-row");
+  }
+
+  // This write replaces tags in every file of the folder. One stray click on
+  // the list must not do it, and the operator has to see what is replaced.
+  it("writes the album artist only after the operator opens the fix and approves it", async () => {
+    const setAlbumArtist = vi.fn(async () => ({ tracksWritten: 1 }));
+    await openReleases([conflicted], { setAlbumArtist });
+    expect(screen.queryByTestId("release-set-album-artist")).toBeNull();
+
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    expect(setAlbumArtist).not.toHaveBeenCalled();
+    expect(screen.getByTestId("release-resolve-panel").textContent).toContain("Keane");
+
+    fireEvent.click(screen.getByTestId("release-set-album-artist"));
+    await waitFor(() => expect(setAlbumArtist).toHaveBeenCalledWith(conflicted.path, "Kean"));
+    await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
+  });
+
+  const misspelt = {
+    path: "/library/The killer/Hot Fuss",
+    status: "needs_review" as const,
+    finding: {
+      kind: "artistFolderMisspelt" as const,
+      folder: "The killer",
+      providerArtist: "The Killers",
+    },
+  };
+  const renamePlan = {
+    moves: [{ from: "/library/The killer", to: "/library/The Killers" }],
+    albums: ["Hot Fuss", "Sam's Town"],
+  };
+
+  // Renaming an artist folder moves albums the operator did not click on. They
+  // must be listed first, and what is approved is the list that was shown.
+  it("moves folders only after showing every album the move takes along", async () => {
+    const planFolders = vi.fn(async () => renamePlan);
+    const moveFolders = vi.fn(async () => ({ path: "/library/The Killers/Hot Fuss" }));
+    await openReleases([misspelt], { planFolders, moveFolders });
+    expect(planFolders).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    const move = await screen.findByTestId("release-move-folders");
+    const panel = screen.getByTestId("release-resolve-panel").textContent;
+    expect(panel).toContain("The killer → The Killers");
+    expect(panel).toContain("Sam's Town");
+    expect(moveFolders).not.toHaveBeenCalled();
+    fireEvent.click(move);
+    await waitFor(() => expect(moveFolders).toHaveBeenCalledWith(misspelt.path, renamePlan));
+    await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
+  });
+
+  // An artist can have dozens of albums; naming each would bury the result.
+  it("sums up a move of several folders by where they went", async () => {
+    const moves = ["Hot Fuss", "Sawdust"].map((name) => ({
+      from: `/library/Killers/${name}`,
+      to: `/library/The Killers/${name}`,
+    }));
+    const planFolders = vi.fn(async () => ({ moves, albums: ["Hot Fuss", "Sawdust"] }));
+    const moveFolders = vi.fn(async () => ({}));
+    await openReleases([misspelt], { planFolders, moveFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    fireEvent.click(await screen.findByTestId("release-move-folders"));
+    expect(await screen.findByText(/^Moved 2 albums to The Killers;/)).toBeTruthy();
+  });
+
+  // Either side can hold the typo, and only the operator knows which. Offering
+  // just the tag write would push a misspelt folder name into every file.
+  it("offers the folder rename beside the tag write when the tags suggest one", async () => {
+    const planFolders = vi.fn(async () => renamePlan);
+    const unclear = {
+      path: "/library/Kings of Leone/Youth",
+      status: "needs_review" as const,
+      finding: {
+        kind: "albumArtistConflict" as const,
+        expected: "Kings of Leone",
+        found: ["Kings of Leon"],
+        folderRename: "Kings of Leon",
+      },
+    };
+    await openReleases([unclear, conflicted], { planFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${unclear.path}`));
+    expect(await screen.findByTestId("release-move-folders")).toBeTruthy();
+    expect(screen.getByTestId("release-set-album-artist")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    expect(screen.getByTestId("release-set-album-artist")).toBeTruthy();
+    expect(screen.queryByTestId("release-move-folders")).toBeNull();
+    expect(planFolders).toHaveBeenCalledTimes(1);
+  });
+
+  // A refusal means the folders changed. Offering the same plan again would be
+  // refused again, and the operator has not seen the new one.
+  it("shows the new plan after a move was refused", async () => {
+    const newer = { ...renamePlan, albums: ["Hot Fuss", "Sam's Town", "Sawdust"] };
+    const planFolders = vi.fn(async () => newer).mockResolvedValueOnce(renamePlan);
+    const moveFolders = vi.fn(async () => {
+      throw new Error("the folders have changed since the preview");
+    });
+    await openReleases([misspelt], { planFolders, moveFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    fireEvent.click(await screen.findByTestId("release-move-folders"));
+    expect(await screen.findByText(/Sawdust/)).toBeTruthy();
+    expect(screen.getByText("the folders have changed since the preview")).toBeTruthy();
+  });
+
+  // When the right place is taken there is nothing to approve, and the operator
+  // needs to know which folder is in the way.
+  it("says why when the folder cannot be moved, and offers no move", async () => {
+    const planFolders = vi.fn(async () => {
+      throw new Error("/library/The Killers/Hot Fuss already exists");
+    });
+    await openReleases([misspelt], { planFolders });
+    fireEvent.click(screen.getByTestId(`release-resolve-${misspelt.path}`));
+    expect(await screen.findByText(/Hot Fuss already exists/)).toBeTruthy();
+    expect(screen.queryByTestId("release-move-folders")).toBeNull();
+    expect(screen.getByTestId("release-mark-stems")).toBeTruthy();
+  });
+
+  // The server only accepts the value of an album artist conflict, so offering
+  // the write for any other reason would be a button that always fails.
+  it("offers only the marks when no album artist conflict was found", async () => {
+    const markRelease = vi.fn(async () => ({}));
+    const release = { path: "/library/Bootlegs/Live", status: "needs_review" as const };
+    await openReleases([release], { markRelease });
+    fireEvent.click(screen.getByTestId(`release-resolve-${release.path}`));
+    expect(screen.queryByTestId("release-set-album-artist")).toBeNull();
+    fireEvent.click(screen.getByTestId("release-mark-stems"));
+    await waitFor(() => expect(markRelease).toHaveBeenCalledWith(release.path, "stems"));
+  });
+
+  // A refused write leaves the tags as they were; closing the panel would look
+  // like success.
+  it("keeps the fix open and says why when it is refused", async () => {
+    const setAlbumArtist = vi.fn(async () => {
+      throw new Error("this album's finding has changed");
+    });
+    await openReleases([conflicted], { setAlbumArtist });
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    fireEvent.click(screen.getByTestId("release-set-album-artist"));
+    expect(await screen.findByText("this album's finding has changed")).toBeTruthy();
+    expect(screen.getByTestId("release-resolve-panel")).toBeTruthy();
+  });
+
+  // Marking takes an album out of tagging for good, so the list has to show
+  // which albums those are and offer the way back.
+  it("names a marked release and lets the operator take the mark off", async () => {
+    const markRelease = vi.fn(async () => ({}));
+    const release = {
+      path: "/library/Bootlegs/Live",
+      status: "marked" as const,
+      mark: "unofficial" as const,
+    };
+    await openReleases([release], { markRelease });
+    expect(screen.getByTestId("release-row").textContent).toContain("Unofficial");
+    fireEvent.click(screen.getByTestId(`release-unmark-${release.path}`));
+    await waitFor(() => expect(markRelease).toHaveBeenCalledWith(release.path, null));
+  });
+
+  // The count is the only trace of albums that were dropped from the list, so
+  // it must appear when there are some and stay out of the way otherwise.
+  it("mentions hidden album folders only when there are some", async () => {
+    const { unmount } = render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases: [], missingFolders: 2 })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    expect((await screen.findByTestId("release-missing-folders")).textContent).toBe(
+      "2 album folders no longer exist and are hidden.",
+    );
+    unmount();
+
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases: [], missingFolders: 0 })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findByTestId("release-count");
+    expect(screen.queryByTestId("release-missing-folders")).toBeNull();
   });
 
   it("keeps the operation log reachable here, since it has no navigation entry", async () => {

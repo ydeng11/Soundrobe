@@ -99,7 +99,7 @@ export interface WorkspaceViewProps {
   /** The shell keeps this view mounted so its browsing context survives navigation. */
   active?: boolean;
   /** Albums background tagging classified; injected for tests. */
-  loadReleases?: () => Promise<{ releases: MonitoredRelease[] }>;
+  loadReleases?: () => Promise<{ releases: MonitoredRelease[]; missingFolders?: number }>;
   /** Acknowledge one reviewed album; injected for tests. */
   markReviewed?: (path: string) => Promise<unknown>;
   /**

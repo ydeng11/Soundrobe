@@ -3945,21 +3945,6 @@ fn metadata_text_accounts_for_legend_profit_and_exact_utf8_wire_limits() {
 }
 
 
-#[test]
-fn album_layout_distinguishes_album_names_from_wrapper_components() {
-    let root = Path::new("/Library");
-    for (relative, expected) in [
-        ("Beyoncé/Singles", AlbumLayout::Artist("Beyoncé".into())),
-        ("Beyoncé/keep/XO", AlbumLayout::Artist("Beyoncé".into())),
-        ("Compilations/Albums", AlbumLayout::Compilation),
-        ("Compilations/keep/TV OST", AlbumLayout::Compilation),
-        ("Beyoncé/Unknown wrapper/XO", AlbumLayout::Unknown),
-        ("Loose Album", AlbumLayout::Unknown),
-    ] {
-        assert_eq!(rooted_album_layout(root, &root.join(relative)), expected, "{relative}");
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn rooted_folder_fallback_keeps_xo_track_credits_and_compilations_distinct() {

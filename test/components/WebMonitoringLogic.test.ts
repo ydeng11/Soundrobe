@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 import type { BackgroundRun, MonitoredRelease } from "../../src/shared/web-adapter";
 import {
+  describeMove,
   describeCron,
   describeRunItemReason,
   runFileCoverage,
@@ -23,6 +24,8 @@ import {
   levelCounts,
   levelOf,
   parseLog,
+  findingLabel,
+  reasonLabel,
   relativeTime,
 } from "../../src/web/monitoring";
 
@@ -333,4 +336,95 @@ it("explains a format readback conflict without promoting provider field counts"
       {stage: "coverage", localFiles: 1, verifiedTracks: 1, completeTrackCore: false}]}});
   expect(lines).toContain("Written title or ordered artist credits did not match the verified fields.");
   expect(lines.join(" ")).not.toContain("had verified titles and artists");
+});
+
+describe("reasonLabel", () => {
+  // An operator seeing "Needs review" must learn what to look at; a raw code
+  // like provider_incomplete tells them nothing, so every code the tagger emits
+  // reads as plain English.
+  it("words a known code in plain English", () => {
+    expect(reasonLabel("provider_incomplete")).not.toBe("provider_incomplete");
+    expect(reasonLabel("recording_identity")).toMatch(/recording/i);
+    // Every album a provider outage touches waits under this code.
+    expect(reasonLabel("provider_retry_scheduled")).toMatch(/retry/i);
+    expect(reasonLabel("provider_retry_scheduled")).not.toContain("_");
+  });
+
+  // A code added to the tagger later must still show something truthful
+  // rather than blank out or throw.
+  it("falls back to the raw code for one it does not know", () => {
+    expect(reasonLabel("brand_new_code")).toBe("brand_new_code");
+  });
+
+  it("keeps the verified-track-core wording the run ledger already shows", () => {
+    expect(reasonLabel("verified_track_core")).toBe(
+      "Track titles/artists verified; edition unresolved",
+    );
+  });
+
+  // The operator can only fix a misfiled album if the line names the folder
+  // and what the catalogue expected, so each kind states its own specifics.
+  it("names the specifics of a layout finding", () => {
+    expect(
+      findingLabel({
+        kind: "artistFolderMisspelt",
+        folder: "The killer",
+        providerArtist: "The Killers",
+      }),
+    ).toBe('Artist folder "The killer" may be misspelt; the catalogue says "The Killers"');
+    expect(
+      findingLabel({
+        kind: "compilationInArtistFolder",
+        folderArtist: "Some Artist",
+      }),
+    ).toBe('Compilation filed under the artist folder "Some Artist"');
+    expect(
+      findingLabel({
+        kind: "albumArtistConflict",
+        expected: "Folder Artist",
+        found: ["Adam", "Zed"],
+      }),
+    ).toBe('Album artist tags (Adam, Zed) disagree with the folder "Folder Artist"');
+    expect(findingLabel({ kind: "unplaceablePath" })).toBe(
+      "The folder's position in the library does not say who the album artist is",
+    );
+  });
+
+  // Under Compilations the expected credit is not a folder name, so naming
+  // "Various Artists" as the folder would send the operator to the wrong place.
+  it("does not call Various Artists a folder", () => {
+    expect(
+      findingLabel({
+        kind: "albumArtistConflict",
+        expected: "Various Artists",
+        found: ["Someone"],
+      }),
+    ).toBe("Album artist tags (Someone) disagree with the Compilations folder");
+  });
+
+  // A server older than the renderer sends the code alone; it must still
+  // read as English rather than as a raw code.
+  it("words a layout code that arrives without its finding", () => {
+    for (const code of [
+      "artist_folder_misspelt",
+      "compilation_in_artist_folder",
+      "album_artist_conflict",
+      "unplaceable_path",
+    ]) {
+      expect(reasonLabel(code)).not.toBe(code);
+    }
+  });
+});
+
+// A library path is long and both sides share most of it. Only the part that
+// changes tells the operator what the move does.
+describe("describeMove", () => {
+  it("shows only where the two places differ", () => {
+    expect(describeMove({ from: "/m/Lib/The killer", to: "/m/Lib/The Killers" })).toBe(
+      "The killer → The Killers",
+    );
+    expect(describeMove({ from: "/m/Lib/Moby/Cafe Mix", to: "/m/Lib/Compilations/Cafe Mix" })).toBe(
+      "Moby/Cafe Mix → Compilations/Cafe Mix",
+    );
+  });
 });
