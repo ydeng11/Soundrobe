@@ -314,6 +314,35 @@ pub fn discover_library_roots(library_root_dir: &Path) -> io::Result<LibraryRoot
     })
 }
 
+/// The one library at `library_dir`. Its parent stays the base, so album paths
+/// are the same as if the parent had been mounted, but its siblings are not
+/// libraries.
+pub fn single_library_root(library_dir: &Path) -> io::Result<LibraryRoots> {
+    let canonical_path = library_dir.canonicalize()?;
+    let (Some(base), Some(name), true) = (
+        canonical_path.parent(),
+        canonical_path.file_name(),
+        canonical_path.is_dir(),
+    ) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a library folder", library_dir.display()),
+        ));
+    };
+    let name = name.to_string_lossy().into_owned();
+    Ok(LibraryRoots {
+        base_path: base.to_path_buf(),
+        entries: Arc::new(vec![LibraryRootEntry {
+            root: LibraryRoot {
+                id: name.clone(),
+                name,
+                path: canonical_path.to_string_lossy().into_owned(),
+            },
+            canonical_path,
+        }]),
+    })
+}
+
 impl LibraryRoots {
     pub fn roots(&self) -> Vec<LibraryRoot> {
         self.entries
@@ -487,6 +516,49 @@ mod tests {
             roots.roots()[0].path,
             base.join("alpha").canonicalize().unwrap().to_string_lossy()
         );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    // A library kept beside unrelated folders, such as in Downloads, must not
+    // turn its neighbours into libraries that get tagged and shown.
+    #[test]
+    fn a_single_library_leaves_its_neighbours_unmounted() {
+        let base = temp_dir("single-library");
+        fs::create_dir_all(base.join("Library/Artist/Album")).unwrap();
+        fs::create_dir_all(base.join("Music/Artist/Album")).unwrap();
+        let canonical_base = base.canonicalize().unwrap();
+
+        let roots = single_library_root(&base.join("Library")).unwrap();
+
+        assert_eq!(
+            roots.roots(),
+            vec![LibraryRoot {
+                id: "Library".into(),
+                name: "Library".into(),
+                path: canonical_base
+                    .join("Library")
+                    .to_string_lossy()
+                    .into_owned(),
+            }]
+        );
+        let album = canonical_base.join("Library/Artist/Album");
+        assert_eq!(roots.resolve_path(&album).unwrap().path, album);
+        assert!(roots
+            .resolve_path(&canonical_base.join("Music/Artist/Album"))
+            .is_err());
+        assert!(roots.resolve_path(&canonical_base).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_single_library_must_be_an_existing_folder() {
+        let base = temp_dir("single-library-missing");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("file"), b"not a folder").unwrap();
+
+        assert!(single_library_root(&base.join("absent")).is_err());
+        assert!(single_library_root(&base.join("file")).is_err());
+        assert!(single_library_root(Path::new("/")).is_err());
         fs::remove_dir_all(base).unwrap();
     }
 

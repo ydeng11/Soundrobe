@@ -84,6 +84,28 @@ web-local library_root: _deps-check
         SOUNDROBE_DATA_DIR="$data_dir" \
         cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server
 
+# Serves `library` alone, for a library that sits beside unrelated folders.
+# The server refuses a staging folder in this mode.
+web-library library: _deps-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    library={{quote(library)}}
+    if [ ! -d "$library" ]; then
+        echo "Library does not exist: $library" >&2
+        exit 1
+    fi
+    data_dir="${SOUNDROBE_DATA_DIR:-$HOME/.soundrobe}"
+    mkdir -p "$data_dir"
+    npm run build:web
+    exec env \
+        SOUNDROBE_LISTEN_ADDR="${SOUNDROBE_LISTEN_ADDR:-127.0.0.1:8080}" \
+        SOUNDROBE_PUBLIC_URL="${SOUNDROBE_PUBLIC_URL:-http://127.0.0.1:8080}" \
+        SOUNDROBE_ADDITIONAL_ORIGINS="${SOUNDROBE_ADDITIONAL_ORIGINS:-http://localhost:8080}" \
+        SOUNDROBE_LIBRARY_DIR="$(cd "$library" && pwd)" \
+        SOUNDROBE_WEB_ROOT="$PWD/dist" \
+        SOUNDROBE_DATA_DIR="$data_dir" \
+        cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server
+
 build: _deps-check
     npm run build
 

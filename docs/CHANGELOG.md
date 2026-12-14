@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The web service can serve one library folder by itself: set `SOUNDROBE_LIBRARY_DIR`, or run `just web-library <folder>`. Folders beside it are not shown or tagged. It cannot be combined with `SOUNDROBE_LIBRARY_ROOT_DIR` or a staging folder; the service then refuses to start and says why.
 - Staging files a compilation under `Compilations` instead of a `Various Artists` folder, the same place approved moves use. Copies are recognised whether the tags say Various Artists or VA and whichever of those folders the library album is in. Albums already under `Various Artists` stay where they are.
 - Monitoring can move a wrongly filed album, under Resolve. A misspelt artist folder is renamed to the catalogue's spelling, or its albums join the correctly named folder when there is one, and a compilation moves to `Compilations`. The exact moves and every album they take along are shown first, and nothing moves until they are approved. A move is refused when anything is already in the new place or the folders have changed since the preview; folders are never merged. Review state, marks and write records follow the albums.
 - When every album artist tag agrees on a name that nearly matches the artist folder, such as tags saying "Kings of Leon" in `Kings of Leone`, Resolve also offers to rename the folder to it, beside writing the folder's name into the tags.

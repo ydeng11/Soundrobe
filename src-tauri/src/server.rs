@@ -19,6 +19,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     convert::Infallible,
+    ffi::OsString,
     fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -83,8 +84,8 @@ use crate::state::{
     events::{EventBus, EventEnvelope},
     library::{
         discover_library_roots, is_audio_file, list_directory_entries,
-        scan_directory_with_cancellation, ConfinedPath, DirectoryEntry, LibraryRoots,
-        PathSecurityError,
+        scan_directory_with_cancellation, single_library_root, ConfinedPath, DirectoryEntry,
+        LibraryRoots, PathSecurityError,
     },
     operation::{OperationCoordinator, OperationKind},
     paths::AppDataPaths,
@@ -100,6 +101,9 @@ pub struct ServerConfig {
     listen_addr: SocketAddr,
     data_dir: PathBuf,
     library_root_dir: PathBuf,
+    /// One library folder to serve instead of every folder in
+    /// `library_root_dir`.
+    library_dir: Option<PathBuf>,
     web_root: PathBuf,
     web: WebConfig,
     /// `None` leaves the staging area off.
@@ -117,6 +121,11 @@ impl ServerConfig {
         let library_root_dir = std::env::var_os("SOUNDROBE_LIBRARY_ROOT_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/libraries"));
+        let library_dir = library_dir_from(
+            std::env::var_os("SOUNDROBE_LIBRARY_DIR"),
+            std::env::var_os("SOUNDROBE_LIBRARY_ROOT_DIR"),
+            std::env::var_os("SOUNDROBE_STAGING_DIR"),
+        )?;
         let web_root = std::env::var_os("SOUNDROBE_WEB_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/app/dist"));
@@ -138,10 +147,18 @@ impl ServerConfig {
             listen_addr,
             data_dir,
             library_root_dir,
+            library_dir,
             web_root,
             web,
             staging,
         })
+    }
+
+    fn libraries(&self) -> std::io::Result<LibraryRoots> {
+        match &self.library_dir {
+            Some(dir) => single_library_root(dir),
+            None => discover_library_roots(&self.library_root_dir),
+        }
     }
 
     #[cfg(test)]
@@ -150,11 +167,38 @@ impl ServerConfig {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             data_dir: PathBuf::from("/tmp/soundrobe-test-config"),
             library_root_dir: PathBuf::from("/tmp/soundrobe-test-libraries"),
+            library_dir: None,
             web_root: PathBuf::from("/tmp/soundrobe-test-web"),
             web: WebConfig::from_sources(Some(public_url), None).unwrap(),
             staging: None,
         }
     }
+}
+
+/// Reads `SOUNDROBE_LIBRARY_DIR`. Settings that contradict it stop the service
+/// rather than leave it to guess which folders to write to.
+fn library_dir_from(
+    library_dir: Option<OsString>,
+    library_root_dir: Option<OsString>,
+    staging_dir: Option<OsString>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let is_set = |value: Option<OsString>| value.is_some_and(|value| !value.is_empty());
+    let Some(dir) = library_dir.filter(|dir| !dir.is_empty()).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        dir.is_absolute(),
+        "SOUNDROBE_LIBRARY_DIR must be an absolute path"
+    );
+    anyhow::ensure!(
+        !is_set(library_root_dir),
+        "set SOUNDROBE_LIBRARY_DIR for one library or SOUNDROBE_LIBRARY_ROOT_DIR for a folder of libraries, not both"
+    );
+    anyhow::ensure!(
+        !is_set(staging_dir),
+        "SOUNDROBE_STAGING_DIR does not work with SOUNDROBE_LIBRARY_DIR; use SOUNDROBE_LIBRARY_ROOT_DIR"
+    );
+    Ok(Some(dir))
 }
 
 #[derive(Clone)]
@@ -4532,8 +4576,7 @@ fn build_server_state(
         debug: WebDebugState::new(config_state.raw().debug.unwrap_or(false)),
         config: config_state,
         providers: Arc::new(crate::state::providers::ProviderState::default()),
-        libraries: discover_library_roots(&config.library_root_dir)
-            .map_err(|error| error.to_string()),
+        libraries: config.libraries().map_err(|error| error.to_string()),
         audit: Arc::new(AuditState::default()),
         events: event_bus,
         operations: OperationCoordinator::default(),
@@ -4585,7 +4628,7 @@ pub fn nominate_library(path: &Path) -> anyhow::Result<()> {
 
 fn nominate_server_library(config: &ServerConfig, path: &Path) -> anyhow::Result<()> {
     let root = path.canonicalize()?;
-    let libraries = discover_library_roots(&config.library_root_dir)?;
+    let libraries = config.libraries()?;
     if !libraries
         .roots()
         .iter()
@@ -8425,6 +8468,51 @@ mod tests {
         let mut config = isolated_config(tag);
         config.library_root_dir = config.data_dir.join("libraries");
         config
+    }
+
+    #[test]
+    fn a_single_library_is_all_that_background_tagging_and_nomination_cover() {
+        let mut config = library_config("single-library");
+        let library = config.library_root_dir.join("Library");
+        let neighbour = config.library_root_dir.join("Music");
+        fs::create_dir_all(library.join("Artist/Album")).unwrap();
+        fs::create_dir_all(neighbour.join("Artist/Album")).unwrap();
+        config.library_dir = Some(library.clone());
+
+        let queue = WriteQueue::for_profile(&config.data_dir, None).unwrap();
+        let state =
+            build_server_state(&config, ServerLifecycle::default(), queue, EventBus::default());
+        assert_eq!(
+            background_directories(&state),
+            vec![library.canonicalize().unwrap()]
+        );
+        assert!(nominate_server_library(&config, &neighbour).is_err());
+        nominate_server_library(&config, &library).unwrap();
+        fs::remove_dir_all(&config.data_dir).unwrap();
+    }
+
+    #[test]
+    fn the_single_library_setting_refuses_settings_it_contradicts() {
+        let set = |value: &str| Some(OsString::from(value));
+        assert_eq!(library_dir_from(None, set("/libraries"), None).unwrap(), None);
+        assert_eq!(
+            library_dir_from(set(""), set("/libraries"), set("/staging")).unwrap(),
+            None
+        );
+        assert_eq!(
+            library_dir_from(set("/music/Library"), None, set("")).unwrap(),
+            Some(PathBuf::from("/music/Library"))
+        );
+        let refusal = |library, root, staging| {
+            library_dir_from(library, root, staging)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refusal(set("Library"), None, None).contains("absolute"));
+        assert!(refusal(set("/music/Library"), set("/music"), None)
+            .contains("SOUNDROBE_LIBRARY_ROOT_DIR"));
+        assert!(refusal(set("/music/Library"), None, set("/staging"))
+            .contains("SOUNDROBE_STAGING_DIR"));
     }
 
     async fn misfiled_release(config: &ServerConfig) -> (WorkerStore, PathBuf) {

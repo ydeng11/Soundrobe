@@ -63,7 +63,21 @@ the libraries you want Soundrobe to expose, then start the server on loopback:
 just web-local "/path/to/libraries-root"
 ```
 
-The recipe builds the web assets and starts on port 8080. Open either
+Every folder in that directory becomes a library, and background tagging covers
+all of them. When your library sits beside folders that are not music, such as in
+`Downloads`, serve it alone:
+
+```sh
+just web-library "/path/to/My Library"
+```
+
+This sets `SOUNDROBE_LIBRARY_DIR`, the absolute path of one library, in place of
+`SOUNDROBE_LIBRARY_ROOT_DIR`. The folders beside it are not shown, read or tagged,
+and albums keep the same paths, so existing reviews and records still apply. The
+service refuses to start when both are set, or when `SOUNDROBE_STAGING_DIR` is set
+too: the staging area needs `SOUNDROBE_LIBRARY_ROOT_DIR`.
+
+Either recipe builds the web assets and starts on port 8080. Open either
 `http://127.0.0.1:8080` or `http://localhost:8080`; both loopback addresses are
 accepted for local browser requests. By default it uses the standalone app's
 `~/.soundrobe/` data directory, so the browser service uses the same local
