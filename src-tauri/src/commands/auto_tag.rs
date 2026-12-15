@@ -7681,11 +7681,9 @@ async fn apply_recording_tags(
             .cloned();
         let needs_receipt = row.is_some();
         let attempt = attempt_id.clone();
-        let (replaced, receipt) = write_track_queued_guarded(queue, path.into(), patch, true, before.clone(), move |path| {
+        let receipt = write_track_queued_guarded(queue, path.into(), patch, true, before.clone(), move |path| {
             if needs_receipt { track_payload_digest(path).map(Some) } else { Ok(None) }
         }, move |path, outcome, payload_digest| {
-            let replaced = outcome == super::mutations::TrackWriteOutcome::Replaced;
-            let receipt = (move || -> Result<Option<CoreReceipt>, ApiError> {
             let (Some(before), Some(row), Some(payload_digest)) = (before, row, payload_digest) else {return Ok(None);};
             let post_write = RecordingSource::capture(path)?;
             let actual = RecordingCore::read(path)?;
@@ -7705,8 +7703,6 @@ async fn apply_recording_tags(
             };
             receipt.validate_current(path).map_err(ApiError::Message)?;
             Ok(Some(receipt))
-            })()?;
-            Ok((replaced, receipt))
         })
         .await?;
         if let Some(receipt) = receipt {
@@ -7716,8 +7712,7 @@ async fn apply_recording_tags(
             checkpoint_evidence(serde_json::json!({"pendingCoreReceipts":receipts}))
                 .map_err(ApiError::Message)?;
         }
-        // A file whose tags already held these values is left as it was.
-        written += usize::from(replaced);
+        written += 1;
     }
     Ok((written, receipts))
 }
@@ -7918,21 +7913,20 @@ async fn apply_candidate_tags_reported(
                 }
                 Ok(())
             },
-            move |path, outcome, _| {
+            move |path, _, _| {
                 if let Some(sources) = observe_sources {
                     sources
                         .lock()
                         .map_err(|_| ApiError::Message("grouped source guard failed".into()))?
                         [index] = RecordingSource::capture(path)?;
                 }
-                Ok(outcome == super::mutations::TrackWriteOutcome::Replaced)
+                Ok(())
             },
         )
         .await
         {
-            // A file whose tags already held these values is left as it was.
-            Ok(replaced) => {
-                written += usize::from(replaced);
+            Ok(()) => {
+                written += 1;
                 report_write(&file_path);
             }
             Err(ApiError::WriteQueue(error)) => {
@@ -8352,8 +8346,9 @@ mod tests {
         let (written, _) = apply_recording_tags(&album, &tracks, &queue, None)
             .await
             .unwrap();
-        // The run summary counts files written; a file left as it was is not one.
-        assert_eq!(written, 0);
+        // Callers check that every file now holds the accepted tags, so a file
+        // that already held them counts even though its bytes are untouched.
+        assert_eq!(written, 1);
         assert_eq!(
             fs::read(&file).unwrap(),
             once,
@@ -12086,11 +12081,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(written, 1);
-        // The run summary counts files written; a file left as it was is not one.
+        // A repeat pass leaves the file as it was, yet the file still holds the
+        // accepted tags: the readback gate compares this count with the track count.
+        let bytes = fs::read(&track_path).unwrap();
         let again = apply_candidate_tags(&album, &candidate, &WriteQueue::default())
             .await
             .unwrap();
-        assert_eq!(again, 0);
+        assert_eq!(again, 1);
+        assert_eq!(fs::read(&track_path).unwrap(), bytes);
 
         // The ARTIST display credit is preserved.
         let read = crate::commands::tracks::read_track_metadata(&track_path).unwrap();
