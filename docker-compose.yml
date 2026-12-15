@@ -18,8 +18,9 @@ services:
       - "${SOUNDROBE_LIBRARY_1_PATH:?Set SOUNDROBE_LIBRARY_1_PATH}:/libraries/${SOUNDROBE_LIBRARY_1_NAME:-music}:rw"
       # Add one direct bind mount per additional library root, for example:
       # - "/volume1/audiobooks:/libraries/audiobooks:rw"
-      # Optional staging area: a folder OUTSIDE /libraries where raw downloads
-      # are dropped. Also set SOUNDROBE_STAGING_DIR: /staging (see
+      # Optional staging area: a folder OUTSIDE /libraries. Raw downloads go in
+      # its _inbox folder; releases then wait at Artist/Album. Also set
+      # SOUNDROBE_STAGING_DIR: /staging (see
       # docs/web-service.md#staging-area).
       # - "/volume1/downloads/soundrobe-staging:/staging:rw"
     read_only: true

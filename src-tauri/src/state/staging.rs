@@ -3,19 +3,29 @@
 //!
 //! The pure planning and the idempotent executors live in `crate::staging`.
 //! This module owns what is specific to the server: the inbox scan, the
-//! ledger of item statuses, the moves into `_review` and `_duplicates`, and
-//! the import through the shared `WriteQueue`. The ledger holds statuses only;
-//! the files themselves are the state, so a restart re-derives the rest.
+//! ledger of item statuses, where releases wait and the moves to `.duplicates`,
+//! and the import through the shared `WriteQueue`. The ledger holds statuses
+//! (and where each release waits); the files themselves are the state, so a
+//! restart re-derives the rest.
 //!
+//! Staging shares the library's folder structure, so a release waiting for
+//! approval already sits at the relative path it will have in the library.
 //! Layout under `<staging>`:
 //!
 //! ```text
-//! <entry>                  inbox: anything dropped (folder, archive, iso, image)
-//! .work/<id>/              preparation in progress
-//! _review/<id>/<name>      prepared releases waiting for approval
-//! _duplicates/<id>/<name>  losing editions, parked and never deleted
-//! _originals/<id>/         consumed inputs and left-behind files
+//! _inbox/<entry>               raw downloads: the only place scanned for new entries
+//! <Artist>/<Album>/            a release waiting for approval
+//! Compilations/<Album>/        the same, for albums that belong to no single artist
+//! .unsorted/<id>/<name>        a waiting release with no known artist
+//! .work/<id>/                  preparation in progress
+//! .duplicates/<id>/<name>      losing editions, set aside and never deleted
+//! .originals/<id>/             consumed inputs and left-behind files
 //! ```
+//!
+//! Folders the operator puts at `<Artist>/<Album>` are never adopted, moved,
+//! merged into or overwritten: a waiting release that wants such a path takes
+//! the next free name instead. Ledgers written before this layout record no
+//! path, and read it as `_review/<id>/<name>`.
 
 use crate::staging::copies::{describe, find_copies};
 use crate::staging::duplicates::{judge, Evidence, Held, Verdict};
@@ -27,7 +37,7 @@ use crate::staging::plan::{
 };
 use crate::staging::{move_path, sanitize_component, Passwords, StagingError, Tools};
 use crate::state::events::EventBus;
-use crate::state::library::discover_library_roots;
+use crate::state::library::LibrarySource;
 use crate::state::library_authority::AuthorityError;
 use crate::state::write_queue::{spawn_write_blocking, WriteQueue};
 use serde::{Deserialize, Serialize};
@@ -39,12 +49,20 @@ use time::format_description::well_known::Rfc3339;
 
 pub const EVENT_CHANNEL: &str = "staging:event";
 
+/// Where raw downloads go; the only folder scanned for new entries.
+const INBOX: &str = "_inbox";
 const WORK: &str = ".work";
-const REVIEW: &str = "_review";
-const DUPLICATES: &str = "_duplicates";
-const ORIGINALS: &str = "_originals";
-/// Top-level names the scan never treats as inbox entries.
-const RESERVED: [&str; 4] = [WORK, REVIEW, DUPLICATES, ORIGINALS];
+const DUPLICATES: &str = ".duplicates";
+const ORIGINALS: &str = ".originals";
+/// A waiting release with no artist to file it under.
+const UNSORTED: &str = ".unsorted";
+/// Where releases waited before they were filed like the library; a ledger
+/// record with no `path` is read as being here.
+const LEGACY_REVIEW: &str = "_review";
+
+/// Under `.originals/<id>`, where the files an import left behind go, apart
+/// from anything the preparation swept there.
+const LEFT_BEHIND: &str = ".imported";
 
 /// What the operator configured; `None` of this means the feature is off.
 #[derive(Clone)]
@@ -68,18 +86,20 @@ impl std::fmt::Debug for StagingConfig {
 }
 
 impl StagingConfig {
-    /// Validates the `SOUNDROBE_STAGING_*` settings against the library base. Every failure is a startup error:
-    /// a staging folder under the library base would become a library root,
-    /// and an ambiguous target would import into a guess.
+    /// Validates the `SOUNDROBE_STAGING_*` settings against the libraries. Every
+    /// failure is a startup error: a staging folder inside, or around, what
+    /// the libraries claim would be scanned as music or hold it as inbox, and
+    /// an ambiguous target would import into a guess.
     pub fn from_sources(
         dir: Option<PathBuf>,
         target: Option<&str>,
         auto_import: Option<&str>,
-        library_root_dir: &Path,
+        library: LibrarySource<'_>,
     ) -> anyhow::Result<Option<Self>> {
         let Some(dir) = dir.filter(|dir| !dir.as_os_str().is_empty()) else {
             return Ok(None);
         };
+        let variable = library.variable();
         anyhow::ensure!(
             dir.is_absolute(),
             "SOUNDROBE_STAGING_DIR must be an absolute path"
@@ -87,15 +107,33 @@ impl StagingConfig {
         std::fs::create_dir_all(&dir)
             .map_err(|error| anyhow::anyhow!("SOUNDROBE_STAGING_DIR is unusable: {error}"))?;
         let dir = dir.canonicalize()?;
-        let libraries = discover_library_roots(library_root_dir).map_err(|error| {
-            anyhow::anyhow!("SOUNDROBE_LIBRARY_ROOT_DIR is unusable for staging: {error}")
-        })?;
-        let base = library_root_dir.canonicalize()?;
+        let libraries = library
+            .roots()
+            .map_err(|error| anyhow::anyhow!("{variable} is unusable for staging: {error}"))?;
+        let claimed = library
+            .claimed()
+            .map_err(|error| anyhow::anyhow!("{variable} is unusable for staging: {error}"))?;
         anyhow::ensure!(
-            !dir.starts_with(&base) && !base.starts_with(&dir),
-            "SOUNDROBE_STAGING_DIR must not overlap SOUNDROBE_LIBRARY_ROOT_DIR, \
+            !dir.starts_with(&claimed) && !claimed.starts_with(&dir),
+            "SOUNDROBE_STAGING_DIR must not overlap {variable}, \
              or the staging folder would be mounted as a library"
         );
+        // The pipeline moves whatever it finds here, so a link could lead it
+        // out of the staging folder.
+        let inbox = dir.join(INBOX);
+        match std::fs::symlink_metadata(&inbox) {
+            Ok(meta) => anyhow::ensure!(
+                meta.is_dir(),
+                "{} must be a folder, not a link or a file",
+                inbox.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&inbox).map_err(|error| {
+                    anyhow::anyhow!("{} could not be created: {error}", inbox.display())
+                })?
+            }
+            Err(error) => anyhow::bail!("{} is unusable: {error}", inbox.display()),
+        }
 
         let roots = libraries.roots();
         let target_id = target.map(str::trim).filter(|id| !id.is_empty());
@@ -108,7 +146,7 @@ impl StagingConfig {
             })?,
             (None, [only]) => only,
             (None, []) => anyhow::bail!(
-                "staging needs a library root to import into, but SOUNDROBE_LIBRARY_ROOT_DIR has none"
+                "staging needs a library root to import into, but {variable} has none"
             ),
             (None, roots) => anyhow::bail!(
                 "SOUNDROBE_STAGING_TARGET is required when several library roots are mounted ({})",
@@ -146,8 +184,8 @@ fn root_ids(roots: &[crate::state::library::LibraryRoot]) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReleaseRecord {
-    /// Unique within the item; also the folder name under `_review/<id>` or
-    /// `_duplicates/<id>` the release was parked in.
+    /// Unique within the item: what commands call the release. It is no longer
+    /// where the release is; `path` is.
     name: String,
     artist: Option<String>,
     folder: String,
@@ -158,13 +196,26 @@ struct ReleaseRecord {
     #[serde(default)]
     detail: Option<String>,
     /// For a duplicate release: the copy that stays, a library album or the
-    /// path of another release waiting in `_review`.
+    /// path of another release waiting in staging.
     #[serde(default)]
     kept: Option<PathBuf>,
     /// Copies the operator said this release is no duplicate of, so the same
     /// copy is not flagged again.
     #[serde(default)]
     different_from: Vec<PathBuf>,
+    /// Where the release is, relative to the staging folder. A ledger written
+    /// before releases were filed like the library has none, and its releases
+    /// wait in `_review/<id>/<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<PathBuf>,
+}
+
+/// Where the release `record` of item `id` is on disk.
+fn release_dir(staging: &Path, id: &str, record: &ReleaseRecord) -> PathBuf {
+    match &record.path {
+        Some(path) => staging.join(path),
+        None => staging.join(LEGACY_REVIEW).join(id).join(&record.name),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -258,7 +309,7 @@ fn list_entries(dir: &Path) -> std::io::Result<Vec<String>> {
             tracing::warn!(%name, "staging entry that is a symbolic link is ignored");
             continue;
         }
-        if !name.starts_with('.') && !RESERVED.contains(&name.as_str()) {
+        if !name.starts_with('.') {
             names.push(name);
         }
     }
@@ -311,7 +362,11 @@ fn merge_move(from: &Path, to: &Path) -> crate::staging::Result<()> {
 fn unique_name(wanted: &str, taken: &HashSet<String>, dir: Option<&Path>) -> String {
     let mut candidate = wanted.to_string();
     let mut attempt = 1;
-    while taken.contains(&candidate) || dir.is_some_and(|dir| dir.join(&candidate).exists()) {
+    // A link counts as taken even when it points nowhere: renaming over it
+    // would replace it.
+    while taken.contains(&candidate)
+        || dir.is_some_and(|dir| std::fs::symlink_metadata(dir.join(&candidate)).is_ok())
+    {
         attempt += 1;
         candidate = format!("{wanted} ({attempt})");
     }
@@ -351,7 +406,7 @@ fn move_copies_aside(parked: &Path, aside: &Path) -> Result<Vec<String>, String>
         .iter()
         .find(|file| std::fs::symlink_metadata(aside.join(file)).is_ok())
     {
-        return Err(format!("{taken} is already set aside in _duplicates"));
+        return Err(format!("{taken} is already set aside in .duplicates"));
     }
     for file in &removals {
         move_path(&parked.join(file), &aside.join(file))
@@ -450,8 +505,8 @@ pub struct ReleaseView {
     #[serde(flatten)]
     status: StatusParts,
     can_approve: bool,
-    /// Where it waits in `_review`, which a duplicate's `kept` names when the
-    /// copy that stays is another waiting release.
+    /// Where it waits, which a duplicate's `kept` names when the copy that
+    /// stays is another waiting release.
     path: Option<String>,
 }
 
@@ -474,6 +529,16 @@ fn release_can_approve(record: &ReleaseRecord) -> bool {
         && record.artist.is_some()
 }
 
+/// A release the operator can name the artist of. A damaged one with no artist
+/// could otherwise never be approved.
+fn release_needs_artist(record: &ReleaseRecord) -> bool {
+    match &record.status {
+        ItemStatus::Review(ReviewReason::NoArtist) => true,
+        ItemStatus::Review(ReviewReason::DamagedAudio) => record.artist.is_none(),
+        _ => false,
+    }
+}
+
 fn item_can_retry(item: &Item) -> bool {
     matches!(
         item.status,
@@ -481,7 +546,7 @@ fn item_can_retry(item: &Item) -> bool {
     )
 }
 
-fn view_of(review: &Path, id: &str, item: &Item) -> ItemView {
+fn view_of(staging: &Path, id: &str, item: &Item) -> ItemView {
     let mut status = status_parts(&item.status);
     if status.detail.is_none() {
         status.detail = item.detail.clone();
@@ -508,9 +573,7 @@ fn view_of(review: &Path, id: &str, item: &Item) -> ItemView {
                 status: release_status(record),
                 can_approve: release_can_approve(record),
                 path: matches!(record.status, ItemStatus::Review(_)).then(|| {
-                    review
-                        .join(id)
-                        .join(&record.name)
+                    release_dir(staging, id, record)
                         .to_string_lossy()
                         .into_owned()
                 }),
@@ -569,9 +632,17 @@ pub struct DuplicateResolved {
     status: StatusParts,
 }
 
+/// Where Set artist left the release.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSet {
+    #[serde(flatten)]
+    status: StatusParts,
+}
+
 /// What the audio says about a release the tags call new.
 enum AudioVerdict {
-    /// A held copy stays: a library album, or a release waiting in `_review`.
+    /// A held copy stays: a library album, or a release waiting in staging.
     Duplicate { kept: PathBuf, evidence: Evidence },
     /// Nothing held is the same, or this release replaces waiting copies,
     /// named by item id, release name and evidence.
@@ -630,6 +701,9 @@ pub struct StagingService {
     inner: Mutex<Inner>,
     /// Held for the length of one scan, so passes never overlap.
     pass: tokio::sync::Mutex<()>,
+    /// Held while a waiting path is chosen and recorded, so a scan and a
+    /// command never pick the same one.
+    placing: Mutex<()>,
 }
 
 impl StagingService {
@@ -670,6 +744,7 @@ impl StagingService {
                 typed: HashMap::new(),
             }),
             pass: tokio::sync::Mutex::new(()),
+            placing: Mutex::new(()),
         }
     }
 
@@ -691,12 +766,40 @@ impl StagingService {
         });
         items
             .into_iter()
-            .map(|(id, item)| view_of(&self.config.dir.join(REVIEW), id, item))
+            .map(|(id, item)| view_of(&self.config.dir, id, item))
             .collect()
     }
 
     fn dir(&self, kind: &str, id: &str) -> PathBuf {
         self.config.dir.join(kind).join(id)
+    }
+
+    fn inbox(&self) -> PathBuf {
+        self.config.dir.join(INBOX)
+    }
+
+    /// Where the release `name` of item `id` is on disk.
+    fn path_of(&self, id: &str, name: &str) -> PathBuf {
+        let inner = self.inner.lock().expect("staging ledger lock");
+        inner
+            .ledger
+            .items
+            .get(id)
+            .and_then(|item| item.releases.iter().find(|record| record.name == name))
+            .map(|record| release_dir(&self.config.dir, id, record))
+            .unwrap_or_else(|| self.dir(LEGACY_REVIEW, id).join(name))
+    }
+
+    /// Removes the folder a release left, when the move left it empty: an
+    /// artist folder with no other release, or a spent `.unsorted/<id>`. A
+    /// folder holding anything is the operator's and stays; nothing is
+    /// deleted, and the staging folder itself is never touched.
+    fn tidy(&self, left: &Path) {
+        if let Some(parent) = left.parent() {
+            if parent != self.config.dir && parent.starts_with(&self.config.dir) {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
     }
 
     fn persist(&self, inner: &Inner) {
@@ -726,7 +829,7 @@ impl StagingService {
             let result = change(item);
             item.updated_at = now();
             Self::redact(item, typed.as_deref());
-            let view = view_of(&self.config.dir.join(REVIEW), id, item);
+            let view = view_of(&self.config.dir, id, item);
             self.persist(&inner);
             (result, view)
         };
@@ -775,7 +878,7 @@ impl StagingService {
     /// Looks at the inbox once. An entry is ready when its fingerprint matches
     /// the previous look, so a download still growing is left alone.
     async fn observe(&self, names: Vec<String>) -> HashSet<String> {
-        let dir = self.config.dir.clone();
+        let dir = self.inbox();
         let looked = tokio::task::spawn_blocking(move || {
             names
                 .into_iter()
@@ -810,11 +913,11 @@ impl StagingService {
         let Ok(_pass) = self.pass.try_lock() else {
             return false;
         };
-        let dir = self.config.dir.clone();
+        let dir = self.inbox();
         let names = match tokio::task::spawn_blocking(move || list_entries(&dir)).await {
             Ok(Ok(names)) => names,
             Ok(Err(error)) => {
-                tracing::error!(%error, dir = %self.config.dir.display(), "staging folder cannot be read");
+                tracing::error!(%error, dir = %self.inbox().display(), "staging inbox cannot be read");
                 return true;
             }
             Err(_) => return true,
@@ -905,7 +1008,7 @@ impl StagingService {
             return self.finish(id, host, &work, &originals).await;
         }
         if !adopted {
-            let (inbox, into) = (self.config.dir.join(&entry), work.clone());
+            let (inbox, into) = (self.inbox().join(&entry), work.clone());
             // Present already means a crash after the move and before the flag
             // below; never delete from the inbox on a guess.
             let taken = work.join(&entry).exists();
@@ -1152,6 +1255,7 @@ impl StagingService {
                     detail: None,
                     kept: None,
                     different_from: Vec::new(),
+                    path: None,
                 },
             )
         });
@@ -1180,9 +1284,9 @@ impl StagingService {
         .await
     }
 
-    /// Files a release that another copy holds. It waits in `_review` for the
-    /// operator to choose which copy stays, unless auto import is on, which
-    /// parks it in `_duplicates` as it always did.
+    /// Files a release that another copy holds. It waits where its library
+    /// path is for the operator to choose which copy stays, unless auto import
+    /// is on, which sets it aside in `.duplicates` as it always did.
     async fn park_duplicate(
         &self,
         id: &str,
@@ -1211,9 +1315,11 @@ impl StagingService {
         .await
     }
 
-    /// Records the outcome, then moves the folder into `_review/<id>` or
-    /// `_duplicates/<id>` by the status. The record comes first so a crash
-    /// between the two leaves a release the next pass finds and parks again.
+    /// Records the outcome, then moves the folder to where it waits: its
+    /// library path under the staging folder (`.unsorted/<id>` with no
+    /// artist), or `.duplicates/<id>` for a duplicate set aside. The record
+    /// comes first so a crash between the two leaves a release the next pass
+    /// finds and parks again.
     #[allow(clippy::too_many_arguments)]
     async fn park_dir(
         &self,
@@ -1228,55 +1334,22 @@ impl StagingService {
         detail: Option<String>,
         kept: Option<PathBuf>,
     ) -> Option<PathBuf> {
-        let kind = if matches!(status, ItemStatus::Duplicate { .. }) {
-            DUPLICATES
-        } else {
-            REVIEW
-        };
-        let group = self.dir(kind, id);
-        // A record whose folder was never moved is what a crash between the
-        // record and the move leaves; this run takes it over instead of
-        // adding a second row for the same release.
-        let unmoved = {
-            let inner = self.inner.lock().expect("staging ledger lock");
-            inner.ledger.items.get(id).and_then(|item| {
-                item.releases
-                    .iter()
-                    .find(|r| {
-                        r.folder == wanted
-                            && matches!(
-                                r.status,
-                                ItemStatus::Review(_) | ItemStatus::Duplicate { .. }
-                            )
-                            && !group.join(&r.name).exists()
-                    })
-                    .map(|r| r.name.clone())
-            })
-        };
-        let name = unmoved.unwrap_or_else(|| {
-            unique_name(
-                &sanitize_component(&wanted),
-                &self.taken_names(id),
-                Some(&group),
-            )
-        });
-        let target = group.join(&name);
-        self.update(id, host, |item| {
-            Self::record_release(
-                item,
-                ReleaseRecord {
-                    name: name.clone(),
-                    artist: artist.clone(),
-                    folder: wanted.clone(),
-                    tracks,
-                    quality,
-                    status: status.clone(),
-                    detail: detail.clone(),
-                    kept: kept.clone(),
-                    different_from: Vec::new(),
-                },
-            )
-        });
+        let (name, target) = self.claim(
+            id,
+            host,
+            ReleaseRecord {
+                name: String::new(),
+                artist,
+                folder: wanted,
+                tracks,
+                quality,
+                status,
+                detail,
+                kept,
+                different_from: Vec::new(),
+                path: None,
+            },
+        );
         let (from, to) = (source, target.clone());
         let moved = Self::blocking(move || move_path(&from, &to))
             .await
@@ -1294,9 +1367,129 @@ impl StagingService {
         }
     }
 
+    /// Chooses where `record` goes and records it, in one step no other scan
+    /// or command can interleave with. Returns the name it got and the path.
+    /// A record whose folder was never moved is what a crash between the
+    /// record and the move leaves; this run takes it over, at the path it
+    /// already holds, instead of adding a second row for the same release.
+    fn claim(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        mut record: ReleaseRecord,
+    ) -> (String, PathBuf) {
+        let _placing = self.placing.lock().expect("staging placement lock");
+        let unmoved = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            inner.ledger.items.get(id).and_then(|item| {
+                item.releases
+                    .iter()
+                    .find(|r| {
+                        r.folder == record.folder
+                            && r.artist == record.artist
+                            && matches!(
+                                r.status,
+                                ItemStatus::Review(_) | ItemStatus::Duplicate { .. }
+                            )
+                            && (r.path.is_some() || matches!(r.status, ItemStatus::Review(_)))
+                            && !release_dir(&self.config.dir, id, r).exists()
+                    })
+                    .cloned()
+            })
+        };
+        let duplicate = matches!(record.status, ItemStatus::Duplicate { .. });
+        let wanted = sanitize_component(&record.folder);
+        let (name, rel) = match unmoved {
+            Some(found) if duplicate || found.path.is_some() => {
+                let rel = found
+                    .path
+                    .clone()
+                    .unwrap_or_else(|| Path::new(DUPLICATES).join(id).join(&found.name));
+                (found.name, rel)
+            }
+            Some(found) => {
+                // Written before releases were filed like the library, and
+                // never moved: it waits in its library place from now on.
+                let rel =
+                    self.waiting_path(id, &found.name, record.artist.as_deref(), &record.folder);
+                (found.name, rel)
+            }
+            None if duplicate => {
+                let group = self.dir(DUPLICATES, id);
+                let name = unique_name(&wanted, &self.taken_names(id), Some(&group));
+                let rel = Path::new(DUPLICATES).join(id).join(&name);
+                (name, rel)
+            }
+            None => {
+                let taken = self.taken_names(id);
+                let unsorted = self.dir(UNSORTED, id);
+                let name = unique_name(&wanted, &taken, Some(&unsorted));
+                let rel = self.waiting_path(id, &name, record.artist.as_deref(), &record.folder);
+                (name, rel)
+            }
+        };
+        record.name = name.clone();
+        record.path = Some(rel.clone());
+        self.update(id, host, |item| Self::record_release(item, record));
+        (name, self.config.dir.join(rel))
+    }
+
+    /// Where a release of `artist` named `folder` waits, relative to the
+    /// staging folder: the library's own path for it, the next free name if
+    /// that is taken on disk or by another waiting release, and under
+    /// `.unsorted/<id>/<name>` when there is no artist to file it under.
+    fn waiting_path(&self, id: &str, name: &str, artist: Option<&str>, folder: &str) -> PathBuf {
+        artist
+            .and_then(|artist| self.library_path(artist, folder, None))
+            .unwrap_or_else(|| Path::new(UNSORTED).join(id).join(name))
+    }
+
+    /// The staging-relative path the library would file a release at, made
+    /// free. `None` when the artist's folder would be the inbox itself. `own`
+    /// is the release being placed, by item id and name, which does not stand
+    /// in its own way.
+    fn library_path(
+        &self,
+        artist: &str,
+        folder: &str,
+        own: Option<(&str, &str)>,
+    ) -> Option<PathBuf> {
+        let wanted = destination(&self.config.dir, artist, folder);
+        let home = wanted.parent()?;
+        let album = wanted.file_name()?.to_str()?;
+        let relative = home.strip_prefix(&self.config.dir).ok()?;
+        if relative
+            .components()
+            .next()
+            .is_some_and(|first| first.as_os_str().eq_ignore_ascii_case(INBOX))
+        {
+            return None;
+        }
+        let taken: HashSet<String> = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            inner
+                .ledger
+                .items
+                .iter()
+                .flat_map(|(id, item)| {
+                    item.releases
+                        .iter()
+                        .filter(move |record| {
+                            matches!(record.status, ItemStatus::Review(_))
+                                && own != Some((id.as_str(), record.name.as_str()))
+                        })
+                        .map(move |record| release_dir(&self.config.dir, id, record))
+                })
+                .filter(|path| path.parent() == Some(home))
+                .filter_map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect()
+        };
+        Some(relative.join(unique_name(album, &taken, Some(home))))
+    }
+
     /// Settles the item once every release has an outcome. With no failure the
     /// work dir holds only what the import left behind, which moves to
-    /// `_originals`; a failure keeps the work dir for a retry.
+    /// `.originals`; a failure keeps the work dir for a retry.
     async fn finish(&self, id: &str, host: &StagingHost<'_>, work: &Path, originals: &Path) {
         let status = {
             let inner = self.inner.lock().expect("staging ledger lock");
@@ -1315,7 +1508,7 @@ impl StagingService {
                 .await
                 .and_then(|result| result.map_err(|error| error.to_string()));
             if let Err(message) = swept {
-                tracing::warn!(%message, id, "leftover files could not be moved to _originals");
+                tracing::warn!(%message, id, "leftover files could not be moved to .originals");
             }
         }
         self.update(id, host, |item| {
@@ -1411,7 +1604,7 @@ impl StagingService {
         name: &str,
         dest: &Path,
     ) -> Result<(), ImportFailure> {
-        let parked = self.dir(REVIEW, id).join(name);
+        let parked = self.path_of(id, name);
         if !parked.is_dir() {
             return Err(ImportFailure::Other(format!(
                 "the parked release is missing on disk: {}",
@@ -1429,21 +1622,26 @@ impl StagingService {
                 item.status = status;
             }
         });
-        let leftover = self.dir(ORIGINALS, id).join(REVIEW).join(name);
-        let swept = Self::blocking(move || merge_move(&parked, &leftover))
+        // Beside what the preparation swept into `.originals/<id>`, never over
+        // it: a move replaces a file already there.
+        let left_behind = self.dir(ORIGINALS, id).join(LEFT_BEHIND);
+        let leftover = left_behind.join(unique_name(name, &HashSet::new(), Some(&left_behind)));
+        let (from, to) = (parked.clone(), leftover);
+        let swept = Self::blocking(move || merge_move(&from, &to))
             .await
             .and_then(|result| result.map_err(|error| error.to_string()));
         if let Err(message) = swept {
-            tracing::warn!(%message, id, "left-behind files could not be moved to _originals");
+            tracing::warn!(%message, id, "left-behind files could not be moved to .originals");
         }
+        self.tidy(&parked);
         // What waited as a copy of this release now has the library album to
         // be a copy of.
-        self.repoint(&self.dir(REVIEW, id).join(name), dest, host);
+        self.repoint(&parked, dest, host);
         (host.on_imported)(dest);
         Ok(())
     }
 
-    /// Imports a release that waits in `_review`. `folder` names it when the
+    /// Imports a release that waits in staging. `folder` names it when the
     /// item holds several. A destination that already exists is refused and
     /// the release stays where it is.
     pub async fn approve(
@@ -1471,7 +1669,7 @@ impl StagingService {
     }
 
     /// Moves the worse copy of each pair of a release that waits as
-    /// `duplicate-tracks` to `_duplicates/<id>/<name>/`, never deleting, then
+    /// `duplicate-tracks` to `.duplicates/<id>/<name>/`, never deleting, then
     /// decides the release again as `process` would have: it is ready to
     /// import, imported when auto import is on, a duplicate of a library
     /// edition, or waiting on whatever else the planner finds. `folder` names
@@ -1489,7 +1687,7 @@ impl StagingService {
             "waiting on copies of a track",
             "nothing in this item has copies to remove",
         )?;
-        let parked = self.dir(REVIEW, id).join(&record.name);
+        let parked = self.path_of(id, &record.name);
         if !parked.is_dir() {
             return Err(format!(
                 "the parked release is missing on disk: {}",
@@ -1513,25 +1711,49 @@ impl StagingService {
             .map_err(|error| format!("write queue unavailable: {error}"))?
             .map_err(|error| error.to_string())??;
         let (removed, release) = moved;
+        let status = self
+            .redecide(
+                id,
+                host,
+                &record.name,
+                release,
+                &record.different_from,
+                "moved the copies aside, but ",
+            )
+            .await?;
+        Ok(CopiesRemoved { removed, status })
+    }
 
+    /// Decides a release that waits in place again, as `process` would have
+    /// when it was fresh from preparation: ready to import, imported when auto
+    /// import is on, a duplicate of an edition held, or waiting on whatever
+    /// else the planner finds. `apart` holds copies the operator said it is
+    /// no duplicate of; `context` leads the error of a library that cannot be
+    /// read, saying what was already done.
+    async fn redecide(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        name: &str,
+        release: Release,
+        apart: &[PathBuf],
+        context: &str,
+    ) -> Result<StatusParts, String> {
         let (target, artists) = (
             self.config.target.clone(),
             [release.key.artist.clone()].into(),
         );
         let index = Self::blocking(move || index_library(&target, &artists))
             .await?
-            .map_err(|error| format!("moved the copies aside, but {error}"))?;
+            .map_err(|error| format!("{context}{error}"))?;
         let decision = plan(vec![release], &index, &self.config.target)
             .pop()
             .expect("one release, one decision");
-        // The release was held back for its copies, so the audio has not yet
-        // been compared with what else waits.
+        // The release was held back, so the audio has not yet been compared
+        // with what else waits.
         let (decision, evidence, beaten) = match decision {
             Decision::Import { release, dest } => {
-                match self
-                    .audio_verdict(&release, &index, &record.different_from)
-                    .await
-                {
+                match self.audio_verdict(&release, &index, apart).await {
                     AudioVerdict::Duplicate { kept, evidence } => {
                         (Decision::Duplicate { release, kept }, evidence, Vec::new())
                     }
@@ -1544,16 +1766,125 @@ impl StagingService {
             }
             other => (other, Evidence::SameAlbum, Vec::new()),
         };
-        let name = self
-            .settle_parked(id, host, &record.name, decision, evidence)
-            .await;
+        let name = self.settle_parked(id, host, name, decision, evidence).await;
         if let Some(kept) = self.stands_at(id, &name) {
             self.replace_copies(host, &beaten, &kept);
         }
+        self.release_state(id, &name)
+            .ok_or_else(|| "the release is no longer listed".to_string())
+    }
+
+    /// Files a release that waits with no artist under the one the operator
+    /// names: moves it from `.unsorted` to its place beside the library's
+    /// layout, then decides it again as `remove_copies` does. `folder` names
+    /// the release when the item holds several.
+    pub async fn set_artist(
+        &self,
+        id: &str,
+        folder: Option<&str>,
+        artist: &str,
+        host: &StagingHost<'_>,
+    ) -> Result<ArtistSet, String> {
+        let artist = artist.trim();
+        if artist.is_empty() {
+            return Err("enter the artist's name".into());
+        }
+        let record = self.pick_release(
+            id,
+            folder,
+            release_needs_artist,
+            "waiting for an artist",
+            "no release in this item is waiting for an artist",
+        )?;
+        // A crash after the new place was recorded and before the move leaves
+        // the files where a release with no artist waits; this finishes it.
+        let recorded = self.path_of(id, &record.name);
+        let from = [
+            recorded.clone(),
+            self.dir(UNSORTED, id).join(&record.name),
+            self.dir(LEGACY_REVIEW, id).join(&record.name),
+        ]
+        .into_iter()
+        .find(|place| place.is_dir())
+        .ok_or_else(|| {
+            format!(
+                "the parked release is missing on disk: {}",
+                recorded.display()
+            )
+        })?;
+        let to = self.relocate(id, host, &record, artist)?;
+        let (source, target) = (from.clone(), to.clone());
+        let moved: Result<(), String> = async {
+            host.write_queue
+                .run_for_folder_checked(&from, async move {
+                    spawn_write_blocking(move || {
+                        move_path(&source, &target).map_err(|error| error.to_string())
+                    })
+                    .await
+                })
+                .await
+                .map_err(|error| format!("write queue unavailable: {error}"))?
+                .map_err(|error| error.to_string())??;
+            Ok(())
+        }
+        .await;
+        if let Err(message) = moved {
+            self.update(id, host, |item| {
+                if let Some(found) = item.releases.iter_mut().find(|r| r.name == record.name) {
+                    found.artist = record.artist.clone();
+                    found.path = record.path.clone();
+                }
+            });
+            return Err(format!("could not move it: {message}"));
+        }
+        self.tidy(&from);
+        self.repoint(&from, &to, host);
+        // Deciding again would lose the damage and could import it.
+        if record.status == ItemStatus::Review(ReviewReason::DamagedAudio) {
+            let status = self
+                .release_state(id, &record.name)
+                .ok_or_else(|| "the release is no longer listed".to_string())?;
+            return Ok(ArtistSet { status });
+        }
+        let filed = ReleaseRecord {
+            artist: Some(artist.to_string()),
+            ..record.clone()
+        };
+        let release = rescan(&to, &filed)?;
         let status = self
-            .release_state(id, &name)
-            .ok_or_else(|| "the release is no longer listed".to_string())?;
-        Ok(CopiesRemoved { removed, status })
+            .redecide(
+                id,
+                host,
+                &record.name,
+                release,
+                &record.different_from,
+                "moved it, but ",
+            )
+            .await?;
+        Ok(ArtistSet { status })
+    }
+
+    /// Records the artist and the new waiting path of a release, which is
+    /// about to move there, and returns that path.
+    fn relocate(
+        &self,
+        id: &str,
+        host: &StagingHost<'_>,
+        record: &ReleaseRecord,
+        artist: &str,
+    ) -> Result<PathBuf, String> {
+        let _placing = self.placing.lock().expect("staging placement lock");
+        let rel = self
+            .library_path(artist, &record.folder, Some((id, &record.name)))
+            .ok_or_else(|| format!("{artist:?} cannot name a folder in staging"))?;
+        let (artist, path) = (artist.to_string(), rel.clone());
+        self.update(id, host, |item| {
+            if let Some(found) = item.releases.iter_mut().find(|r| r.name == record.name) {
+                found.artist = Some(artist);
+                found.path = Some(path);
+            }
+        });
+        Ok(self.config.dir.join(rel))
     }
 
     fn release_state(&self, id: &str, name: &str) -> Option<StatusParts> {
@@ -1567,7 +1898,7 @@ impl StagingService {
 
     /// Where the release `name` of item `id` is now, for a copy to name as the
     /// one that stays: its library folder once imported, its place in
-    /// `_review` while it waits, `None` once it is set aside.
+    /// staging while it waits, `None` once it is set aside.
     fn stands_at(&self, id: &str, name: &str) -> Option<PathBuf> {
         let inner = self.inner.lock().expect("staging ledger lock");
         let record = inner
@@ -1579,16 +1910,16 @@ impl StagingService {
             .find(|record| record.name == name)?;
         match &record.status {
             ItemStatus::Imported { dest } => Some(dest.clone()),
-            ItemStatus::Review(_) => Some(self.dir(REVIEW, id).join(name)),
+            ItemStatus::Review(_) => Some(release_dir(&self.config.dir, id, record)),
             _ => None,
         }
     }
 
     /// Records what the planner decided about the release parked as `name`,
     /// the way `process` does for one fresh from preparation but in place: it
-    /// stays in `_review` unless it imports (auto import) or is a duplicate of
-    /// a library edition. Returns the release's name, which changes only when
-    /// `_duplicates` already holds that one.
+    /// stays where it waits unless it imports (auto import) or is a duplicate
+    /// of a library edition. Returns the release's name, which changes only
+    /// when `.duplicates` already holds that one.
     async fn settle_parked(
         &self,
         id: &str,
@@ -1642,18 +1973,22 @@ impl StagingService {
                 taken.remove(name);
                 let group = self.dir(DUPLICATES, id);
                 let filed = unique_name(name, &taken, Some(&group));
-                let (from, to) = (self.dir(REVIEW, id).join(name), group.join(&filed));
-                let moved = Self::blocking(move || move_path(&from, &to))
+                let from = self.path_of(id, name);
+                let (source, to) = (from.clone(), group.join(&filed));
+                let moved = Self::blocking(move || move_path(&source, &to))
                     .await
                     .and_then(|result| result.map_err(|error| error.to_string()));
                 match moved {
                     Ok(()) => {
-                        let filed_as = filed.clone();
+                        let (filed_as, aside) =
+                            (filed.clone(), Path::new(DUPLICATES).join(id).join(&filed));
                         record(Box::new(move |record| {
                             record.name = filed_as;
+                            record.path = Some(aside);
                             record.status = ItemStatus::Duplicate { kept };
                             record.detail = None;
                         }));
+                        self.tidy(&from);
                         filed
                     }
                     Err(message) => {
@@ -1708,7 +2043,7 @@ impl StagingService {
                 {
                     continue;
                 }
-                let path = self.dir(REVIEW, other).join(&record.name);
+                let path = release_dir(&self.config.dir, other, record);
                 if path == release.dir || apart.contains(&path) || !path.is_dir() {
                     continue;
                 }
@@ -1807,7 +2142,7 @@ impl StagingService {
         kept: &Path,
     ) {
         for (id, name, evidence) in beaten {
-            let replaced = self.dir(REVIEW, id).join(name);
+            let replaced = self.path_of(id, name);
             let detail = evidence_detail(*evidence);
             match self.mark_duplicate(id, host, name, kept, detail.clone()) {
                 None => self.repoint(&replaced, kept, host),
@@ -1815,16 +2150,8 @@ impl StagingService {
                 // download waits as its duplicate instead.
                 Some(dest) => {
                     self.repoint(&replaced, &dest, host);
-                    if let (Some(new_id), Some(new_name)) =
-                        (kept.parent().and_then(Path::file_name), kept.file_name())
-                    {
-                        self.mark_duplicate(
-                            &new_id.to_string_lossy(),
-                            host,
-                            &new_name.to_string_lossy(),
-                            &dest,
-                            detail,
-                        );
+                    if let Some((new_id, new_name)) = self.waiting_at(kept) {
+                        self.mark_duplicate(&new_id, host, &new_name, &dest, detail);
                     }
                 }
             }
@@ -1873,7 +2200,7 @@ impl StagingService {
     }
 
     fn parked_dir(&self, id: &str, record: &ReleaseRecord) -> Result<PathBuf, String> {
-        let parked = self.dir(REVIEW, id).join(&record.name);
+        let parked = release_dir(&self.config.dir, id, record);
         if parked.is_dir() {
             Ok(parked)
         } else {
@@ -1884,7 +2211,7 @@ impl StagingService {
         }
     }
 
-    /// Sets a duplicate aside in `_duplicates/<id>/<name>`, never deleting and
+    /// Sets a duplicate aside in `.duplicates/<id>/<name>`, never deleting and
     /// never overwriting, so the copy that stays is the only one left in the
     /// queue. Refused when the copy that stays is no longer there, since the
     /// page that offered this may be out of date.
@@ -1920,9 +2247,12 @@ impl StagingService {
             .await
             .map_err(|error| format!("write queue unavailable: {error}"))?
             .map_err(|error| error.to_string())??;
+        self.tidy(&parked);
+        let aside = Path::new(DUPLICATES).join(id).join(&filed);
         self.update(id, host, |item| {
             if let Some(found) = item.releases.iter_mut().find(|r| r.name == record.name) {
                 found.name = filed.clone();
+                found.path = Some(aside);
                 found.status = ItemStatus::Duplicate { kept };
             }
             if let Some(status) = aggregate(&item.releases) {
@@ -2048,7 +2378,7 @@ impl StagingService {
                 .iter()
                 .find(|record| {
                     matches!(record.status, ItemStatus::Review(_))
-                        && self.dir(REVIEW, id).join(&record.name) == path
+                        && release_dir(&self.config.dir, id, record) == path
                 })
                 .map(|record| (id.clone(), record.name.clone()))
         })
@@ -2131,12 +2461,21 @@ mod tests {
             self.service_importing(tools, true)
         }
 
+        /// Where raw downloads are dropped.
+        fn inbox(&self) -> PathBuf {
+            self.staging.join(INBOX)
+        }
+
+        fn source(&self) -> LibrarySource<'_> {
+            LibrarySource::Each(&self.library)
+        }
+
         fn service_importing(&self, tools: Tools, auto_import: bool) -> StagingService {
             let config = StagingConfig::from_sources(
                 Some(self.staging.clone()),
                 None,
                 Some(if auto_import { "true" } else { "false" }),
-                &self.library,
+                self.source(),
             )
             .unwrap()
             .unwrap();
@@ -2194,7 +2533,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     #[tokio::test]
     async fn a_locked_archive_waits_for_its_password_across_a_restart_and_opens_with_it() {
         let rig = rig();
-        touch(&rig.staging.join("Faith.rar"), "Rar!");
+        touch(&rig.inbox().join("Faith.rar"), "Rar!");
         let imported = StdMutex::new(Vec::new());
 
         let service = rig.service(rar5_tools(&rig.dir));
@@ -2246,7 +2585,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let rig = rig();
         let imported = StdMutex::new(Vec::new());
         let service = rig.service(tools());
-        single_image_entry(&rig.staging.join("Faith (web rip)"));
+        single_image_entry(&rig.inbox().join("Faith (web rip)"));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
         let kept = rig.music.join("George Michael/1987 - Faith");
@@ -2255,7 +2594,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
             std::slice::from_ref(&kept)
         );
 
-        single_image_entry(&rig.staging.join("George Michael - Faith [EAC]"));
+        single_image_entry(&rig.inbox().join("George Michael - Faith [EAC]"));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
         let items = serde_json::to_value(service.list()).unwrap();
@@ -2279,7 +2618,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert_eq!(artist_dirs, ["1987 - Faith"]);
 
         // A better edition waits, and says which library copy it would replace.
-        let better = rig.staging.join("Faith (with rip log)");
+        let better = rig.inbox().join("Faith (with rip log)");
         single_image_entry(&better);
         touch(
             &better.join("1987 - Faith/Faith.log"),
@@ -2307,7 +2646,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     #[tokio::test]
     async fn a_password_typed_for_one_archive_opens_it_and_is_never_written_down() {
         let rig = rig();
-        touch(&rig.staging.join("Faith.rar"), "Rar!");
+        touch(&rig.inbox().join("Faith.rar"), "Rar!");
         let imported = StdMutex::new(Vec::new());
         let service = rig.service(rar5_tools(&rig.dir));
         scan(&service, &imported).await;
@@ -2345,7 +2684,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     #[tokio::test]
     async fn a_password_is_only_taken_for_an_archive_waiting_for_one() {
         let rig = rig();
-        touch(&rig.staging.join("Broken.rar"), "not a rar");
+        touch(&rig.inbox().join("Broken.rar"), "not a rar");
         let imported = StdMutex::new(Vec::new());
         let service = rig.service(tools());
         scan(&service, &imported).await;
@@ -2391,12 +2730,12 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         // Nothing reaches the library until the operator approves it.
         let rig = rig();
         let config =
-            StagingConfig::from_sources(Some(rig.staging.clone()), None, None, &rig.library)
+            StagingConfig::from_sources(Some(rig.staging.clone()), None, None, rig.source())
                 .unwrap()
                 .unwrap();
         let service = StagingService::new(config, &rig.data, tools());
         let imported = StdMutex::new(Vec::new());
-        single_image_entry(&rig.staging.join("Faith (web rip)"));
+        single_image_entry(&rig.inbox().join("Faith (web rip)"));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
 
@@ -2452,13 +2791,18 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
                 "w0": {"entry": "W", "status": imported, "updatedAt": "2026-12-11T00:00:00Z",
                        "detail": null, "releases": [record(imported.clone())], "adopted": true},
                 "n0": {"entry": "N", "status": ready, "updatedAt": "2026-12-11T00:00:01Z",
-                       "detail": null, "releases": [record(ready.clone())], "adopted": true}
+                       "detail": null, "adopted": true,
+                       "releases": [{"name": "Album", "artist": "A", "folder": "Album",
+                           "tracks": 2, "quality": null, "status": ready, "detail": null,
+                           "path": "A/Album (2)"}]}
             }})
             .to_string(),
         )
         .unwrap();
         let service = rig.service(tools());
-        let new_copy = service.dir(REVIEW, "n0").join("Album");
+        // The new copy waits beside the operator's own `A/Album`, which it
+        // never touches, so its folder is not its item id.
+        let new_copy = rig.staging.join("A/Album (2)");
         host_for(|host| {
             service.replace_copies(
                 host,
@@ -2491,10 +2835,10 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let rig = rig();
         let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
-        single_image_entry(&rig.staging.join("George Michael"));
+        single_image_entry(&rig.inbox().join("George Michael"));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
-        single_image_entry(&rig.staging.join("George Michael"));
+        single_image_entry(&rig.inbox().join("George Michael"));
         scan(&service, &imported).await;
         scan(&service, &imported).await;
         let items = service.list();
@@ -2543,7 +2887,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let rig = rig();
         let sample = std::fs::read(real_flac(rig.dir.path())).unwrap();
         zip_of(
-            &rig.staging.join("Faith.zip"),
+            &rig.inbox().join("Faith.zip"),
             &[("George Michael/1987 - Faith/01.flac", &sample)],
         );
         set_mode(&rig.music, 0o555);
@@ -2556,10 +2900,10 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         set_mode(&rig.music, 0o755);
 
         zip_of(
-            &rig.staging.join("Faith.zip"),
+            &rig.inbox().join("Faith.zip"),
             &[("Someone Else/Other/01.flac", &sample)],
         );
-        let new_download = std::fs::read(rig.staging.join("Faith.zip")).unwrap();
+        let new_download = std::fs::read(rig.inbox().join("Faith.zip")).unwrap();
         let id = serde_json::to_value(&failed).unwrap()["id"]
             .as_str()
             .unwrap()
@@ -2582,7 +2926,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
             .join("George Michael/1987 - Faith/01.flac")
             .exists());
         assert_eq!(
-            std::fs::read(rig.staging.join("Faith.zip")).unwrap(),
+            std::fs::read(rig.inbox().join("Faith.zip")).unwrap(),
             new_download,
             "the new download is still in the inbox, untouched"
         );
@@ -2596,7 +2940,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     #[tokio::test]
     async fn a_crash_after_the_work_dir_was_swept_but_before_the_status_was_saved_converges() {
         let rig = rig();
-        single_image_entry(&rig.staging.join("George Michael"));
+        single_image_entry(&rig.inbox().join("George Michael"));
         let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
@@ -2628,7 +2972,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     #[tokio::test]
     async fn an_entry_that_cannot_be_adopted_stays_one_failed_item_instead_of_one_per_poll() {
         let rig = rig();
-        single_image_entry(&rig.staging.join("George Michael"));
+        single_image_entry(&rig.inbox().join("George Michael"));
         // The work area is not writable, so adoption fails every time.
         std::fs::create_dir_all(rig.staging.join(".work")).unwrap();
         set_mode(&rig.staging.join(".work"), 0o555);
@@ -2640,7 +2984,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let items = service.list();
         assert_eq!(items.len(), 1, "one item per entry, not one per poll");
         assert_eq!(status_of(&items[0]), "failed");
-        assert!(rig.staging.join("George Michael").exists());
+        assert!(rig.inbox().join("George Michael").exists());
         set_mode(&rig.staging.join(".work"), 0o755);
     }
 
@@ -2683,11 +3027,46 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         );
         for name in &rows {
             assert!(
-                rig.staging.join("_review/abc123abc123").join(name).is_dir(),
+                rig.staging.join("George Michael").join(name).is_dir(),
                 "{name} has its files"
             );
         }
         assert!(rows.contains(&"1987 - Faith".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_choosing_a_waiting_path_resumes_at_that_path_with_one_row() {
+        // Why it matters: the ledger names where the release will wait before
+        // the move, so the next run must finish that move, not file a second
+        // copy under a suffixed name beside a row that points at nothing.
+        let rig = rig();
+        let work = rig.staging.join(".work/abc123abc123/George Michael");
+        crate::staging::test_support::track_folder(&work.join("1987 - Faith"), 2, 16);
+        std::fs::write(
+            rig.data.join("staging.json"),
+            serde_json::json!({"items": {"abc123abc123": {
+                "entry": "George Michael", "status": "Preparing", "adopted": true,
+                "updatedAt": "2026-12-08T00:00:00Z", "detail": null,
+                "releases": [{
+                    "name": "1987 - Faith", "artist": "George Michael",
+                    "folder": "1987 - Faith", "tracks": 2, "quality": null,
+                    "status": {"Review": "ReadyToImport"},
+                    "path": "George Michael/1987 - Faith"
+                }]
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let service = rig.service_importing(tools(), false);
+        scan(&service, &StdMutex::new(Vec::new())).await;
+
+        let item = serde_json::to_value(&service.list()[0]).unwrap();
+        assert_eq!(item["releases"].as_array().unwrap().len(), 1, "{item}");
+        assert_eq!(
+            tree(&rig.staging.join("George Michael")),
+            ["1987 - Faith/01.flac", "1987 - Faith/02.flac"],
+            "no `(2)` folder"
+        );
     }
 
     #[cfg(unix)]
@@ -2696,7 +3075,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let rig = rig();
         let outside = rig.dir.join("elsewhere/Artist/Album");
         touch(&outside.join("01.flac"), "outside the staging folder");
-        let entry = rig.staging.join("George Michael");
+        let entry = rig.inbox().join("George Michael");
         single_image_entry(&entry);
         std::os::unix::fs::symlink(&outside, entry.join("pointer")).unwrap();
         let service = rig.service(tools());
@@ -2721,8 +3100,8 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let rig = rig();
         let outside = rig.dir.join("elsewhere/George Michael");
         single_image_entry(&outside);
-        std::fs::create_dir_all(&rig.staging).unwrap();
-        std::os::unix::fs::symlink(&outside, rig.staging.join("George Michael")).unwrap();
+        std::fs::create_dir_all(rig.inbox()).unwrap();
+        std::os::unix::fs::symlink(&outside, rig.inbox().join("George Michael")).unwrap();
         let service = rig.service(tools());
         let imported = StdMutex::new(Vec::new());
         scan(&service, &imported).await;
@@ -2736,7 +3115,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     /// `George Michael/1987 - Faith/` with `count` finished tracks, `damage`
     /// applied to each track's path before the service sees the entry.
     fn faith_entry(rig: &Rig, count: u32) -> PathBuf {
-        let album = rig.staging.join("George Michael/1987 - Faith");
+        let album = rig.inbox().join("George Michael/1987 - Faith");
         crate::staging::test_support::track_folder(&album, count, 16);
         album
     }
@@ -2775,8 +3154,10 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert!(imported.lock().unwrap().is_empty());
         assert!(tree(&rig.music).is_empty(), "{:?}", tree(&rig.music));
         assert!(
-            rig.staging.join("_review").exists(),
-            "the release is parked with its files"
+            rig.staging
+                .join("George Michael/1987 - Faith/01.flac")
+                .exists(),
+            "the release waits at its library path with its files"
         );
     }
 
@@ -2823,7 +3204,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let kept: Vec<_> = tree(&rig.staging)
             .into_iter()
             .filter(|path| {
-                path.starts_with("_originals/") && path.ends_with("1987 - Faith/01.flac")
+                path.starts_with(".originals/") && path.ends_with("1987 - Faith/01.flac")
             })
             .collect();
         assert_eq!(kept.len(), 1, "the damaged original is kept: {kept:?}");
@@ -2926,9 +3307,13 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let item = serde_json::to_value(&service.list()[0]).unwrap();
         assert_eq!(item["releases"][0]["reason"], "ready-to-import", "{item}");
         assert_eq!(item["status"], "review", "{item}");
-        let review = rig.staging.join("_review").join(&id).join(&name);
+        let review = rig.staging.join("George Michael/1987 - Faith");
+        assert_eq!(
+            item["releases"][0]["path"],
+            review.to_string_lossy().as_ref()
+        );
         assert_eq!(tree(&review), ["01.flac", "02.flac"]);
-        let aside = rig.staging.join("_duplicates").join(&id).join(&name);
+        let aside = rig.staging.join(".duplicates").join(&id).join(&name);
         assert_eq!(tree(&aside), ["02 (1).flac"], "moved, never deleted");
         assert!(tree(&rig.music).is_empty());
         assert!(imported.lock().unwrap().is_empty());
@@ -2977,12 +3362,12 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
                 .to_string_lossy()
                 .as_ref()
         );
-        let waiting = tree(&rig.staging.join("_review").join(&id));
+        let waiting = tree(&rig.staging.join("George Michael"));
         assert!(
             waiting.iter().any(|path| path.ends_with("01.flac")),
             "{waiting:?}"
         );
-        let aside = tree(&rig.staging.join("_duplicates").join(&id));
+        let aside = tree(&rig.staging.join(".duplicates").join(&id));
         assert!(
             aside.iter().any(|path| path.ends_with("02 (1).flac")),
             "{aside:?}"
@@ -3017,7 +3402,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
                 .to_string_lossy()
                 .as_ref()
         );
-        let parked = tree(&rig.staging.join("_duplicates").join(&id));
+        let parked = tree(&rig.staging.join(".duplicates").join(&id));
         assert!(
             parked.iter().any(|path| path.ends_with("01.flac")),
             "{parked:?}"
@@ -3036,16 +3421,8 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let imported = StdMutex::new(Vec::new());
         let item = settle(&service, &imported).await;
         let id = item["id"].as_str().unwrap().to_string();
-        let name = item["releases"][0]["name"].as_str().unwrap().to_string();
         // The operator tidied the folder by hand since the page was drawn.
-        std::fs::remove_file(
-            rig.staging
-                .join("_review")
-                .join(&id)
-                .join(&name)
-                .join("02 (1).flac"),
-        )
-        .unwrap();
+        std::fs::remove_file(rig.staging.join("George Michael/1987 - Faith/02 (1).flac")).unwrap();
         let before = tree(&rig.staging);
 
         let refused = remove_copies_of(&service, &id, &imported).await;
@@ -3069,7 +3446,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let name = item["releases"][0]["name"].as_str().unwrap().to_string();
         let taken = rig
             .staging
-            .join("_duplicates")
+            .join(".duplicates")
             .join(&id)
             .join(&name)
             .join("02 (1).flac");
@@ -3081,10 +3458,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert_eq!(std::fs::read(&taken).unwrap(), b"an earlier copy");
         assert!(rig
             .staging
-            .join("_review")
-            .join(&id)
-            .join(&name)
-            .join("02 (1).flac")
+            .join("George Michael/1987 - Faith/02 (1).flac")
             .exists());
     }
 
@@ -3171,14 +3545,14 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
 
     /// Drops `George Michael/<album>` with `tracks` tracks at `bits`.
     fn drop_album(rig: &Rig, album: &str, tracks: u32, bits: u16) -> PathBuf {
-        let dir = rig.staging.join("George Michael").join(album);
+        let dir = rig.inbox().join("George Michael").join(album);
         crate::staging::test_support::track_folder(&dir, tracks, bits);
         dir
     }
 
     /// Drops `George Michael/<album>` as a byte copy of the release waiting as `from`.
     fn drop_copy_of(rig: &Rig, from: &Path, album: &str) -> PathBuf {
-        let dir = rig.staging.join("George Michael").join(album);
+        let dir = rig.inbox().join("George Michael").join(album);
         copy_files(from, &dir);
         dir
     }
@@ -3214,7 +3588,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
             .to_string()
     }
 
-    /// Where the release `folder` waits in `_review`.
+    /// Where the release `folder` waits.
     fn parked_at(rig: &Rig, service: &StagingService, folder: &str) -> PathBuf {
         let release = release_named(service, folder);
         PathBuf::from(
@@ -3277,7 +3651,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let detail = copy["detail"].as_str().unwrap();
         assert!(detail.contains("identical files"), "{detail}");
         assert!(
-            !rig.staging.join("_duplicates").exists(),
+            !rig.staging.join(".duplicates").exists(),
             "nothing is parked on its own"
         );
         assert!(tree(&rig.music).is_empty());
@@ -3373,7 +3747,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         pass(&service).await;
         let first = parked_at(&rig, &service, "1987 - Faith");
         // A compilation: one track the album holds, one it does not.
-        let compilation = rig.staging.join("George Michael/Greatest Hits");
+        let compilation = rig.inbox().join("George Michael/Greatest Hits");
         std::fs::create_dir_all(&compilation).unwrap();
         std::fs::copy(first.join("01.flac"), compilation.join("01.flac")).unwrap();
         crate::staging::test_support::track_folder(&rig.dir.join("elsewhere"), 2, 24);
@@ -3400,7 +3774,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let rig = rig();
         let service = rig.service_importing(tools(), false);
         let drop_mix = |entry: &str, tags: &[(&str, &str)]| {
-            let folder = rig.staging.join(entry);
+            let folder = rig.inbox().join(entry);
             crate::staging::test_support::track_folder(&folder, 1, 16);
             crate::staging::test_support::tag_flac(&folder.join("01.flac"), tags);
         };
@@ -3408,24 +3782,53 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let noop = |_: &Path| {};
         let listed = |folder: &str| release_named(&service, folder)["detail"].to_string();
 
-        drop_mix("first", &[("ALBUMARTIST", "Various Artists"), ("ALBUM", "Cafe Mix")]);
+        drop_mix(
+            "first",
+            &[("ALBUMARTIST", "Various Artists"), ("ALBUM", "Cafe Mix")],
+        );
         pass(&service).await;
         let dest = rig.music.join("Compilations/Cafe Mix");
-        assert!(listed("Cafe Mix").contains(&*dest.to_string_lossy()), "{}", listed("Cafe Mix"));
+        assert!(
+            listed("Cafe Mix").contains(&*dest.to_string_lossy()),
+            "{}",
+            listed("Cafe Mix")
+        );
         let id = item_of(&service, "Cafe Mix");
-        assert_eq!(service.approve(&id, None, &hosting.host(&noop)).await.unwrap(), dest);
+        assert_eq!(
+            service
+                .approve(&id, None, &hosting.host(&noop))
+                .await
+                .unwrap(),
+            dest
+        );
 
-        drop_mix("second", &[("ALBUMARTIST", "VA"), ("ALBUM", "Cafe Mix"), ("DATE", "2001")]);
+        drop_mix(
+            "second",
+            &[
+                ("ALBUMARTIST", "VA"),
+                ("ALBUM", "Cafe Mix"),
+                ("DATE", "2001"),
+            ],
+        );
         pass(&service).await;
         let copy = release_named(&service, "2001 - Cafe Mix");
         assert_eq!(copy["reason"], "duplicate-release", "{copy}");
         assert_eq!(copy["kept"], dest.to_string_lossy().as_ref(), "{copy}");
 
         let id = item_of(&service, "2001 - Cafe Mix");
-        service.keep_both(&id, None, &hosting.host(&noop)).await.unwrap();
+        service
+            .keep_both(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
         let dest = rig.music.join("Compilations/2001 - Cafe Mix");
         assert!(listed("2001 - Cafe Mix").contains(&*dest.to_string_lossy()));
-        assert_eq!(service.approve(&id, None, &hosting.host(&noop)).await.unwrap(), dest);
+        assert_eq!(
+            service
+                .approve(&id, None, &hosting.host(&noop))
+                .await
+                .unwrap(),
+            dest
+        );
         assert!(!rig.music.join("Various Artists").exists() && !rig.music.join("VA").exists());
     }
 
@@ -3446,7 +3849,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert_eq!(copy["kept"], library.to_string_lossy().as_ref(), "{copy}");
         let id = item_of(&service, "Faith (another rip)");
         assert_eq!(
-            tree(&rig.staging.join("_duplicates").join(id)),
+            tree(&rig.staging.join(".duplicates").join(id)),
             ["Faith (another rip)/01.flac", "Faith (another rip)/02.flac"]
         );
     }
@@ -3472,7 +3875,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
                 .to_string_lossy()
                 .as_ref()
         );
-        assert!(!rig.staging.join("_duplicates").exists());
+        assert!(!rig.staging.join(".duplicates").exists());
     }
 
     #[tokio::test]
@@ -3495,7 +3898,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
                 .contains("same album and track count"),
             "{loser}"
         );
-        assert!(!rig.staging.join("_duplicates").exists());
+        assert!(!rig.staging.join(".duplicates").exists());
     }
 
     /// A waiting copy and a second download of it, flagged against the first.
@@ -3529,10 +3932,13 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert_eq!(done["status"], "duplicate", "{done}");
         assert_eq!(done["kept"], first.to_string_lossy().as_ref());
         assert_eq!(
-            tree(&rig.staging.join("_duplicates").join(&id).join(&name)),
+            tree(&rig.staging.join(".duplicates").join(&id).join(&name)),
             ["01.flac", "02.flac"]
         );
-        assert!(!rig.staging.join("_review").join(&id).join(&name).exists());
+        assert!(!rig
+            .staging
+            .join("George Michael/Faith (another rip)")
+            .exists());
         assert_eq!(
             tree(&first),
             ["01.flac", "02.flac"],
@@ -3559,10 +3965,10 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
             .unwrap_err();
         assert!(error.contains("no longer"), "{error}");
         assert_eq!(
-            tree(&rig.staging.join("_review").join(&id).join(&name)),
+            tree(&rig.staging.join("George Michael/Faith (another rip)")),
             ["01.flac", "02.flac"]
         );
-        assert!(!rig.staging.join("_duplicates").exists());
+        assert!(!rig.staging.join(".duplicates").exists());
 
         // A release that is no duplicate is not moved either.
         let other = item_of(&service, "1987 - Faith");
@@ -3580,7 +3986,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         let (_first, id, name) = a_waiting_copy_and_its_duplicate(&rig, &service).await;
         touch(
             &rig.staging
-                .join("_duplicates")
+                .join(".duplicates")
                 .join(&id)
                 .join(&name)
                 .join("old.flac"),
@@ -3595,7 +4001,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
             .unwrap();
 
         assert_eq!(
-            tree(&rig.staging.join("_duplicates").join(&id).join(&name)),
+            tree(&rig.staging.join(".duplicates").join(&id).join(&name)),
             ["old.flac"],
             "the earlier removal is untouched"
         );
@@ -3609,7 +4015,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert_eq!(
             tree(
                 &rig.staging
-                    .join("_duplicates")
+                    .join(".duplicates")
                     .join(&id)
                     .join(filed["name"].as_str().unwrap())
             ),
@@ -3646,7 +4052,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         );
         assert_eq!(
             service.remembered_different(&item_of(&service, "1987 - Faith"), "1987 - Faith"),
-            vec![rig.staging.join("_review").join(&id).join(&name)],
+            vec![rig.staging.join("George Michael").join(&name)],
             "the copy it was kept beside remembers it too"
         );
     }
@@ -3770,7 +4176,7 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         assert_eq!(old["reason"], "duplicate-release", "{old}");
         assert_eq!(old["kept"], new["path"], "{old}");
         assert_eq!(old["canApprove"], false);
-        assert!(!rig.staging.join("_duplicates").exists());
+        assert!(!rig.staging.join(".duplicates").exists());
     }
 
     #[tokio::test]
@@ -3839,5 +4245,545 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
             .unwrap();
         let flagged = release_named(&service, "Faith (again)");
         assert_eq!(flagged["reason"], "duplicate-release", "{flagged}");
+    }
+    // ---------------------------------------------------------------- shared layout
+
+    /// The row of the release waiting at `path`: item id, release name, view.
+    fn release_at(service: &StagingService, path: &Path) -> (String, String, serde_json::Value) {
+        let items = serde_json::to_value(service.list()).unwrap();
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| {
+                item["releases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|release| (item["id"].clone(), release.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .find(|(_, release)| release["path"] == path.to_string_lossy().as_ref())
+            .map(|(id, release)| {
+                (
+                    id.as_str().unwrap().to_string(),
+                    release["name"].as_str().unwrap().to_string(),
+                    release,
+                )
+            })
+            .unwrap_or_else(|| panic!("nothing waits at {}: {items}", path.display()))
+    }
+
+    #[tokio::test]
+    async fn a_clean_release_waits_at_its_library_path_and_imports_to_the_same_relative_path() {
+        // Why it matters: the operator reads the staging tree as the library
+        // as it will be, so a release must already stand where it will land.
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+
+        let waiting = rig.staging.join("George Michael/1987 - Faith");
+        assert_eq!(parked_at(&rig, &service, "1987 - Faith"), waiting);
+        assert_eq!(tree(&waiting), ["01.flac", "02.flac"]);
+        assert!(!rig.staging.join("_review").exists());
+        assert!(!rig.inbox().join("George Michael").exists());
+
+        let id = item_of(&service, "1987 - Faith");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let dest = service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            dest.strip_prefix(&rig.music).unwrap(),
+            waiting.strip_prefix(&rig.staging).unwrap()
+        );
+        assert_eq!(tree(&dest), ["01.flac", "02.flac"]);
+        assert!(
+            !rig.staging.join("George Michael").exists(),
+            "an artist folder with nothing left in it goes"
+        );
+        assert!(rig.staging.is_dir() && rig.inbox().is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_release_by_various_artists_waits_under_compilations_and_imports_there() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        let mix = rig.inbox().join("mix");
+        crate::staging::test_support::track_folder(&mix, 1, 16);
+        crate::staging::test_support::tag_flac(
+            &mix.join("01.flac"),
+            &[("ALBUMARTIST", "Various Artists"), ("ALBUM", "Cafe Mix")],
+        );
+        pass(&service).await;
+
+        let waiting = rig.staging.join("Compilations/Cafe Mix");
+        assert_eq!(parked_at(&rig, &service, "Cafe Mix"), waiting);
+        assert!(waiting.join("01.flac").exists());
+        let id = item_of(&service, "Cafe Mix");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let dest = service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert_eq!(dest, rig.music.join("Compilations/Cafe Mix"));
+        assert!(!rig.staging.join("Various Artists").exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_the_operator_put_at_artist_album_is_never_adopted_moved_merged_or_overwritten(
+    ) {
+        // Why it matters: the staging tree may hold the operator's own files,
+        // and a release that wants the same path must not touch them.
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        let own = rig.staging.join("George Michael/1987 - Faith");
+        touch(&own.join("notes.txt"), "mine");
+        let elsewhere = rig.staging.join("Other Artist/Other Album");
+        crate::staging::test_support::track_folder(&elsewhere, 2, 16);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+
+        assert_eq!(service.list().len(), 1, "only what is in the inbox is read");
+        assert_eq!(tree(&own), ["notes.txt"], "not merged into");
+        assert_eq!(tree(&elsewhere), ["01.flac", "02.flac"], "not adopted");
+        let waiting = rig.staging.join("George Michael/1987 - Faith (2)");
+        assert_eq!(parked_at(&rig, &service, "1987 - Faith"), waiting);
+        assert_eq!(tree(&waiting), ["01.flac", "02.flac"]);
+
+        // The import ignores the suffix: the library has one name for it.
+        let id = item_of(&service, "1987 - Faith");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let dest = service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert_eq!(dest, rig.music.join("George Michael/1987 - Faith"));
+        assert_eq!(tree(&own), ["notes.txt"]);
+        assert!(!waiting.exists());
+    }
+
+    #[tokio::test]
+    async fn two_releases_that_want_one_path_both_survive_and_every_command_finds_its_own() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+
+        let first_path = rig.staging.join("George Michael/1987 - Faith");
+        let second_path = rig.staging.join("George Michael/1987 - Faith (2)");
+        assert_eq!(tree(&first_path), ["01.flac", "02.flac"]);
+        assert_eq!(tree(&second_path), ["01.flac", "02.flac"]);
+        let (first_id, _, _) = release_at(&service, &first_path);
+        let (second_id, second_name, second) = release_at(&service, &second_path);
+        assert_ne!(first_id, second_id);
+        assert_eq!(second["reason"], "duplicate-release", "{second}");
+        assert_eq!(second["kept"], first_path.to_string_lossy().as_ref());
+
+        // Keep this swaps the keeper without moving media.
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        service
+            .keep_this(&second_id, Some(&second_name), &hosting.host(&noop))
+            .await
+            .unwrap();
+        let (_, _, first) = release_at(&service, &first_path);
+        assert_eq!(first["reason"], "duplicate-release", "{first}");
+        assert_eq!(first["kept"], second_path.to_string_lossy().as_ref());
+        assert!(first_path.is_dir() && second_path.is_dir());
+
+        // Removing the duplicate sets aside that item's folder, not the other.
+        let (first_id, first_name, _) = release_at(&service, &first_path);
+        service
+            .remove_duplicate(&first_id, Some(&first_name), &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert!(!first_path.exists());
+        assert_eq!(tree(&second_path), ["01.flac", "02.flac"]);
+        assert_eq!(
+            tree(&rig.staging.join(".duplicates").join(&first_id)),
+            [
+                format!("{first_name}/01.flac"),
+                format!("{first_name}/02.flac")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_better_copy_with_the_same_folder_name_replaces_the_waiting_one_by_its_own_path() {
+        // The better copy waits at `... (2)`; the copy it replaces must be
+        // pointed at that path, not at a folder guessed from an item id.
+        let rig = rig();
+        let service = rig.service_importing(fingerprinting(&rig, &["01", "02"]), false);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+        drop_album(&rig, "1987 - Faith", 2, 24);
+        pass(&service).await;
+
+        let old = release_at(&service, &rig.staging.join("George Michael/1987 - Faith")).2;
+        let new = release_at(
+            &service,
+            &rig.staging.join("George Michael/1987 - Faith (2)"),
+        )
+        .2;
+        assert_eq!(new["reason"], "ready-to-import", "{new}");
+        assert_eq!(old["reason"], "duplicate-release", "{old}");
+        assert_eq!(old["kept"], new["path"], "{old}");
+    }
+
+    #[tokio::test]
+    async fn a_ledger_written_before_waiting_paths_still_lists_and_approves_its_release() {
+        // Why it matters: upgrading must not strand what already waits.
+        let rig = rig();
+        let legacy = rig.staging.join("_review/abc123abc123/1987 - Faith");
+        crate::staging::test_support::track_folder(&legacy, 2, 16);
+        let ready = serde_json::json!({"Review": "ReadyToImport"});
+        std::fs::write(
+            rig.data.join("staging.json"),
+            serde_json::json!({"items": {"abc123abc123": {
+                "entry": "George Michael", "status": ready, "adopted": true,
+                "updatedAt": "2026-12-08T00:00:00Z", "detail": null,
+                "releases": [{
+                    "name": "1987 - Faith", "artist": "George Michael",
+                    "folder": "1987 - Faith", "tracks": 2, "quality": null,
+                    "status": ready
+                }]
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let service = rig.service_importing(tools(), false);
+
+        let release = release_named(&service, "1987 - Faith");
+        assert_eq!(release["path"], legacy.to_string_lossy().as_ref());
+        assert_eq!(release["canApprove"], true, "{release}");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let dest = service
+            .approve("abc123abc123", None, &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert_eq!(tree(&dest), ["01.flac", "02.flac"]);
+        assert!(!legacy.exists());
+    }
+
+    #[tokio::test]
+    async fn a_multi_disc_release_keeps_its_discs_inside_the_album_folder() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        let album = rig.inbox().join("George Michael/Faith (Deluxe)");
+        crate::staging::test_support::track_folder(&album.join("CD1"), 2, 16);
+        crate::staging::test_support::track_folder(&album.join("CD2"), 3, 24);
+        pass(&service).await;
+
+        let waiting = rig.staging.join("George Michael/Faith (Deluxe)");
+        assert_eq!(parked_at(&rig, &service, "Faith (Deluxe)"), waiting);
+        let expected = [
+            "CD1/01.flac",
+            "CD1/02.flac",
+            "CD2/01.flac",
+            "CD2/02.flac",
+            "CD2/03.flac",
+        ];
+        assert_eq!(tree(&waiting), expected);
+        let id = item_of(&service, "Faith (Deluxe)");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let dest = service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert_eq!(tree(&dest), expected);
+    }
+
+    #[tokio::test]
+    async fn a_release_with_no_artist_waits_in_unsorted_until_an_artist_is_set_then_imports() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        crate::staging::test_support::track_folder(&rig.inbox().join("Mystery Album"), 2, 16);
+        pass(&service).await;
+
+        let release = release_named(&service, "Mystery Album");
+        assert_eq!(release["reason"], "no-artist", "{release}");
+        assert_eq!(release["canApprove"], false, "{release}");
+        let id = item_of(&service, "Mystery Album");
+        let unsorted = rig
+            .staging
+            .join(".unsorted")
+            .join(&id)
+            .join("Mystery Album");
+        assert_eq!(release["path"], unsorted.to_string_lossy().as_ref());
+        assert_eq!(tree(&unsorted), ["01.flac", "02.flac"]);
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        let refused = service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("nothing"), "{refused}");
+
+        let blank = service
+            .set_artist(&id, None, "   ", &hosting.host(&noop))
+            .await
+            .unwrap_err();
+        assert!(blank.contains("artist"), "{blank}");
+        assert_eq!(tree(&unsorted), ["01.flac", "02.flac"], "nothing moved");
+
+        let done = service
+            .set_artist(&id, None, "  Some Band ", &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(done).unwrap()["reason"],
+            "ready-to-import"
+        );
+        let filed = rig.staging.join("Some Band/Mystery Album");
+        assert_eq!(tree(&filed), ["01.flac", "02.flac"]);
+        assert!(!rig.staging.join(".unsorted").join(&id).exists());
+        let release = release_named(&service, "Mystery Album");
+        assert_eq!(release["artist"], "Some Band");
+        assert_eq!(release["path"], filed.to_string_lossy().as_ref());
+        assert_eq!(release["canApprove"], true, "{release}");
+
+        let again = service
+            .set_artist(&id, None, "Someone Else", &hosting.host(&noop))
+            .await
+            .unwrap_err();
+        assert!(again.contains("no release"), "{again}");
+        let dest = service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+        assert_eq!(dest, rig.music.join("Some Band/Mystery Album"));
+    }
+
+    #[tokio::test]
+    async fn a_crash_while_an_artist_is_being_set_is_finished_by_setting_it_again() {
+        // Why it matters: the new place is recorded before the files move, so a
+        // crash between the two must not strand the album in a hidden folder.
+        let rig = rig();
+        let unsorted = rig.staging.join(".unsorted/abc123abc123/Mystery Album");
+        crate::staging::test_support::track_folder(&unsorted, 2, 16);
+        std::fs::write(
+            rig.data.join("staging.json"),
+            serde_json::json!({"items": {"abc123abc123": {
+                "entry": "Mystery Album", "status": {"Review": "NoArtist"}, "adopted": true,
+                "updatedAt": "2026-12-08T00:00:00Z", "detail": null,
+                "releases": [{
+                    "name": "Mystery Album", "artist": "Some Band",
+                    "folder": "Mystery Album", "tracks": 2, "quality": null,
+                    "status": {"Review": "NoArtist"},
+                    "path": "Some Band/Mystery Album"
+                }]
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let service = rig.service_importing(tools(), false);
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+
+        service
+            .set_artist("abc123abc123", None, "Some Band", &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        let filed = rig.staging.join("Some Band/Mystery Album");
+        assert_eq!(tree(&filed), ["01.flac", "02.flac"]);
+        assert!(!unsorted.exists());
+        assert_eq!(
+            release_named(&service, "Mystery Album")["reason"],
+            "ready-to-import"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_damaged_release_with_no_artist_can_be_given_one_and_still_waits_as_damaged() {
+        // Why it matters: naming the artist must not wash out the damage, which
+        // with auto import on would send the broken album into the library.
+        let rig = rig();
+        let service = rig.service(tools());
+        let album = rig.inbox().join("Mystery Album");
+        crate::staging::test_support::track_folder(&album, 2, 16);
+        truncate(&album.join("02.flac"));
+        pass(&service).await;
+        let before = release_named(&service, "Mystery Album");
+        assert_eq!(before["reason"], "damaged-audio", "{before}");
+        assert_eq!(before["canApprove"], false, "{before}");
+        let id = item_of(&service, "Mystery Album");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+
+        service
+            .set_artist(&id, None, "Some Band", &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        let after = release_named(&service, "Mystery Album");
+        assert_eq!(after["reason"], "damaged-audio", "{after}");
+        assert_eq!(after["detail"], before["detail"]);
+        assert_eq!(after["canApprove"], true, "{after}");
+        assert!(rig.staging.join("Some Band/Mystery Album/01.flac").exists());
+        assert!(tree(&rig.music).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_album_is_not_taken_over_by_another_artists_album_of_the_same_name() {
+        // Why it matters: waiting folders are in plain view, so one may be gone
+        // when an item runs again. Another artist's "Greatest Hits" must not be
+        // filed at that artist's path.
+        let rig = rig();
+        let work = rig.staging.join(".work/abc123abc123/Queen/Greatest Hits");
+        crate::staging::test_support::track_folder(&work, 2, 16);
+        for n in ["01", "02"] {
+            crate::staging::test_support::tag_flac(
+                &work.join(format!("{n}.flac")),
+                &[("ALBUM", "Greatest Hits"), ("ALBUMARTIST", "Queen")],
+            );
+        }
+        std::fs::write(
+            rig.data.join("staging.json"),
+            serde_json::json!({"items": {"abc123abc123": {
+                "entry": "Queen", "status": "Queued", "adopted": true,
+                "updatedAt": "2026-12-08T00:00:00Z", "detail": null,
+                "releases": [{
+                    "name": "Greatest Hits", "artist": "ABBA",
+                    "folder": "Greatest Hits", "tracks": 2, "quality": null,
+                    "status": {"Review": "ReadyToImport"},
+                    "path": "ABBA/Greatest Hits"
+                }]
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let service = rig.service_importing(tools(), false);
+        scan(&service, &StdMutex::new(Vec::new())).await;
+
+        assert_eq!(
+            tree(&rig.staging.join("Queen")),
+            ["Greatest Hits/01.flac", "Greatest Hits/02.flac"]
+        );
+        assert!(!rig.staging.join("ABBA").exists());
+    }
+
+    #[tokio::test]
+    async fn setting_an_artist_never_lands_on_a_folder_that_is_already_there() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        let own = rig.staging.join("Some Band/Mystery Album");
+        touch(&own.join("notes.txt"), "mine");
+        crate::staging::test_support::track_folder(&rig.inbox().join("Mystery Album"), 2, 16);
+        pass(&service).await;
+        let id = item_of(&service, "Mystery Album");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+
+        service
+            .set_artist(&id, None, "Some Band", &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        assert_eq!(tree(&own), ["notes.txt"]);
+        let filed = rig.staging.join("Some Band/Mystery Album (2)");
+        assert_eq!(tree(&filed), ["01.flac", "02.flac"]);
+    }
+
+    #[tokio::test]
+    async fn setting_an_artist_imports_at_once_when_auto_import_is_on() {
+        let rig = rig();
+        let service = rig.service(tools());
+        crate::staging::test_support::track_folder(&rig.inbox().join("Mystery Album"), 2, 16);
+        pass(&service).await;
+        let id = item_of(&service, "Mystery Album");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+
+        let done = service
+            .set_artist(&id, None, "Some Band", &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        assert_eq!(serde_json::to_value(done).unwrap()["status"], "imported");
+        assert_eq!(
+            tree(&rig.music.join("Some Band/Mystery Album")),
+            ["01.flac", "02.flac"]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_artist_folder_holding_anything_else_stays_when_a_release_leaves_it() {
+        // Why it matters: only an empty folder is tidied; the operator's
+        // artist.jpg is theirs and is never deleted.
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        touch(&rig.staging.join("George Michael/artist.jpg"), "picture");
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+        let id = item_of(&service, "1987 - Faith");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+
+        service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        assert_eq!(tree(&rig.staging.join("George Michael")), ["artist.jpg"]);
+    }
+
+    #[tokio::test]
+    async fn left_behind_files_never_overwrite_what_was_swept_to_originals_earlier() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+        let id = item_of(&service, "1987 - Faith");
+        let waiting = rig.staging.join("George Michael/1987 - Faith");
+        touch(&waiting.join("scan.pdf"), "booklet");
+        let earlier = rig
+            .staging
+            .join(".originals")
+            .join(&id)
+            .join(LEFT_BEHIND)
+            .join("1987 - Faith/scan.pdf");
+        touch(&earlier, "earlier");
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+
+        service
+            .approve(&id, None, &hosting.host(&noop))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier");
+        let kept: Vec<_> = tree(&rig.staging.join(".originals"))
+            .into_iter()
+            .filter(|path| path.ends_with("scan.pdf"))
+            .collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+    }
+
+    #[tokio::test]
+    async fn only_the_inbox_is_scanned_for_new_entries() {
+        // Why it matters: with releases waiting at Artist/Album, a top-level
+        // folder is as likely the operator's own library tree as a download.
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        single_image_entry(&rig.staging.join("Dropped at the top"));
+        pass(&service).await;
+        assert!(service.list().is_empty());
+        assert!(rig.staging.join("Dropped at the top").exists());
+
+        single_image_entry(&rig.inbox().join("Dropped in the inbox"));
+        pass(&service).await;
+        assert_eq!(service.list().len(), 1);
     }
 }

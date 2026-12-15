@@ -726,7 +726,7 @@ export interface StagingRelease {
    */
   kept: string | null;
   canApprove: boolean;
-  /** Where the release waits in `_review`; null once it has left. */
+  /** Where the release waits in staging; null once it has left. */
   path: string | null;
 }
 
@@ -833,7 +833,7 @@ function resolveDuplicate(
 }
 
 /**
- * Move a release that waits as a duplicate to `_duplicates`, never deleting
+ * Move a release that waits as a duplicate to `.duplicates`, never deleting
  * it. Rejects when the copy that stays is no longer there.
  */
 export function removeStagingDuplicate(
@@ -863,6 +863,26 @@ export function keepStagingThis(
   options: WebRequestOptions = {},
 ): Promise<StagingResolved> {
   return resolveDuplicate("staging:keep-this", id, folder, options);
+}
+
+/**
+ * File a release that waits with no artist under the one typed, then let the
+ * server decide it again. `folder` names the release when the item holds
+ * several. Rejects when the name is empty or no release waits for an artist.
+ */
+export function setStagingArtist(
+  id: string,
+  artist: string,
+  folder?: string,
+  options: WebRequestOptions = {},
+): Promise<StagingResolved> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand<StagingResolved>(
+    fetchImpl,
+    baseUrl,
+    "staging:set-artist",
+    folder ? { id, folder, artist } : { id, artist },
+  );
 }
 
 /** `password` is typed for one locked archive; the server tries it there only and keeps it nowhere. */

@@ -42,6 +42,12 @@ fn fixture_with(nominated: bool) -> Fixture {
 /// `auto_import` off is the default a real server starts with: every release
 /// waits for a person, duplicates included.
 fn fixture_importing(nominated: bool, auto_import: bool) -> Fixture {
+    fixture_serving(nominated, auto_import, false)
+}
+
+/// `single_library` serves only `music` as `SOUNDROBE_LIBRARY_DIR` does, with
+/// the staging folder beside it rather than beside a base of libraries.
+fn fixture_serving(nominated: bool, auto_import: bool, single_library: bool) -> Fixture {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     let music = library.join("music");
@@ -51,11 +57,21 @@ fn fixture_importing(nominated: bool, auto_import: bool) -> Fixture {
     let mut config = ServerConfig::for_tests("https://soundrobe.test");
     config.data_dir = data.clone();
     config.library_root_dir = library.clone();
+    let source = if single_library {
+        config.library_dir = Some(music.clone());
+        LibrarySource::Only(&music)
+    } else {
+        LibrarySource::Each(&library)
+    };
     config.staging = StagingConfig::from_sources(
-        Some(dir.join("staging")),
+        Some(if single_library {
+            library.join("incoming")
+        } else {
+            dir.join("staging")
+        }),
         None,
         Some(if auto_import { "true" } else { "false" }),
-        &library,
+        source,
     )
     .unwrap();
     let queue = WriteQueue::for_profile(&data, None)
@@ -74,7 +90,11 @@ fn fixture_importing(nominated: bool, auto_import: bool) -> Fixture {
     let service = state.staging.clone().expect("staging configured");
     let app = router_for_state(state.clone(), &config);
     Fixture {
-        staging: dir.join("staging").canonicalize().unwrap(),
+        staging: config
+            .staging
+            .as_ref()
+            .map(|staging| staging.dir.clone())
+            .unwrap(),
         music: music.canonicalize().unwrap(),
         _dir: dir,
         state,
@@ -84,6 +104,11 @@ fn fixture_importing(nominated: bool, auto_import: bool) -> Fixture {
 }
 
 impl Fixture {
+    /// Where raw downloads are dropped.
+    fn inbox(&self) -> PathBuf {
+        self.staging.join("_inbox")
+    }
+
     async fn pass(&self) {
         assert!(run_staging_pass(&self.state, &self.service, None).await);
     }
@@ -130,7 +155,7 @@ async fn command_on(app: &Router, name: &str, payload: Value) -> (StatusCode, Va
 }
 
 fn george_michael(f: &Fixture) -> PathBuf {
-    let entry = f.staging.join("George Michael");
+    let entry = f.inbox().join("George Michael");
     single_image_entry(&entry);
     entry
 }
@@ -157,6 +182,10 @@ async fn every_staging_command_says_so_when_staging_is_not_configured() {
         ("staging:remove-duplicate", json!({"id": "x"})),
         ("staging:keep-both", json!({"id": "x"})),
         ("staging:keep-this", json!({"id": "x"})),
+        (
+            "staging:set-artist",
+            json!({"id": "x", "artist": "Some Band"}),
+        ),
         ("staging:retry", json!({"id": "x"})),
     ] {
         let (status, body) = command_on(&app, name, payload).await;
@@ -213,7 +242,7 @@ async fn a_dropped_release_is_imported_after_two_polls_with_its_ads_left_behind_
     );
 
     let id = item["id"].as_str().unwrap();
-    let originals = tree(&f.staging.join("_originals").join(id));
+    let originals = tree(&f.staging.join(".originals").join(id));
     for kept in [
         "George Michael/1987 - Faith/Faith.flac",
         "George Michael/1987 - Faith/Faith.cue",
@@ -273,9 +302,9 @@ async fn disabled_background_tagging_still_imports_but_queues_nothing() {
 #[tokio::test]
 async fn an_entry_that_changes_between_polls_is_left_alone_until_it_settles() {
     let f = fixture();
-    touch(&f.staging.join("Album.rar"), "part one");
+    touch(&f.inbox().join("Album.rar"), "part one");
     f.pass().await;
-    touch(&f.staging.join("Album.rar"), "part one, then part two");
+    touch(&f.inbox().join("Album.rar"), "part one, then part two");
     f.pass().await;
     assert!(f.items().await.is_empty(), "still growing");
     f.pass().await;
@@ -300,7 +329,7 @@ async fn a_download_that_stalls_with_a_client_temp_file_is_never_taken_as_finish
         "02.flac.opdownload",
     ] {
         let f = fixture();
-        let entry = f.staging.join("George Michael/1987 - Faith");
+        let entry = f.inbox().join("George Michael/1987 - Faith");
         track_folder(&entry, 1, 16);
         touch(&entry.join(temp), "half");
         for _ in 0..4 {
@@ -318,7 +347,7 @@ async fn a_download_that_stalls_with_a_client_temp_file_is_never_taken_as_finish
 #[tokio::test]
 async fn a_single_file_download_still_carrying_its_temp_name_is_left_alone() {
     let f = fixture();
-    touch(&f.staging.join("Album.zip.part"), "half");
+    touch(&f.inbox().join("Album.zip.part"), "half");
     for _ in 0..4 {
         f.pass().await;
     }
@@ -328,7 +357,7 @@ async fn a_single_file_download_still_carrying_its_temp_name_is_left_alone() {
 #[tokio::test]
 async fn the_better_of_two_editions_imports_and_the_other_is_parked_never_deleted() {
     let f = fixture();
-    let entry = f.staging.join("George Michael");
+    let entry = f.inbox().join("George Michael");
     track_folder(&entry.join("1987 - Faith"), 2, 16);
     track_folder(&entry.join("1987 - Faith [24bit]"), 2, 24);
     f.two_polls().await;
@@ -345,7 +374,7 @@ async fn the_better_of_two_editions_imports_and_the_other_is_parked_never_delete
     let item = &items[0];
     assert_eq!(item["status"], "imported");
     let id = item["id"].as_str().unwrap();
-    let parked = tree(&f.staging.join("_duplicates").join(id));
+    let parked = tree(&f.staging.join(".duplicates").join(id));
     assert_eq!(parked, ["1987 - Faith/01.flac", "1987 - Faith/02.flac"]);
     let duplicate = item["releases"]
         .as_array()
@@ -362,7 +391,7 @@ async fn the_better_of_two_editions_imports_and_the_other_is_parked_never_delete
 #[tokio::test]
 async fn editions_with_different_track_counts_wait_for_approval_and_approving_imports_one() {
     let f = fixture();
-    let entry = f.staging.join("George Michael");
+    let entry = f.inbox().join("George Michael");
     track_folder(&entry.join("1987 - Faith"), 2, 16);
     track_folder(&entry.join("1987 - Faith [SACD]"), 3, 16);
     f.two_polls().await;
@@ -376,7 +405,7 @@ async fn editions_with_different_track_counts_wait_for_approval_and_approving_im
     assert_eq!(item["status"], "review");
     assert_eq!(item["reason"], "duplicate-tracklists-differ");
     let id = item["id"].as_str().unwrap().to_string();
-    let review = tree(&f.staging.join("_review").join(&id));
+    let review = tree(&f.staging.join("George Michael"));
     assert_eq!(review.len(), 5, "{review:?}");
 
     let (status, body) = f.command("staging:approve", json!({"id": id})).await;
@@ -426,7 +455,7 @@ async fn approving_never_merges_into_a_destination_that_exists() {
     let taken = f.music.join("George Michael/1987 - Faith");
     track_folder(&taken, 1, 16);
     tag_flac(&taken.join("01.flac"), &[("ALBUM", "Something Else")]);
-    track_folder(&f.staging.join("George Michael/1987 - Faith"), 2, 16);
+    track_folder(&f.inbox().join("George Michael/1987 - Faith"), 2, 16);
     f.two_polls().await;
 
     let items = f.items().await;
@@ -455,7 +484,7 @@ async fn approving_never_merges_into_a_destination_that_exists() {
 async fn a_release_with_a_copy_waits_for_remove_copies_which_moves_the_copy_aside_and_imports_the_rest(
 ) {
     let f = fixture();
-    let album = f.staging.join("George Michael/1987 - Faith");
+    let album = f.inbox().join("George Michael/1987 - Faith");
     track_folder(&album, 2, 16);
     std::fs::copy(album.join("02.flac"), album.join("02 - Copy.flac")).unwrap();
     f.two_polls().await;
@@ -483,7 +512,7 @@ async fn a_release_with_a_copy_waits_for_remove_copies_which_moves_the_copy_asid
             "George Michael/1987 - Faith/02.flac"
         ]
     );
-    let aside = tree(&f.staging.join("_duplicates").join(&id));
+    let aside = tree(&f.staging.join(".duplicates").join(&id));
     assert_eq!(aside.len(), 1, "{aside:?}");
     assert!(aside[0].ends_with("02 - Copy.flac"));
 
@@ -532,7 +561,7 @@ async fn prepare_now_picks_up_a_finished_download_without_waiting_for_a_second_p
 async fn retry_runs_a_failed_item_again_and_refuses_one_that_cannot_be_retried() {
     let f = fixture();
     // Not an archive at all, so extraction fails loudly whatever tools exist.
-    touch(&f.staging.join("Broken.rar"), "not a rar");
+    touch(&f.inbox().join("Broken.rar"), "not a rar");
     f.two_polls().await;
     let failed = until(&f, |item| item["status"] == "failed").await;
     assert_eq!(failed["canRetry"], true);
@@ -578,15 +607,139 @@ fn a_staging_folder_inside_the_library_base_is_a_startup_error() {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
-    let inside = StagingConfig::from_sources(Some(library.join("staging")), None, None, &library)
+    let inside = StagingConfig::from_sources(Some(library.join("staging")), None, None, LibrarySource::Each(&library))
         .unwrap_err()
         .to_string();
-    assert!(inside.contains("must not overlap"), "{inside}");
+    assert!(
+        inside.contains("must not overlap SOUNDROBE_LIBRARY_ROOT_DIR"),
+        "{inside}"
+    );
     // The library mounted under the staging folder would be scanned as inbox.
-    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, None, &library)
+    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, None, LibrarySource::Each(&library))
         .unwrap_err()
         .to_string();
     assert!(around.contains("must not overlap"), "{around}");
+}
+
+#[test]
+fn staging_beside_a_single_library_is_allowed_but_inside_or_around_it_is_refused() {
+    // Why it matters: with one library served, its neighbours are not
+    // libraries, so a staging folder next to it is safe; one inside it would be
+    // scanned as music, and one around it would hold the library as inbox.
+    let dir = TempDir::new();
+    let music = dir.join("Library");
+    std::fs::create_dir_all(music.join("Artist/Album")).unwrap();
+    let only = LibrarySource::Only(&music);
+
+    let beside = StagingConfig::from_sources(Some(dir.join("staging")), None, None, only)
+        .unwrap()
+        .unwrap();
+    assert_eq!(beside.target, music.canonicalize().unwrap());
+    let inside = StagingConfig::from_sources(Some(music.join("staging")), None, None, only)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        inside.contains("must not overlap SOUNDROBE_LIBRARY_DIR"),
+        "{inside}"
+    );
+    let around = StagingConfig::from_sources(Some(dir.path().to_path_buf()), None, None, only)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        around.contains("must not overlap SOUNDROBE_LIBRARY_DIR"),
+        "{around}"
+    );
+    // Among a base of libraries the same neighbour is a library of its own.
+    let base = StagingConfig::from_sources(
+        Some(dir.join("staging")),
+        None,
+        None,
+        LibrarySource::Each(dir.path()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(base.contains("SOUNDROBE_LIBRARY_ROOT_DIR"), "{base}");
+}
+
+#[tokio::test]
+async fn staging_beside_a_single_library_starts_up_and_imports_into_it() {
+    let f = fixture_serving(true, true, true);
+    assert!(f.state.libraries.is_ok());
+    single_image_entry(&f.inbox().join("George Michael"));
+    f.two_polls().await;
+
+    assert!(tree(&f.music).contains(&"George Michael/1987 - Faith/01 - Song 1.flac".to_string()));
+    assert_eq!(f.items().await[0]["status"], "imported");
+}
+
+#[test]
+fn the_inbox_is_made_and_a_link_or_file_in_its_place_is_a_startup_error() {
+    let dir = TempDir::new();
+    let library = dir.join("libraries");
+    std::fs::create_dir_all(library.join("music")).unwrap();
+    let source = LibrarySource::Each(&library);
+    let staging = dir.join("staging");
+    StagingConfig::from_sources(Some(staging.clone()), None, None, source).unwrap();
+    assert!(staging.join("_inbox").is_dir(), "downloads have a place to go");
+
+    // The pipeline moves what it prepares, so a link could lead it elsewhere.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let linked = dir.join("linked");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, linked.join("_inbox")).unwrap();
+    let refused = StagingConfig::from_sources(Some(linked), None, None, source)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("_inbox"), "{refused}");
+
+    let filed = dir.join("filed");
+    touch(&filed.join("_inbox"), "a file");
+    let refused = StagingConfig::from_sources(Some(filed), None, None, source)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("_inbox"), "{refused}");
+}
+
+#[tokio::test]
+async fn set_artist_files_a_release_that_has_none_and_refuses_what_it_cannot_do() {
+    let f = fixture_importing(true, false);
+    track_folder(&f.inbox().join("Mystery Album"), 2, 16);
+    f.two_polls().await;
+    let (id, release) = release_in(&f, "Mystery Album").await;
+    assert_eq!(release["reason"], "no-artist", "{release}");
+
+    let (status, body) = f
+        .command("staging:set-artist", json!({"id": id, "artist": " "}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, _) = f
+        .command("staging:set-artist", json!({"id": id}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "an artist is required");
+    let (status, _) = f
+        .command(
+            "staging:set-artist",
+            json!({"id": id, "artist": "Some Band", "extra": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = f
+        .command(
+            "staging:set-artist",
+            json!({"id": id, "artist": "Some Band"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "ready-to-import", "{body}");
+    assert_eq!(
+        tree(&f.staging.join("Some Band")),
+        ["Mystery Album/01.flac", "Mystery Album/02.flac"]
+    );
+    let (status, body) = f.command("staging:approve", json!({"id": id})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(tree(&f.music).contains(&"Some Band/Mystery Album/01.flac".to_string()));
 }
 
 #[test]
@@ -595,13 +748,13 @@ fn the_target_defaults_to_the_only_root_and_must_be_named_when_there_are_several
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
     let staging = dir.join("staging");
-    let only = StagingConfig::from_sources(Some(staging.clone()), None, None, &library)
+    let only = StagingConfig::from_sources(Some(staging.clone()), None, None, LibrarySource::Each(&library))
         .unwrap()
         .unwrap();
     assert!(only.target.ends_with("music"));
 
     std::fs::create_dir_all(library.join("classical")).unwrap();
-    let ambiguous = StagingConfig::from_sources(Some(staging.clone()), None, None, &library)
+    let ambiguous = StagingConfig::from_sources(Some(staging.clone()), None, None, LibrarySource::Each(&library))
         .unwrap_err()
         .to_string();
     assert!(
@@ -610,16 +763,16 @@ fn the_target_defaults_to_the_only_root_and_must_be_named_when_there_are_several
         "{ambiguous}"
     );
     let named =
-        StagingConfig::from_sources(Some(staging.clone()), Some("classical"), None, &library)
+        StagingConfig::from_sources(Some(staging.clone()), Some("classical"), None, LibrarySource::Each(&library))
             .unwrap()
             .unwrap();
     assert!(named.target.ends_with("classical"));
-    let unknown = StagingConfig::from_sources(Some(staging), Some("jazz"), None, &library)
+    let unknown = StagingConfig::from_sources(Some(staging), Some("jazz"), None, LibrarySource::Each(&library))
         .unwrap_err()
         .to_string();
     assert!(unknown.contains("is not a library root"), "{unknown}");
     assert!(
-        StagingConfig::from_sources(None, None, None, &library)
+        StagingConfig::from_sources(None, None, None, LibrarySource::Each(&library))
             .unwrap()
             .is_none(),
         "unset means the feature is off"
@@ -632,7 +785,7 @@ fn auto_import_is_off_unless_explicitly_turned_on() {
     let library = dir.join("libraries");
     std::fs::create_dir_all(library.join("music")).unwrap();
     let staging = dir.join("staging");
-    let with = |value| StagingConfig::from_sources(Some(staging.clone()), None, value, &library);
+    let with = |value| StagingConfig::from_sources(Some(staging.clone()), None, value, LibrarySource::Each(&library));
     assert!(!with(None).unwrap().unwrap().auto_import);
     assert!(!with(Some("false")).unwrap().unwrap().auto_import);
     assert!(with(Some("true")).unwrap().unwrap().auto_import);
@@ -657,11 +810,11 @@ async fn release_in(f: &Fixture, folder: &str) -> (String, Value) {
 /// which waits as its duplicate. Returns the copy's item id and row, and the
 /// original's.
 async fn an_album_and_its_duplicate(f: &Fixture) -> ((String, Value), (String, Value)) {
-    track_folder(&f.staging.join("George Michael/1987 - Faith"), 2, 16);
+    track_folder(&f.inbox().join("George Michael/1987 - Faith"), 2, 16);
     f.two_polls().await;
     let (_, original) = release_in(f, "1987 - Faith").await;
     let parked = PathBuf::from(original["path"].as_str().unwrap());
-    let copy = f.staging.join("George Michael/Faith (another rip)");
+    let copy = f.inbox().join("George Michael/Faith (another rip)");
     std::fs::create_dir_all(&copy).unwrap();
     for file in ["01.flac", "02.flac"] {
         std::fs::copy(parked.join(file), copy.join(file)).unwrap();
@@ -680,7 +833,7 @@ async fn a_duplicate_waits_for_the_operator_who_sets_it_aside_with_remove_duplic
     assert_eq!(copy["reason"], "duplicate-release", "{copy}");
     assert_eq!(copy["kept"], original["path"]);
     assert!(
-        !f.staging.join("_duplicates").exists(),
+        !f.staging.join(".duplicates").exists(),
         "nothing moved on its own"
     );
     let name = copy["name"].as_str().unwrap();
@@ -696,7 +849,7 @@ async fn a_duplicate_waits_for_the_operator_who_sets_it_aside_with_remove_duplic
     assert_eq!(body["status"], "duplicate", "{body}");
     assert_eq!(body["kept"], original["path"]);
     assert_eq!(
-        tree(&f.staging.join("_duplicates").join(&id).join(name)),
+        tree(&f.staging.join(".duplicates").join(&id).join(name)),
         ["01.flac", "02.flac"]
     );
     assert!(tree(&f.music).is_empty(), "nothing was imported");

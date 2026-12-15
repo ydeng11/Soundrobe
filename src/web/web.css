@@ -1151,11 +1151,12 @@
 .sr-staging-confirm { border-top: 1px solid var(--sr-border); }
 .sr-staging-unlock {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sr-space-4);
   width: 100%;
 }
-.sr-staging-unlock .sr-input { flex: 1 1 8rem; min-width: 0; }
+.sr-staging-unlock .sr-input { flex: 1 1 6rem; min-width: 0; }
 
 /* ---------- Tag sources ---------- */
 

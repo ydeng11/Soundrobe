@@ -35,7 +35,8 @@ export const STAGING_REASON_LABEL: Record<StagingReason, string> = {
     "Two editions of this album have different track counts, so the server will not guess which to keep.",
   "destination-exists":
     "A library folder with this name already holds something else. Approving imports it only if the folder is free.",
-  "no-artist": "No artist could be read from tags or folder names.",
+  "no-artist":
+    "No artist could be read from tags or folder names. Enter one to file it; nothing is guessed.",
   "unparseable-track-list":
     "The album image has a track list the server could not read, so it was not split.",
   "password-required":
@@ -101,7 +102,7 @@ export interface StagingRow {
   detail: string | null;
   destination: string | null;
   kept: string | null;
-  /** Where the release waits in `_review`, which a duplicate's `kept` may name. */
+  /** Where the release waits in staging, which a duplicate's `kept` may name. */
   path: string | null;
   tracks: number;
   quality: string | null;
@@ -209,6 +210,18 @@ export interface DuplicateGroup {
   /** Where the copy that stays is, a library folder or a waiting release's `path`. */
   keptPath: string;
   copies: StagingRow[];
+}
+
+/**
+ * A waiting release the server could not file under an artist: the operator
+ * names one. A damaged release is approvable unless it has no artist.
+ */
+export function needsArtist(row: StagingRow): boolean {
+  return (
+    row.status === "review" &&
+    row.releaseName !== null &&
+    (row.reason === "no-artist" || (row.reason === "damaged-audio" && !row.canApprove))
+  );
 }
 
 export function isDuplicateCopy(row: StagingRow): boolean {

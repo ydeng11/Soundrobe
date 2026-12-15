@@ -343,6 +343,42 @@ pub fn single_library_root(library_dir: &Path) -> io::Result<LibraryRoots> {
     })
 }
 
+/// Where the libraries come from: every folder of a base
+/// (`SOUNDROBE_LIBRARY_ROOT_DIR`) or one library folder
+/// (`SOUNDROBE_LIBRARY_DIR`). One value answers both which libraries are
+/// mounted and which folder they claim, so the two cannot drift apart.
+#[derive(Debug, Clone, Copy)]
+pub enum LibrarySource<'a> {
+    Each(&'a Path),
+    Only(&'a Path),
+}
+
+impl LibrarySource<'_> {
+    pub fn roots(&self) -> io::Result<LibraryRoots> {
+        match self {
+            Self::Each(base) => discover_library_roots(base),
+            Self::Only(library) => single_library_root(library),
+        }
+    }
+
+    /// The folder nothing else may sit in or around: the whole base for
+    /// `Each`, only the library itself for `Only`, whose neighbours are not
+    /// libraries.
+    pub fn claimed(&self) -> io::Result<PathBuf> {
+        match self {
+            Self::Each(folder) | Self::Only(folder) => folder.canonicalize(),
+        }
+    }
+
+    /// The environment variable that names the folder, for messages.
+    pub fn variable(&self) -> &'static str {
+        match self {
+            Self::Each(_) => "SOUNDROBE_LIBRARY_ROOT_DIR",
+            Self::Only(_) => "SOUNDROBE_LIBRARY_DIR",
+        }
+    }
+}
+
 impl LibraryRoots {
     pub fn roots(&self) -> Vec<LibraryRoot> {
         self.entries

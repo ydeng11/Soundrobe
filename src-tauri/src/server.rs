@@ -83,9 +83,8 @@ use crate::state::{
     conversation::ConversationState,
     events::{EventBus, EventEnvelope},
     library::{
-        discover_library_roots, is_audio_file, list_directory_entries,
-        scan_directory_with_cancellation, single_library_root, ConfinedPath, DirectoryEntry,
-        LibraryRoots, PathSecurityError,
+        is_audio_file, list_directory_entries, scan_directory_with_cancellation, ConfinedPath,
+        DirectoryEntry, LibraryRoots, LibrarySource, PathSecurityError,
     },
     operation::{OperationCoordinator, OperationKind},
     paths::AppDataPaths,
@@ -124,7 +123,6 @@ impl ServerConfig {
         let library_dir = library_dir_from(
             std::env::var_os("SOUNDROBE_LIBRARY_DIR"),
             std::env::var_os("SOUNDROBE_LIBRARY_ROOT_DIR"),
-            std::env::var_os("SOUNDROBE_STAGING_DIR"),
         )?;
         let web_root = std::env::var_os("SOUNDROBE_WEB_ROOT")
             .map(PathBuf::from)
@@ -140,7 +138,7 @@ impl ServerConfig {
             std::env::var_os("SOUNDROBE_STAGING_DIR").map(PathBuf::from),
             std::env::var("SOUNDROBE_STAGING_TARGET").ok().as_deref(),
             std::env::var("SOUNDROBE_STAGING_AUTO_IMPORT").ok().as_deref(),
-            &library_root_dir,
+            library_source(&library_root_dir, library_dir.as_deref()),
         )?;
 
         Ok(Self {
@@ -155,10 +153,7 @@ impl ServerConfig {
     }
 
     fn libraries(&self) -> std::io::Result<LibraryRoots> {
-        match &self.library_dir {
-            Some(dir) => single_library_root(dir),
-            None => discover_library_roots(&self.library_root_dir),
-        }
+        library_source(&self.library_root_dir, self.library_dir.as_deref()).roots()
     }
 
     #[cfg(test)]
@@ -175,12 +170,21 @@ impl ServerConfig {
     }
 }
 
+/// The libraries to serve: the one `SOUNDROBE_LIBRARY_DIR` names, else every
+/// folder of `SOUNDROBE_LIBRARY_ROOT_DIR`. Serving and staging both read it,
+/// so they cannot disagree about which folders are libraries.
+fn library_source<'a>(library_root_dir: &'a Path, library_dir: Option<&'a Path>) -> LibrarySource<'a> {
+    match library_dir {
+        Some(dir) => LibrarySource::Only(dir),
+        None => LibrarySource::Each(library_root_dir),
+    }
+}
+
 /// Reads `SOUNDROBE_LIBRARY_DIR`. Settings that contradict it stop the service
 /// rather than leave it to guess which folders to write to.
 fn library_dir_from(
     library_dir: Option<OsString>,
     library_root_dir: Option<OsString>,
-    staging_dir: Option<OsString>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let is_set = |value: Option<OsString>| value.is_some_and(|value| !value.is_empty());
     let Some(dir) = library_dir.filter(|dir| !dir.is_empty()).map(PathBuf::from) else {
@@ -193,10 +197,6 @@ fn library_dir_from(
     anyhow::ensure!(
         !is_set(library_root_dir),
         "set SOUNDROBE_LIBRARY_DIR for one library or SOUNDROBE_LIBRARY_ROOT_DIR for a folder of libraries, not both"
-    );
-    anyhow::ensure!(
-        !is_set(staging_dir),
-        "SOUNDROBE_STAGING_DIR does not work with SOUNDROBE_LIBRARY_DIR; use SOUNDROBE_LIBRARY_ROOT_DIR"
     );
     Ok(Some(dir))
 }
@@ -1282,6 +1282,14 @@ struct StagingReleaseRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct StagingArtistRequest {
+    id: String,
+    folder: Option<String>,
+    artist: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StagingRetryRequest {
     id: String,
     /// Typed by the operator for this one archive; never stored or echoed.
@@ -1361,6 +1369,23 @@ async fn staging_command(
                 _ => staging.keep_this(id, folder, &host).await,
             };
             match done {
+                Ok(done) => Json(done).into_response(),
+                Err(error) => error_response(StatusCode::CONFLICT, error),
+            }
+        }
+        "staging:set-artist" => {
+            let Ok(request) = decode_command_payload::<StagingArtistRequest>(payload) else {
+                return bad_request();
+            };
+            match staging
+                .set_artist(
+                    &request.id,
+                    request.folder.as_deref(),
+                    &request.artist,
+                    &host,
+                )
+                .await
+            {
                 Ok(done) => Json(done).into_response(),
                 Err(error) => error_response(StatusCode::CONFLICT, error),
             }
@@ -2381,6 +2406,7 @@ fn supported_web_command(command: &str) -> bool {
             | "staging:remove-duplicate"
             | "staging:keep-both"
             | "staging:keep-this"
+            | "staging:set-artist"
             | "staging:retry"
             | "monitoring:status"
             | "monitoring:releases"
@@ -3719,6 +3745,7 @@ async fn command(
         | "staging:remove-duplicate"
         | "staging:keep-both"
         | "staging:keep-this"
+        | "staging:set-artist"
         | "staging:retry" => staging_command(&state, &command, payload).await,
         "monitoring:status" => Json(background_status(&state).await).into_response(),
         "monitoring:releases" => match monitoring_releases(&state).await {
@@ -8494,25 +8521,19 @@ mod tests {
     #[test]
     fn the_single_library_setting_refuses_settings_it_contradicts() {
         let set = |value: &str| Some(OsString::from(value));
-        assert_eq!(library_dir_from(None, set("/libraries"), None).unwrap(), None);
+        assert_eq!(library_dir_from(None, set("/libraries")).unwrap(), None);
         assert_eq!(
-            library_dir_from(set(""), set("/libraries"), set("/staging")).unwrap(),
+            library_dir_from(set(""), set("/libraries")).unwrap(),
             None
         );
         assert_eq!(
-            library_dir_from(set("/music/Library"), None, set("")).unwrap(),
+            library_dir_from(set("/music/Library"), None).unwrap(),
             Some(PathBuf::from("/music/Library"))
         );
-        let refusal = |library, root, staging| {
-            library_dir_from(library, root, staging)
-                .unwrap_err()
-                .to_string()
-        };
-        assert!(refusal(set("Library"), None, None).contains("absolute"));
-        assert!(refusal(set("/music/Library"), set("/music"), None)
+        let refusal = |library, root| library_dir_from(library, root).unwrap_err().to_string();
+        assert!(refusal(set("Library"), None).contains("absolute"));
+        assert!(refusal(set("/music/Library"), set("/music"))
             .contains("SOUNDROBE_LIBRARY_ROOT_DIR"));
-        assert!(refusal(set("/music/Library"), None, set("/staging"))
-            .contains("SOUNDROBE_STAGING_DIR"));
     }
 
     async fn misfiled_release(config: &ServerConfig) -> (WorkerStore, PathBuf) {

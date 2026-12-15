@@ -85,7 +85,8 @@ web-local library_root: _deps-check
         cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server
 
 # Serves `library` alone, for a library that sits beside unrelated folders.
-# The server refuses a staging folder in this mode.
+# SOUNDROBE_STAGING_DIR, when set, may name a folder beside the library, never
+# inside it or around it.
 web-library library: _deps-check
     #!/usr/bin/env bash
     set -euo pipefail

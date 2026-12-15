@@ -1,8 +1,8 @@
 /**
  * Staging for the browser runtime.
  *
- * Raw downloads dropped in the server's staging folder are prepared and
- * imported in the background. This view shows where each one stands and is
+ * Raw downloads dropped in the `_inbox` folder of the server's staging folder
+ * are prepared and imported in the background. This view shows where each one stands and is
  * where a person settles what the server would not guess: approve a release
  * that waits, or retry one that failed.
  *
@@ -20,6 +20,7 @@ import {
   isDuplicateCopy,
   isNotConfigured,
   layoutRows,
+  needsArtist,
   stagingRows,
   statusLabel,
   upsertItem,
@@ -36,6 +37,7 @@ import {
   removeStagingCopies,
   removeStagingDuplicate,
   retryStaging,
+  setStagingArtist,
   subscribeStagingEvents,
   type StagingCopiesRemoved,
   type StagingEvent,
@@ -51,12 +53,14 @@ export interface StagingViewProps {
   approve?: (id: string, folder?: string) => Promise<unknown>;
   /** Moves the worse copy of each duplicated track aside. */
   removeCopies?: (id: string, folder?: string) => Promise<StagingCopiesRemoved>;
-  /** Moves a release that waits as a duplicate to `_duplicates`. */
+  /** Moves a release that waits as a duplicate to `.duplicates`. */
   removeDuplicate?: (id: string, folder?: string) => Promise<StagingResolved>;
   /** The release is a different recording: it becomes ready to import. */
   keepBoth?: (id: string, folder?: string) => Promise<StagingResolved>;
   /** Makes the release the copy that stays, over a waiting release. */
   keepThis?: (id: string, folder?: string) => Promise<StagingResolved>;
+  /** Files a release with no artist under the one typed, then decides it again. */
+  setArtist?: (id: string, artist: string, folder?: string) => Promise<StagingResolved>;
   /** `password` is typed for one locked archive and tried on it only. */
   retry?: (id: string, password?: string) => Promise<unknown>;
   subscribe?: (callback: (event: StagingEvent) => void) => () => void;
@@ -95,6 +99,8 @@ const defaultRemoveCopies = (id: string, folder?: string) => removeStagingCopies
 const defaultRemoveDuplicate = (id: string, folder?: string) => removeStagingDuplicate(id, folder);
 const defaultKeepBoth = (id: string, folder?: string) => keepStagingBoth(id, folder);
 const defaultKeepThis = (id: string, folder?: string) => keepStagingThis(id, folder);
+const defaultSetArtist = (id: string, artist: string, folder?: string) =>
+  setStagingArtist(id, artist, folder);
 const defaultRetry = (id: string, password?: string) => retryStaging(id, password);
 const defaultSubscribe = (callback: (event: StagingEvent) => void) =>
   subscribeStagingEvents(callback);
@@ -107,6 +113,7 @@ export function StagingView({
   removeDuplicate = defaultRemoveDuplicate,
   keepBoth = defaultKeepBoth,
   keepThis = defaultKeepThis,
+  setArtist = defaultSetArtist,
   retry = defaultRetry,
   subscribe = defaultSubscribe,
   refreshMs = 15_000,
@@ -119,6 +126,7 @@ export function StagingView({
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = React.useState<Date | null>(null);
   const [passwords, setPasswords] = React.useState<Record<string, string>>({});
+  const [artists, setArtists] = React.useState<Record<string, string>>({});
   const [showHistory, setShowHistory] = React.useState(false);
   const [selected, setSelected] = React.useState<ReadonlySet<string>>(new Set());
   const [confirmingRemoveAll, setConfirmingRemoveAll] = React.useState(false);
@@ -240,7 +248,7 @@ export function StagingView({
   const handleRemoveDuplicate = (row: StagingRow) =>
     act(row.key, async () => {
       await removeDuplicate(row.itemId, row.releaseName ?? undefined);
-      return `Moved ${row.title} to _duplicates. Nothing was deleted.`;
+      return `Moved ${row.title} to .duplicates. Nothing was deleted.`;
     });
 
   const handleKeepBoth = (row: StagingRow) =>
@@ -264,7 +272,7 @@ export function StagingView({
         failures.push(`${copy.title}: ${messageOf(reason)}`);
       }
     }
-    const summary = `Moved ${copies.length - failures.length} of ${copies.length} duplicates to _duplicates.`;
+    const summary = `Moved ${copies.length - failures.length} of ${copies.length} duplicates to .duplicates.`;
     if (failures.length) throw new Error([summary, ...failures].join(" "));
     return summary;
   };
@@ -302,6 +310,18 @@ export function StagingView({
     });
   };
 
+  const handleSetArtist = (row: StagingRow) => {
+    const artist = (artists[row.key] ?? "").trim();
+    if (!artist) return;
+    setArtists((current) => ({ ...current, [row.key]: "" }));
+    return act(row.key, async () =>
+      duplicateResolvedMessage(
+        row.title,
+        await setArtist(row.itemId, artist, row.releaseName ?? undefined),
+      ),
+    );
+  };
+
   const groupHeading = (group: DuplicateGroup) => (
     <tr
       key={`heading:${group.keptPath}`}
@@ -324,7 +344,7 @@ export function StagingView({
             type="button"
             className="sr-btn"
             disabled={busyKey !== null}
-            title={`Move ${group.copies.length} other ${group.copies.length === 1 ? "copy" : "copies"} to _duplicates, keeping ${group.keptPath}`}
+            title={`Move ${group.copies.length} other ${group.copies.length === 1 ? "copy" : "copies"} to .duplicates, keeping ${group.keptPath}`}
             onClick={() => void handleRemoveOthers(group)}
           >
             Remove the others
@@ -423,7 +443,7 @@ export function StagingView({
                 className="sr-btn"
                 disabled={busyKey !== null}
                 aria-label={`Remove duplicate ${row.title}`}
-                title="Move this copy to _duplicates; nothing is deleted"
+                title="Move this copy to .duplicates; nothing is deleted"
                 data-testid={`staging-remove-duplicate-${row.key}`}
                 onClick={() => void handleRemoveDuplicate(row)}
               >
@@ -442,6 +462,37 @@ export function StagingView({
             >
               Remove copies
             </button>
+          )}
+          {needsArtist(row) && (
+            <form
+              className="sr-staging-unlock"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleSetArtist(row);
+              }}
+            >
+              <input
+                className="sr-input"
+                type="text"
+                autoComplete="off"
+                aria-label={`Artist for ${row.title}`}
+                placeholder="Artist"
+                value={artists[row.key] ?? ""}
+                disabled={busyKey !== null}
+                onChange={(event) =>
+                  setArtists((current) => ({ ...current, [row.key]: event.target.value }))
+                }
+              />
+              <button
+                type="submit"
+                className="sr-btn sr-btn--primary"
+                disabled={busyKey !== null || !(artists[row.key] ?? "").trim()}
+                aria-label={`Set artist for ${row.title}`}
+                data-testid={`staging-set-artist-${row.key}`}
+              >
+                Set artist
+              </button>
+            </form>
           )}
           {row.canRetry && row.reason === "password-required" ? (
             <form
@@ -495,8 +546,9 @@ export function StagingView({
         <div className="sr-page-heading">
           <h1 className="sr-section__title">Staging</h1>
           <p className="sr-page-subtitle">
-            Downloads dropped in the staging folder are prepared here. Releases wait on this
-            page until you approve them, unless the server imports clean ones automatically.
+            Downloads dropped in the staging folder's _inbox are prepared here. Releases wait on
+            this page, filed as Artist/Album like the library, until you approve them, unless
+            the server imports clean ones automatically.
           </p>
         </div>
         <div className="sr-page-actions">
@@ -573,7 +625,7 @@ export function StagingView({
             Move {duplicateCopies.length} {duplicateCopies.length === 1 ? "duplicate" : "duplicates"} aside?
           </h2>
           <p className="sr-field__static">
-            Each one moves to _duplicates in the staging folder. The copy that stays in every
+            Each one moves to .duplicates in the staging folder. The copy that stays in every
             group is not touched, and nothing is deleted.
           </p>
           <div className="sr-toolbar">
@@ -607,8 +659,8 @@ export function StagingView({
         <div className="sr-empty" data-testid="staging-empty">
           <p className="sr-empty__title">Nothing in staging</p>
           <p className="sr-empty__body">
-            Drop an album folder, archive, SACD ISO or single-file album image in the staging
-            folder. It is picked up once it stops changing.
+            Drop an album folder, archive, SACD ISO or single-file album image in the _inbox
+            folder inside the staging folder. It is picked up once it stops changing.
           </p>
         </div>
       ) : (

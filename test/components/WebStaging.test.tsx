@@ -19,6 +19,7 @@ import {
   removeStagingCopies,
   removeStagingDuplicate,
   retryStaging,
+  setStagingArtist,
   subscribeStagingEvents,
   type StagingEvent,
   type StagingItem,
@@ -354,6 +355,72 @@ describe("Staging view", () => {
     expect(screen.getByTestId("staging-notice").textContent).not.toContain("hunter2");
   });
 
+
+  it("asks for the artist of a damaged release only when it has none", async () => {
+    // Without the field a damaged album with no artist could never be approved.
+    const damaged = (name: string, artist: string | null) =>
+      release({
+        name,
+        artist,
+        folder: name,
+        status: "review",
+        reason: "damaged-audio",
+        destination: null,
+        canApprove: artist !== null,
+      });
+    const broken = item({
+      id: "n8",
+      entry: "Broken",
+      status: "review",
+      reason: "damaged-audio",
+      releases: [damaged("Nameless", null), damaged("Known", "Keane")],
+    });
+    view({ load: async () => ({ items: [broken], scanning: false }) });
+    expect(await screen.findByLabelText("Artist for Nameless")).toBeTruthy();
+    expect(screen.queryByLabelText(/^Artist for .*Known/)).toBeNull();
+  });
+
+  it("asks for the artist of a release that has none and files it under what is typed", async () => {
+    const unsorted = item({
+      id: "n7",
+      entry: "Mystery Album",
+      status: "review",
+      reason: "no-artist",
+      releases: [
+        release({
+          name: "Mystery Album",
+          artist: null,
+          folder: "Mystery Album",
+          status: "review",
+          reason: "no-artist",
+          destination: null,
+          canApprove: false,
+          path: "/staging/.unsorted/n7/Mystery Album",
+        }),
+      ],
+    });
+    const setArtist = vi.fn(async () => ({
+      status: "review" as const,
+      reason: "ready-to-import" as const,
+      detail: null,
+      destination: null,
+      kept: null,
+    }));
+    view({ setArtist, load: async () => ({ items: [unsorted, waiting], scanning: false }) });
+    const field = await screen.findByLabelText("Artist for Mystery Album");
+    expect((field as HTMLInputElement).type).toBe("text");
+    const button = screen.getByRole("button", { name: "Set artist for Mystery Album" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByLabelText(/^Artist for .*Faith/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve Mystery Album/ })).toBeNull();
+
+    fireEvent.change(field, { target: { value: "  Some Band " } });
+    fireEvent.submit(field.closest("form")!);
+    await waitFor(() => expect(setArtist).toHaveBeenCalledWith("n7", "Some Band", "Mystery Album"));
+    expect((field as HTMLInputElement).value).toBe("");
+    expect((await screen.findByTestId("staging-notice")).textContent).toContain("ready to import");
+  });
+
   it("scans on demand and says when a scan is already running", async () => {
     const prepareNow = vi.fn(async () => ({ started: true }));
     view({ prepareNow });
@@ -554,7 +621,7 @@ describe("Staging navigation and styling", () => {
   });
 });
 
-const KEPT_PATH = "/staging/_review/g7/1987 - Faith";
+const KEPT_PATH = "/staging/George Michael/1987 - Faith";
 const LIBRARY_PATH = "/libraries/music/George Michael/1987 - Faith";
 
 /** An album waiting to be imported, and the copies flagged against `kept`. */
@@ -590,7 +657,7 @@ function copies(count: number, kept: string = KEPT_PATH) {
           destination: null,
           kept,
           canApprove: false,
-          path: `/staging/_review/h${n}/Faith (rip ${n + 1})`,
+          path: `/staging/George Michael/Faith (rip ${n + 1})`,
         }),
       ],
     }),
@@ -757,6 +824,20 @@ describe("Staging transport", () => {
     expect((fetch.mock.calls[0][1] as RequestInit).body).toBe(
       JSON.stringify({ id: "k1", folder: "1987 - Faith" }),
     );
+  });
+
+  it("posts set-artist with the artist, and the folder only when one is named", async () => {
+    const fetch = ok();
+    await setStagingArtist("n7", "Some Band", "Mystery Album", { fetch });
+    await setStagingArtist("n7", "Some Band", undefined, { fetch });
+    const bodies = fetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).body]);
+    expect(bodies).toEqual([
+      [
+        "/api/v1/commands/staging%3Aset-artist",
+        JSON.stringify({ id: "n7", folder: "Mystery Album", artist: "Some Band" }),
+      ],
+      ["/api/v1/commands/staging%3Aset-artist", JSON.stringify({ id: "n7", artist: "Some Band" })],
+    ]);
   });
 
   it("posts retry by id", async () => {

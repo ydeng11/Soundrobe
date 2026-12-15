@@ -74,8 +74,9 @@ just web-library "/path/to/My Library"
 This sets `SOUNDROBE_LIBRARY_DIR`, the absolute path of one library, in place of
 `SOUNDROBE_LIBRARY_ROOT_DIR`. The folders beside it are not shown, read or tagged,
 and albums keep the same paths, so existing reviews and records still apply. The
-service refuses to start when both are set, or when `SOUNDROBE_STAGING_DIR` is set
-too: the staging area needs `SOUNDROBE_LIBRARY_ROOT_DIR`.
+service refuses to start when both are set. The staging area works with it:
+`SOUNDROBE_STAGING_DIR` may sit beside the library, under the same parent, but not
+inside it or around it (see [Staging area](#staging-area)).
 
 Either recipe builds the web assets and starts on port 8080. Open either
 `http://127.0.0.1:8080` or `http://localhost:8080`; both loopback addresses are
@@ -143,29 +144,47 @@ and seeded interruption checkpoints followed by real app restarts.
 The staging area turns raw downloads into library releases without shell
 access. Drop an album folder, an archive (zip, tar, tar.gz, rar, 7z), an SACD
 ISO or a single-file album image with its CUE or EAC track list into the
-staging folder. The service prepares each entry in the background and holds
-every release on the **Staging** page until you approve it; an approved release
-moves into the music library and is queued for background tagging. Select
-several waiting releases and press **Approve selected** to import them one after
-another; a refused one is reported and the rest still go.
+`_inbox` folder inside the staging folder. The service prepares each entry in
+the background and holds every release on the **Staging** page until you approve
+it; an approved release moves into the music library and is queued for
+background tagging. Select several waiting releases and press **Approve
+selected** to import them one after another; a refused one is reported and the
+rest still go.
+
+Staging and the library share one folder structure. A release waiting for
+approval already sits at the relative path it will have in the library:
+`<Artist>/<Album>`, or `Compilations/<Album>` for an album that belongs to no
+single artist. Approving moves it to the same relative path in the library, so
+you can read the staging folder as the library as it will be.
 
 It is off until `SOUNDROBE_STAGING_DIR` is set.
 
 | Variable | Meaning |
 | --- | --- |
-| `SOUNDROBE_STAGING_DIR` | Absolute path of the staging folder. Unset leaves the feature off, and every `staging:*` command answers "staging is not configured". It must not sit under, or contain, `SOUNDROBE_LIBRARY_ROOT_DIR`, or the service refuses to start: a folder under the library base would be mounted as a library. |
+| `SOUNDROBE_STAGING_DIR` | Absolute path of the staging folder. Unset leaves the feature off, and every `staging:*` command answers "staging is not configured". It must not sit under, or contain, what the libraries claim, or the service refuses to start: with `SOUNDROBE_LIBRARY_ROOT_DIR` that is the whole base (a folder under it would be mounted as a library); with `SOUNDROBE_LIBRARY_DIR` it is only the library itself, so a staging folder beside it is allowed. The service creates `_inbox` in it, and refuses to start when `_inbox` is a link or a file. |
 | `SOUNDROBE_STAGING_AUTO_IMPORT` | Experimental. `true` imports a clean release (an artist, no clash, no better or equal copy anywhere) without asking, as earlier versions did. Default `false`: a clean release waits as **Ready to import**. Any value other than true/false/yes/no/1/0 stops the service at startup. |
 | `SOUNDROBE_STAGING_TARGET` | Id (directory name) of the library root releases import into, as `<root>/<Artist>/<release folder>`, or `<root>/Compilations/<release folder>` when the artist is Various Artists, VA or similar. Defaults to the only root. With several roots and no target the service refuses to start. |
 
 What is in the staging folder:
 
 ```text
-<entry>                   the inbox: whatever you drop
-.work/<id>/               an entry being prepared
-_review/<id>/<release>    prepared, waiting for approval
-_duplicates/<id>/<release> a duplicate you removed (or, with auto import, the losing edition), never deleted
-_originals/<id>/          archives, ISOs, images and CUE files consumed, plus files left behind
+_inbox/<entry>              raw downloads: the only place scanned for new entries
+<Artist>/<Album>/           a release waiting for approval
+Compilations/<Album>/       the same, for compilations
+.unsorted/<id>/<release>    a waiting release with no known artist
+.work/<id>/                 an entry being prepared
+.duplicates/<id>/<release>  a duplicate you removed (or, with auto import, the losing edition), never deleted
+.originals/<id>/            archives, ISOs, images and CUE files consumed, plus files left behind
 ```
+
+Only `_inbox` is scanned. A folder you create yourself at `<Artist>/<Album>` is
+never adopted, moved, merged into or overwritten: a waiting release that wants
+the same path takes the next free name, `<Album> (2)`, and still imports to the
+plain name. An artist folder is removed when its last waiting release leaves and
+nothing else is in it; one that holds anything else, such as `artist.jpg`, stays.
+Entries left at the top level of the staging folder by an earlier version are no
+longer picked up: move them into `_inbox`. A release already waiting in
+`_review` keeps waiting there and can still be approved.
 
 An entry is picked up once its total size and newest file time are unchanged
 across two 20 second polls, so a download still being written is left alone.
@@ -174,7 +193,7 @@ or pre-allocated and waiting), so an entry that holds a download client's
 temporary file (`.part`, `.!qB`, `.crdownload`, `.aria2`, `.tmp`, `.download`,
 `.opdownload`) is never picked up until those files are gone. A client that
 writes under the final name gives no such signal, so point it at a separate
-folder and move completed downloads into the staging folder (a rename on the
+folder and move completed downloads into `_inbox` (a rename on the
 same filesystem is instant and atomic) rather than downloading into it.
 **Prepare now** on the Staging page scans straight away, after a two second
 settle. Per entry the service:
@@ -183,8 +202,8 @@ settle. Per entry the service:
   A password-protected zip is opened with `7z`, so `7z` must be installed for it.
   Split archives (`.part1.rar`, `.rar` with `.r00`, `.7z.001`, `.zip.001`) are
   one archive: the first volume is extracted and every volume moves to
-  `_originals` together afterwards. Keep the volumes of one archive in one
-  folder: volumes dropped loose in the staging folder are separate entries and
+  `.originals` together afterwards. Keep the volumes of one archive in one
+  folder: volumes dropped loose in `_inbox` are separate entries and
   cannot be joined. A password-protected archive waits for review as *password required*,
   with a password field on the **Staging** page. The password you enter is tried
   on that archive only, held in memory for that one attempt, and never saved or
@@ -193,7 +212,7 @@ settle. Per entry the service:
   or EAC track list;
 - imports audio, images, `.log` files and a CUE that matches imported audio.
   Everything else (`.url`, `.docx`, text files, uploader notices such as
-  `必读`, `免责声明`, `分享群`, `资源列表`, `更多下载`) stays in `_originals`;
+  `必读`, `免责声明`, `分享群`, `资源列表`, `更多下载`) stays in `.originals`;
 - files a tagged release as `<Artist>/<year> - <album>` from its tags, not
   the download's folder name;
 - flags a release that is a copy of one already held, by the audio (see
@@ -201,10 +220,14 @@ settle. Per entry the service:
   and track count when two editions of one album arrive together or the library
   already holds the album. A flagged release waits for you; with auto import on
   the worse edition (more bits, then a higher sample rate, then a rip log wins)
-  is parked in `_duplicates` instead;
+  is parked in `.duplicates` instead;
 - sends to review anything it will not guess: editions with different track
   counts, a better edition than the library copy, no artist, or a track list
-  it cannot read. Each waiting release says what it was compared with: the
+  it cannot read. A release with no artist waits in `.unsorted`, cannot be
+  approved, and shows an **Artist** field: type the name and press **Set
+  artist** (`staging:set-artist`) to move it to `<Artist>/<Album>` and have the
+  server decide it again. A damaged release with no artist has the field too,
+  and stays marked as damaged. Each waiting release says what it was compared with: the
   library copy and both editions' quality, or the other editions' track counts.
   **Approve** imports a release unless its destination folder already exists;
   the service never merges into existing folders.
@@ -236,7 +259,7 @@ release can be imported, so a damaged download never enters the library on its
 own, even with `SOUNDROBE_STAGING_AUTO_IMPORT=true`. A track that decodes in
 full but carries stray bytes after its audio is repaired losslessly: the service
 re-encodes it, checks that the new file decodes cleanly to exactly the same
-samples, keeps the original under `_originals/<id>` and imports the repaired
+samples, keeps the original under `.originals/<id>` and imports the repaired
 file. A track that stops early (an interrupted download) or cannot be decoded is
 never repaired or moved. Its release waits on the **Staging** page as
 **damaged**, with how much of each track's audio survives; **Approve** imports it
@@ -249,7 +272,7 @@ even with `SOUNDROBE_STAGING_AUTO_IMPORT=true`, because the copies would become
 extra tracks. It waits on the **Staging** page as **duplicate tracks**, naming
 each copy and the file it duplicates. **Remove copies** moves the worse copy of
 each pair (a lossy copy beside a lossless one, a lower-resolution FLAC, and at
-equal quality the longer name) to `_duplicates/<id>/<release>/` under the same
+equal quality the longer name) to `.duplicates/<id>/<release>/` under the same
 relative path. Nothing is deleted or overwritten, and the request is refused
 when no copy is left to move. The release is then decided again like a fresh
 one: **Ready to import**, imported at once with auto import on, or parked as a
@@ -292,7 +315,7 @@ audio, same performance by fingerprint, or same album and track count), and
 you choose:
 
 - **Remove duplicate** (`staging:remove-duplicate`) moves it to
-  `_duplicates/<id>/<release>`. Nothing is deleted or overwritten, and the move
+  `.duplicates/<id>/<release>`. Nothing is deleted or overwritten, and the move
   is refused when the copy that stays is no longer there. **Remove the others**
   does this for every copy of a group, and **Remove all duplicates** for the
   whole page after a confirm that counts them.
@@ -305,7 +328,7 @@ you choose:
   copy that stays is a library album: replacing one is the upgrade review's job.
 
 **Approve** is not offered on a duplicate, since it would import the copy beside
-the one that stays. With auto import on, a duplicate is parked in `_duplicates`
+the one that stays. With auto import on, a duplicate is parked in `.duplicates`
 on its own, as before.
 
 Before `7z` or `unar` extracts anything, the service lists the archive (`7z l`,
@@ -317,8 +340,11 @@ link outside the work folder.
 
 In Compose, bind-mount the staging folder outside `/libraries`, for example
 `/volume1/downloads/soundrobe-staging:/staging:rw`, and set
-`SOUNDROBE_STAGING_DIR=/staging`. The container user needs write permission on
-it, and it should share a filesystem with the library so imports are renames.
+`SOUNDROBE_STAGING_DIR=/staging`; download clients then write to its `_inbox`
+folder. With `SOUNDROBE_LIBRARY_DIR` the staging folder may instead be a
+sibling of the library under the same mounted parent. The container user needs
+write permission on it, and it should share a filesystem with the library so
+imports are renames.
 
 ## Background tagging
 
