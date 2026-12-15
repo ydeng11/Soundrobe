@@ -847,6 +847,7 @@ pub async fn album_preview_release_match(
         media_type: track.media_type.clone(),
         musicbrainz_track_id: track.musicbrainz_track_id.clone(),
         length: track.length,
+        release_length: None,
         genre: track.genre.clone(),
         filename: track.filename.clone(),
     };
@@ -1559,6 +1560,7 @@ mod tests {
                     media_type: None,
                     recording_id: None,
                     length: None,
+                    release_length: None,
                 }],
                 ..ProviderAlbum::default()
             },
@@ -1602,6 +1604,7 @@ mod tests {
                         media_type: None,
                         recording_id: None,
                         length: None,
+                        release_length: None,
                     },
                     crate::state::providers::ProviderTrack {
                         performer_entities: Vec::new(),
@@ -1616,6 +1619,7 @@ mod tests {
                         media_type: None,
                         recording_id: None,
                         length: None,
+                        release_length: None,
                     },
                 ],
                 ..ProviderAlbum::default()

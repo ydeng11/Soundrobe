@@ -144,7 +144,8 @@ async fn relapse_discovery_and_write_preserve_title_identity_with_reordered_bonu
             apply_candidate_tags(&album, &protected, &WriteQueue::default())
                 .await
                 .unwrap(),
-            22
+            // The warm pass finds every file already tagged and leaves it be.
+            if phase == "cold" { 22 } else { 0 }
         );
         for (index, local) in request.tracks.iter().enumerate() {
             let path = album.join(format!("{}.flac", local.filename.as_ref().unwrap()));

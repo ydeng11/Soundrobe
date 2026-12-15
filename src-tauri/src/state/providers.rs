@@ -505,6 +505,10 @@ pub struct ProviderTrack {
     pub recording_id: Option<String>,
     /// Raw provider duration, preserving Electron's provider-specific units.
     pub length: Option<f64>,
+    /// MusicBrainz length of this release's own track. `length` is its
+    /// recording's, shared by every release and often timed from another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_length: Option<f64>,
 }
 
 /// Raw Discogs release `artists[artist_index]` observation, not an accepted alias.
@@ -2726,6 +2730,7 @@ fn parse_musicbrainz_release(
                 length: recording
                     .and_then(|recording| recording.get("length"))
                     .and_then(serde_json::Value::as_f64),
+                release_length: track.get("length").and_then(serde_json::Value::as_f64),
             });
         }
     }
@@ -3120,6 +3125,7 @@ fn parse_discogs_release(
                 .get("duration")
                 .and_then(serde_json::Value::as_str)
                 .and_then(parse_discogs_duration),
+            release_length: None,
         });
     }
 
@@ -5763,7 +5769,7 @@ mod tests {
                 }]},
                 {"position":2,"track-count":1,"tracks":[{
                   "position":1,
-                  "recording":{"id":"track-2","title":"Featured","length":202000,"artist-credit":[
+                  "length":205000,"recording":{"id":"track-2","title":"Featured","length":202000,"artist-credit":[
                     {"name":"Album Artist","joinphrase":" feat. "},{"name":"Guest"}
                   ]}
                 }]}
@@ -7236,6 +7242,7 @@ mod tests {
             Some("Album Artist feat. Guest")
         );
         assert_eq!(album.tracks[1].length, Some(202000.0));
+        assert_eq!(album.tracks[1].release_length, Some(205000.0));
         let request = requests.recv().unwrap();
         assert!(request.contains(
             "GET /release/release-id?fmt=json&inc=recordings%2Bartist-credits%2Blabels%2Burl-rels"

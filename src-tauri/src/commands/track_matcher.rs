@@ -1397,7 +1397,7 @@ fn is_placeholder(value: Option<&str>) -> bool {
     })
 }
 
-fn normalize_duration(value: Option<f64>, source: &str) -> Option<f64> {
+pub(super) fn normalize_duration(value: Option<f64>, source: &str) -> Option<f64> {
     value.filter(|value| *value > 0.0).map(|value| {
         if source == "musicbrainz" && value > 1000.0 {
             value / 1000.0

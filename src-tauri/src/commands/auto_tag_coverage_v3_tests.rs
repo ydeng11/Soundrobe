@@ -232,10 +232,14 @@ async fn coverage_v3_consensus_flows_through_normal_writer_without_an_id() {
             )
             .await;
             let result = result.unwrap();
+            let changed = fs::read(&file).unwrap() != before;
             assert_eq!(
-                result.written, 1,
+                result.written,
+                usize::from(changed),
                 "ID-free verified fields must not be discarded by the early caller"
             );
+            // The credit gains its guest, so the first live pass really writes.
+            assert!(changed || pass > 0 || !live);
             let after = read_track_metadata(&file).unwrap();
             assert_eq!(after.title.as_deref(), Some(title));
             assert_eq!(

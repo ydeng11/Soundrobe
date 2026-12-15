@@ -1979,6 +1979,9 @@ pub(super) async fn apply(
     };
     let folder_artist = folder_artist.filter(|artist| groups.iter().flat_map(|group| &group.tracks)
         .all(|track| fields::folder_credit_compatible(&track.data, artist)));
+    let folder_artist = folder_artist.map(|artist| fields::spelled_as_credited(artist,
+        groups.iter().flat_map(|group| &group.tracks).map(|track| (&track.data.artist, &track.data.artists))));
+    let folder_artist = folder_artist.as_deref();
     let mut observations = Vec::new();
     let mut blocked_years = BTreeSet::new();
     if !duplicate_hold && flat && bindings.is_some() && config.remote_lookup_enabled != Some(false) {

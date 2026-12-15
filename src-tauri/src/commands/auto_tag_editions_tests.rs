@@ -380,3 +380,266 @@ pub(super) async fn run_live_edition_smoke(source: PathBuf, artist: &str, track_
     );
     fs::remove_dir_all(&root).expect("remove successful smoke temp root");
 }
+
+/// Jewel, "This Way", the 2001 Japanese release (MusicBrainz 2a87fe6c), and
+/// a rip of it whose tags carry the edition in the album name and "Bonus
+/// Track" notes in the titles.
+fn timed_fixture() -> (LookupRequest, AlbumCandidate) {
+    let rows = [
+        ("Standing Still", "Standing Still", 270.893),
+        ("Jesus Loves You", "Jesus Loves You", 200.866),
+        ("Everybody Needs Someone Sometime", "Everybody Needs Someone Sometime", 248.906),
+        ("Break Me", "Break Me", 244.2),
+        ("Do You Want To Play?", "Do You Want to Play?", 175.96),
+        ("Till We Run Out of Road", "Till We Run Out of Road", 286.0),
+        ("Serve The Ego", "Serve the Ego", 298.24),
+        ("This Way", "This Way", 256.959),
+        ("Cleveland", "Cleveland", 250.066),
+        ("I Won't Walk Away", "I Won’t Walk Away", 286.706),
+        ("Love Me, Just Leave Me Alone", "Love Me, Just Leave Me Alone", 227.76),
+        ("The New Wild West", "The New Wild West", 306.266),
+        ("Grey Matter (Live)", "Grey Matter (live)", 280.866),
+        ("Sometimes It Be That Way (Live) (Bonus Track)", "Sometimes It Be That Way (live)", 253.773),
+        ("A Long Slow Slide (Live) (Bonus Track For Japan)", "A Long Slow Slide", 231.266),
+    ];
+    let track = |index: usize, title: &str, length: f64| TrackCandidate {
+        title: Some(title.into()),
+        artist: Some("Jewel".into()),
+        artists: vec!["Jewel".into()],
+        track_number: Some(index as u32 + 1),
+        track_total: Some(15),
+        disc_number: Some(1),
+        length: Some(length),
+        ..Default::default()
+    };
+    let request = LookupRequest {
+        artist_hint: Some("Jewel".into()),
+        album_hint: Some("This Way".into()),
+        tagged_album_hint: Some("This Way (Japan)".into()),
+        year_hint: Some("2001".into()),
+        country_hint: Some("JP".into()),
+        tracks: rows.iter().enumerate().map(|(i, row)| TrackCandidate {
+            // The real file name of track 13 has a note its title tag lacks.
+            filename: Some(format!("{:02} - {}{}", i + 1, row.0, if i == 12 { " (Bonus Track)" } else { "" })),
+            ..track(i, row.0, row.2)
+        }).collect(),
+        ..Default::default()
+    };
+    // MusicBrainz lengths arrive in milliseconds.
+    let mut tracks: Vec<_> = rows.iter().enumerate().map(|(i, row)| TrackCandidate {
+        musicbrainz_track_id: Some(format!("recording-{i}")),
+        ..track(i, row.1, row.2 * 1000.0)
+    }).collect();
+    tracks[14].length = Some(231_013.0);
+    // This recording is timed from another release, so only the release's own
+    // track length agrees with the file.
+    tracks[13].release_length = tracks[13].length.replace(223_706.0);
+    let candidate = AlbumCandidate {
+        source: LookupSource::Musicbrainz,
+        artist: Some("Jewel".into()),
+        album_artist: Some("Jewel".into()),
+        album: Some("This Way".into()),
+        year: Some("2001".into()),
+        country: Some("JP".into()),
+        musicbrainz_album_id: Some("2a87fe6c-df2a-4c2a-9dc8-01dd653bb28f".into()),
+        tracks,
+        ..Default::default()
+    };
+    (request, candidate)
+}
+
+#[test]
+fn timed_release_matches_when_every_length_agrees_despite_title_notes() {
+    let (request, candidate) = timed_fixture();
+    let selected = select_credible_provider_candidate(&request, vec![candidate])
+        .expect("fifteen matching lengths identify the release");
+    let written = protect_candidate_tracks(&request, &selected);
+    assert_eq!(written.album.as_deref(), Some("This Way"));
+    assert_eq!(written.tracks[13].title.as_deref(), Some("Sometimes It Be That Way (live)"));
+    // The catalogue does not say this take is live; the file does.
+    assert_eq!(
+        written.tracks[14].title.as_deref(),
+        Some("A Long Slow Slide (Live) (Bonus Track For Japan)")
+    );
+    assert_eq!(written.tracks[13].musicbrainz_track_id.as_deref(), Some("recording-13"));
+    assert_eq!(written.tracks[14].musicbrainz_track_id, None, "the titles may name two recordings");
+}
+
+#[test]
+fn timed_release_keeps_the_local_title_where_the_catalogue_disagrees() {
+    // MusicBrainz really lists "Low Slow Slide" for Jewel's "Long Slow Slide",
+    // so a timing match must not import provider spelling errors.
+    let (request, mut candidate) = timed_fixture();
+    candidate.tracks[3].title = Some("Brake Me".into());
+    candidate.tracks[14].title = request.tracks[14].title.clone();
+    let selected = select_credible_provider_candidate(&request, vec![candidate]).unwrap();
+    assert_eq!(selected.accepted_match.unwrap().tracks[3].title.as_deref(), Some("Break Me"));
+}
+
+#[test]
+fn timed_release_rejects_other_recordings_editions_and_weak_evidence() {
+    for case in [
+        "length", "missing_length", "order", "missing_track", "many_titles", "instrumental_tracks",
+        "chinese_instrumental_tracks", "single_versions", "inst_tracks", "backing_tracks",
+        "japanese_tracks", "kana_karaoke_tracks", "korean_instrumental_tracks", "instrumental_album",
+        "inst_album", "other_namesake", "instrumental_files",
+        "chinese_instrumental_album", "local_instrumental_album", "album", "artist", "year", "country",
+        "release_id", "short_release",
+    ] {
+        let (mut request, mut candidate) = timed_fixture();
+        match case {
+            "length" => candidate.tracks[2].length = Some(250_906.0),
+            "missing_length" => candidate.tracks[2].length = None,
+            "order" => candidate.tracks.swap(0, 1),
+            "missing_track" => {
+                candidate.tracks.pop();
+            }
+            "many_titles" => {
+                for track in &mut candidate.tracks[..4] {
+                    track.title = Some("Something Else".into());
+                }
+            }
+            // An instrumental disc has the original's lengths.
+            "instrumental_tracks" => {
+                for track in &mut candidate.tracks {
+                    track.title = track.title.take().map(|title| format!("{title} (Instrumental)"));
+                }
+            }
+            "chinese_instrumental_tracks" | "single_versions" | "inst_tracks" | "backing_tracks"
+            | "japanese_tracks" | "kana_karaoke_tracks" | "korean_instrumental_tracks" => {
+                let note = match case {
+                    "chinese_instrumental_tracks" => "伴奏",
+                    "single_versions" => "Single Version",
+                    "inst_tracks" => "Inst.",
+                    "backing_tracks" => "Backing Track",
+                    "japanese_tracks" => "Japanese Ver.",
+                    "kana_karaoke_tracks" => "カラオケ",
+                    _ => "반주",
+                };
+                for track in &mut candidate.tracks {
+                    track.title = track.title.take().map(|title| format!("{title} ({note})"));
+                }
+            }
+            // Plain titles, but the files say what they are.
+            "instrumental_files" => {
+                for track in &mut request.tracks {
+                    track.filename = track.filename.take().map(|name| format!("{name} (Instrumental)"));
+                }
+            }
+            "inst_album" => candidate.album = Some("This Way (Inst.)".into()),
+            // "Peter Gabriel (Melt)" is not "Peter Gabriel".
+            "other_namesake" => candidate.album = Some("This Way (Melt)".into()),
+            "chinese_instrumental_album" => candidate.album = Some("This Way (伴奏)".into()),
+            "instrumental_album" => candidate.album = Some("This Way (Instrumentals)".into()),
+            "local_instrumental_album" => {
+                request.tagged_album_hint = Some("This Way (Instrumentals)".into())
+            }
+            "album" => candidate.album = Some("That Way".into()),
+            "artist" => candidate.album_artist = Some("Someone Else".into()),
+            "year" => candidate.year = Some("2013".into()),
+            "country" => candidate.country = Some("AU".into()),
+            "release_id" => request.musicbrainz_album_id = Some("another-release".into()),
+            "short_release" => {
+                request.tracks.truncate(3);
+                candidate.tracks.truncate(3);
+                // One odd title in three is too much to overlook.
+                request.tracks[0].title = Some("Something Else".into());
+                request.tracks[0].filename = None;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            provider_candidate_credibility(&request, &candidate).is_err(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn timed_release_accepts_an_album_version_word_only_when_the_tracks_carry_it() {
+    let (mut request, mut candidate) = timed_fixture();
+    request.tagged_album_hint = Some("This Way".into());
+    candidate.album = Some("This Way (Live)".into());
+    assert!(
+        provider_candidate_credibility(&request, &candidate).is_err(),
+        "three live bonus tracks do not make a live album"
+    );
+    for tracks in [&mut request.tracks, &mut candidate.tracks] {
+        for track in &mut tracks[..12] {
+            track.title = track.title.take().map(|title| format!("{title} (Live)"));
+        }
+    }
+    assert!(provider_candidate_credibility(&request, &candidate).is_ok());
+    candidate.album = Some("This Way (Karaoke)".into());
+    assert!(provider_candidate_credibility(&request, &candidate).is_err());
+}
+
+#[test]
+fn timed_release_ignores_notes_that_only_describe_the_edition_or_venue() {
+    let (mut request, candidate) = timed_fixture();
+    request.tracks[0].title = Some("Standing Still (The Forum, London 10th May 2004)".into());
+    request.tracks[1].title = Some("Jesus Loves You (Japan Only Bonus Track)".into());
+    for album in ["This Way (2005 Island 9870873)", "This Way [LP]", "This Way (Japan)"] {
+        request.tagged_album_hint = Some(album.into());
+        let (_, accepted) = provider_candidate_evaluation(&request, &candidate).expect(album);
+        let ids = accepted.unwrap().tracks;
+        assert_eq!(ids[0].musicbrainz_track_id.as_deref(), Some("recording-0"));
+        assert_eq!(ids[1].musicbrainz_track_id.as_deref(), Some("recording-1"));
+    }
+}
+
+#[test]
+fn timed_release_keeps_the_local_artist_of_a_track_whose_title_differs() {
+    let (mut request, mut candidate) = timed_fixture();
+    request.tracks[14].artist = Some("Jewel".into());
+    candidate.tracks[14].artist = Some("Jewel & Someone Else".into());
+    candidate.tracks[14].artists = vec!["Jewel".into(), "Someone Else".into()];
+    let (_, accepted) = provider_candidate_evaluation(&request, &candidate).unwrap();
+    let track = &accepted.unwrap().tracks[14];
+    assert_eq!(track.artist.as_deref(), Some("Jewel"));
+    assert_eq!(track.artists, ["Jewel"]);
+}
+
+#[test]
+fn releases_with_the_same_timings_are_rivals_unless_one_matches_by_name() {
+    let (mut request, timed) = timed_fixture();
+    request.year_hint = None;
+    request.country_hint = None;
+    let mut sibling = timed.clone();
+    sibling.musicbrainz_album_id = Some("sibling".into());
+    let ids = |found: Vec<AlbumCandidate>| {
+        found.iter().map(|one| provider_stable_id(one).to_string()).collect::<Vec<_>>()
+    };
+    let both = [timed.clone(), sibling.clone()];
+    assert_eq!(ids(rival_releases(&request, &both, LookupSource::Musicbrainz)).len(), 2);
+
+    request.tracks[12].filename = None;
+    let mut named = sibling;
+    named.musicbrainz_album_id = Some("named".into());
+    named.album = request.tagged_album_hint.clone();
+    for (track, local) in named.tracks.iter_mut().zip(&request.tracks) {
+        track.title = local.title.clone();
+        track.length = track.release_length.or(track.length);
+    }
+    let found = rival_releases(&request, &[timed, named], LookupSource::Musicbrainz);
+    assert_eq!(ids(found), ["named"]);
+}
+
+#[test]
+fn timed_rejection_keeps_the_code_of_the_conflict_that_caused_it() {
+    let (request, candidate) = timed_fixture();
+    for (field, code) in [("album", "title_conflict"), ("artist", "artist_conflict"),
+        ("year", "year_conflict"), ("country", "country_conflict")] {
+        let mut changed = candidate.clone();
+        let mut request = request.clone();
+        request.tagged_album_hint = Some("This Way".into());
+        match field {
+            "album" => changed.album = Some("That Way".into()),
+            "artist" => changed.album_artist = Some("Someone Else".into()),
+            "year" => changed.year = Some("2013".into()),
+            _ => changed.country = Some("AU".into()),
+        }
+        let reason = provider_candidate_credibility(&request, &changed).unwrap_err();
+        assert_eq!(provider_rejection_code(&reason), code, "{reason}");
+    }
+}

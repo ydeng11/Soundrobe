@@ -52,7 +52,7 @@ use crate::state::providers::ProviderRetryMetrics;
 use crate::commands::mutations::write_track_queued;
 
 use super::track_matcher::{
-    match_proven_audio_groups, match_remote_candidate_tracks, validate_proven_group_metadata,
+    match_proven_audio_groups, match_remote_candidate_tracks, normalize_duration, validate_proven_group_metadata,
     MatchEvidence, MatchedCandidate, SkipKind,
 };
 
@@ -389,6 +389,9 @@ pub struct TrackCandidate {
     #[serde(rename = "musicbrainz_trackid")]
     pub musicbrainz_track_id: Option<String>,
     pub length: Option<f64>,
+    /// See `ProviderTrack::release_length`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_length: Option<f64>,
     pub genre: Option<String>,
     /// File stem (without extension) for LLM title inference.
     #[serde(default)]
@@ -1563,6 +1566,7 @@ pub(crate) fn musicbrainz_candidate(album: ProviderAlbum) -> AlbumCandidate {
                 media_type: track.media_type,
                 musicbrainz_track_id: track.recording_id,
                 length: track.length,
+                release_length: track.release_length,
                 ..TrackCandidate::default()
             })
             .collect(),
@@ -3120,6 +3124,11 @@ fn provider_candidate_evaluation(
             if has_audio_copies(request) {
                 return Err(strict_error);
             }
+            if candidate.source == LookupSource::Musicbrainz {
+                return editions::accept_timed_release(request, candidate)
+                    .map(|(score, accepted)| (score, Some(accepted)))
+                    .map_err(|error| format!("{strict_error}; {error}"));
+            }
             let accepted = editions::accept_edition(request, candidate)
                 .map_err(|error| format!("{strict_error}; {error}"))?;
             let mut normalized = candidate.clone();
@@ -3341,6 +3350,8 @@ fn provider_selection_diagnostics(
     })]
 }
 
+/// v8 added the release's own track lengths; older rows would hide a release.
+const MUSICBRAINZ_DETAIL_CACHE_VERSION: &str = "musicbrainz-v8";
 const MUSICBRAINZ_CATALOG_CACHE_VERSION: &str = "artist-catalog-v1";
 const DISCOGS_CATALOG_CACHE_VERSION: &str = "artist-catalog-v1";
 const ARTIST_CATALOG_PAGE_LIMIT: u32 = 100;
@@ -3517,17 +3528,17 @@ async fn musicbrainz_artist_candidates(
     let mut detail_error = None;
     let ranked_releases = rank_releases_for_request(releases, request);
     let (window, unexamined) = ranked_detail_window(ranked_releases, |release| {
-        cached_release_detail(cache, "musicbrainz-v7", &release.id).is_some()
+        cached_release_detail(cache, MUSICBRAINZ_DETAIL_CACHE_VERSION, &release.id).is_some()
     });
     let limit_error = (unexamined > 0).then(|| format!("MusicBrainz discovery incomplete: release detail limit reached; {unexamined} unexamined"));
     for release in window {
-        let album = cached_release_detail(cache, "musicbrainz-v7", &release.id);
+        let album = cached_release_detail(cache, MUSICBRAINZ_DETAIL_CACHE_VERSION, &release.id);
         let album = match album {
             Some(album) => Some(album),
             None => match client.release_by_id_result(&release.id).await {
                 Ok(fetched) => {
                     if let Ok(value) = serde_json::to_value(&fetched) {
-                        let _ = cache.set_release_detail("musicbrainz-v7", &release.id, &value);
+                        let _ = cache.set_release_detail(MUSICBRAINZ_DETAIL_CACHE_VERSION, &release.id, &value);
                     }
                     Some(fetched)
                 }
@@ -5398,16 +5409,22 @@ async fn resolve_album_with_sources(
                 services.queue,
                 cancelled,
             ).await?;
+            let changed: HashSet<_> = review.field_review.iter()
+                .filter(|row| row.status == "applied").map(|row| row.file_name.as_str())
+                .chain(review.diagnostics.iter().filter(|row| row["stage"] == "structured_track_credits"
+                    && row["status"] == "applied").filter_map(|row| row["fileName"].as_str())).collect();
+            let rewritten = |receipt: &CoreReceipt| receipt.path().file_name().and_then(|n| n.to_str())
+                .is_some_and(|n| changed.contains(n));
+            // Coverage was measured before this stage. Count each file once.
+            let twice = result.core_receipts.iter().filter(|receipt| rewritten(receipt)).count();
+            if let Some(coverage) = result.diagnostics.iter_mut().find(|row| row["stage"] == "coverage") {
+                coverage["writtenFiles"] = (result.written + review.written - twice).min(request.tracks.len()).into();
+            }
             if !evidence.recording_conflicts.is_empty() && review.written > 0 && !result.core_receipts.is_empty() {
                 // A later successful field write supersedes the physical-file
                 // proof. Retain that observation for audit, outside the set
                 // published as current by the worker's terminal transaction.
-                let changed: HashSet<_> = review.field_review.iter()
-                    .filter(|row| row.status == "applied").map(|row| row.file_name.as_str())
-                    .chain(review.diagnostics.iter().filter(|row| row["stage"] == "structured_track_credits"
-                        && row["status"] == "applied").filter_map(|row| row["fileName"].as_str())).collect();
-                let (superseded, current): (Vec<_>, Vec<_>) = result.core_receipts.into_iter()
-                    .partition(|receipt| receipt.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| changed.contains(n)));
+                let (superseded, current): (Vec<_>, Vec<_>) = result.core_receipts.into_iter().partition(rewritten);
                 result.core_receipts = current;
                 if !superseded.is_empty() {
                     result.diagnostics.push(serde_json::json!({"stage":"superseded_recording_receipts","receipts":superseded}));
@@ -6262,13 +6279,9 @@ async fn resolve_and_apply_album_with_acoustid_override(
             });
         let competing = request.musicbrainz_album_id.is_none()
             && request.discogs_release_id.is_none()
-            && fresh
+            && rival_releases(&request, &fresh, selected.source)
                 .iter()
-                .filter(|other| other.source == selected.source)
-                .filter_map(|other| {
-                    select_credible_provider_candidate(&request, vec![other.clone()])
-                })
-                .map(|other| provider_stable_id(&other).to_string())
+                .map(|other| provider_stable_id(other).to_string())
                 .collect::<HashSet<_>>()
                 .len()
                 > 1;
@@ -6552,9 +6565,9 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 )
             } else {
                 (
-                    "ai_validation_failed",
+                    "no_release_match",
                     "no authoritative metadata candidate was available".to_string(),
-                    Some("ai_validation_failed".to_string()),
+                    None,
                     None,
                 )
             };
@@ -6603,11 +6616,9 @@ async fn resolve_and_apply_album_with_acoustid_override(
     }
 
     if request.musicbrainz_album_id.is_none() && request.discogs_release_id.is_none() {
-        let credible = fresh
+        let credible = rival_releases(&request, &fresh, candidate.source)
             .iter()
-            .filter(|other| other.source == candidate.source)
-            .filter_map(|other| select_credible_provider_candidate(&request, vec![other.clone()]))
-            .map(|other| protect_candidate_tracks(&request, &other))
+            .map(|other| protect_candidate_tracks(&request, other))
             .collect::<Vec<_>>();
         let editions = credible
             .iter()
@@ -7346,6 +7357,27 @@ fn country_independent_recordings(
     Some((shared, release_ids))
 }
 
+/// The credible releases one source offers for this album. A release known only
+/// by its timings is no rival to one whose names match.
+fn rival_releases(
+    request: &LookupRequest,
+    candidates: &[AlbumCandidate],
+    source: LookupSource,
+) -> Vec<AlbumCandidate> {
+    let mut rivals = candidates
+        .iter()
+        .filter(|other| other.source == source)
+        .filter_map(|other| select_credible_provider_candidate(request, vec![other.clone()]))
+        .collect::<Vec<_>>();
+    let by_name = |other: &AlbumCandidate| {
+        provider_candidate_credibility(request, other).is_ok_and(|score| score.strict_match)
+    };
+    if source == LookupSource::Musicbrainz && rivals.iter().any(by_name) {
+        rivals.retain(by_name);
+    }
+    rivals
+}
+
 fn common_recording_fields(candidates: &[AlbumCandidate]) -> Option<AlbumCandidate> {
     let first = candidates.first()?;
     if candidates.len() < 2
@@ -7649,9 +7681,11 @@ async fn apply_recording_tags(
             .cloned();
         let needs_receipt = row.is_some();
         let attempt = attempt_id.clone();
-        let receipt = write_track_queued_guarded(queue, path.into(), patch, true, before.clone(), move |path| {
+        let (replaced, receipt) = write_track_queued_guarded(queue, path.into(), patch, true, before.clone(), move |path| {
             if needs_receipt { track_payload_digest(path).map(Some) } else { Ok(None) }
         }, move |path, outcome, payload_digest| {
+            let replaced = outcome == super::mutations::TrackWriteOutcome::Replaced;
+            let receipt = (move || -> Result<Option<CoreReceipt>, ApiError> {
             let (Some(before), Some(row), Some(payload_digest)) = (before, row, payload_digest) else {return Ok(None);};
             let post_write = RecordingSource::capture(path)?;
             let actual = RecordingCore::read(path)?;
@@ -7671,6 +7705,8 @@ async fn apply_recording_tags(
             };
             receipt.validate_current(path).map_err(ApiError::Message)?;
             Ok(Some(receipt))
+            })()?;
+            Ok((replaced, receipt))
         })
         .await?;
         if let Some(receipt) = receipt {
@@ -7680,7 +7716,8 @@ async fn apply_recording_tags(
             checkpoint_evidence(serde_json::json!({"pendingCoreReceipts":receipts}))
                 .map_err(ApiError::Message)?;
         }
-        written += 1;
+        // A file whose tags already held these values is left as it was.
+        written += usize::from(replaced);
     }
     Ok((written, receipts))
 }
@@ -7732,7 +7769,9 @@ async fn apply_candidate_tags_reported(
             .map_err(ApiError::Message)?;
     }
     let album_artists = if candidate.album_artists.is_empty() {
-        folder_album_artist_credit(album_path).into_iter().collect()
+        folder_album_artist_credit(album_path)
+            .map(|credit| fields::spelled_as_credited(&credit, candidate.tracks.iter().map(|track| (&track.artist, &track.artists))))
+            .into_iter().collect()
     } else {
         candidate.album_artists.clone()
     };
@@ -7879,20 +7918,21 @@ async fn apply_candidate_tags_reported(
                 }
                 Ok(())
             },
-            move |path, _, _| {
+            move |path, outcome, _| {
                 if let Some(sources) = observe_sources {
                     sources
                         .lock()
                         .map_err(|_| ApiError::Message("grouped source guard failed".into()))?
                         [index] = RecordingSource::capture(path)?;
                 }
-                Ok(())
+                Ok(outcome == super::mutations::TrackWriteOutcome::Replaced)
             },
         )
         .await
         {
-            Ok(()) => {
-                written += 1;
+            // A file whose tags already held these values is left as it was.
+            Ok(replaced) => {
+                written += usize::from(replaced);
                 report_write(&file_path);
             }
             Err(ApiError::WriteQueue(error)) => {
@@ -8309,9 +8349,11 @@ mod tests {
         assert_eq!(after.tracks[0].title.as_deref(), Some("Song (Demo)"));
         let once = fs::read(&file).unwrap();
         tracks[0].source = Some(RecordingSource::capture(&file).unwrap());
-        apply_recording_tags(&album, &tracks, &queue, None)
+        let (written, _) = apply_recording_tags(&album, &tracks, &queue, None)
             .await
             .unwrap();
+        // The run summary counts files written; a file left as it was is not one.
+        assert_eq!(written, 0);
         assert_eq!(
             fs::read(&file).unwrap(),
             once,
@@ -10751,6 +10793,7 @@ mod tests {
                 media_type: None,
                 recording_id: Some("recording-id".into()),
                 length: Some(123000.0),
+                release_length: None,
             }],
             ..ProviderAlbum::default()
         });
@@ -10798,6 +10841,7 @@ mod tests {
                 media_type: None,
                 recording_id: None,
                 length: Some(202.0),
+                release_length: None,
             }],
             ..ProviderAlbum::default()
         });
@@ -12042,6 +12086,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(written, 1);
+        // The run summary counts files written; a file left as it was is not one.
+        let again = apply_candidate_tags(&album, &candidate, &WriteQueue::default())
+            .await
+            .unwrap();
+        assert_eq!(again, 0);
 
         // The ARTIST display credit is preserved.
         let read = crate::commands::tracks::read_track_metadata(&track_path).unwrap();

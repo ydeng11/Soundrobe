@@ -1,7 +1,9 @@
-//! Discogs edition fallback. Deliberately stricter about album coverage and
-//! ordering than normal matching; its timing exception never reaches the matcher.
+//! Edition fallbacks for releases normal matching rejects. Both are deliberately
+//! stricter about album coverage, order and lengths than normal matching; the
+//! Discogs timing exception never reaches the matcher.
 use super::*;
 use crate::state::providers::clean_discogs_artist;
+use std::collections::BTreeSet;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -139,6 +141,203 @@ pub(super) fn accept_edition(
         release_year: candidate.year.clone(),
         duration_exception,
     })
+}
+
+/// Lengths read from one pressing agree to well under a second; other
+/// masterings and edits of the same songs drift further.
+const TIMED_TOLERANCE_SECONDS: f64 = 1.5;
+
+/// Words that name another recording of a song, one which can share its length.
+const VERSION_WORDS: &[&str] = &[
+    "acapella", "acoustic", "clean", "demo", "dub", "edit", "explicit", "extended", "instrumental",
+    "karaoke", "live", "mix", "mono", "remaster", "remastered", "remix", "stereo", "version",
+];
+
+/// Words of a note that only says where or how an edition was sold.
+const EDITION_WORDS: &[&str] = &[
+    "australia", "bonus", "cd", "eu", "europe", "for", "japan", "lp", "only", "the", "track",
+    "tracks", "uk", "us", "usa", "vinyl",
+];
+
+const MONTHS: &[&str] = &[
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december",
+];
+
+fn version_word(word: &str) -> Option<&'static str> {
+    VERSION_WORDS.iter().copied().find(|version| {
+        word.strip_prefix(version)
+            .is_some_and(|plural| matches!(plural, "" | "s" | "es"))
+    })
+}
+
+fn version_words(title: &str) -> BTreeSet<&'static str> {
+    normalized_track_title(title).split(' ').filter_map(version_word).collect()
+}
+
+/// A title without its bracketed notes, and those notes.
+fn split_notes(title: &str) -> (String, BTreeSet<String>) {
+    static NOTES: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let notes = NOTES
+        .get_or_init(|| Regex::new(r"[\[(]([^\[\]()]*)[\])]").expect("valid bracketed note regex"));
+    (
+        normalized_track_title(&notes.replace_all(title, " ")),
+        notes
+            .captures_iter(title)
+            .map(|note| normalized_track_title(&note[1]))
+            .collect(),
+    )
+}
+
+/// Whether a note can be ignored once the timings agree: it names an edition, a
+/// catalogue number or a dated venue. An instrumental, a translation or another
+/// mix can share the original's timings, so an unknown note is never ignored.
+fn harmless_note(note: &str) -> bool {
+    let words = note.split(' ').collect::<Vec<_>>();
+    let digits = |word: &str, count: std::ops::RangeInclusive<usize>| {
+        count.contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let year = words.iter().any(|word| digits(word, 4..=4));
+    let dated = year && words.iter().any(|word| MONTHS.contains(word));
+    let catalogued = year && words.iter().any(|word| digits(word, 5..=14));
+    words.iter().all(|word| EDITION_WORDS.contains(word))
+        || ((dated || catalogued) && !words.iter().any(|word| version_word(word).is_some()))
+}
+
+/// Whether two titles name one recording, up to notes about the edition or venue.
+fn titles_agree(local: &str, remote: &str) -> bool {
+    let ((base, notes), (remote_base, remote_notes)) = (split_notes(local), split_notes(remote));
+    edition_title(local) == edition_title(remote)
+        || (!base.is_empty()
+            && base == remote_base
+            && notes.symmetric_difference(&remote_notes).all(|note| harmless_note(note)))
+}
+
+/// Whether two album names are one album. A note such as "Remixes" that only
+/// one of them carries must be borne out by the local track titles, most of
+/// which then name a version, so that an instrumental album never passes for
+/// the original.
+fn albums_agree(local: &str, remote: &str, tracks: &[TrackCandidate]) -> bool {
+    let ((base, notes), (remote_base, remote_notes)) = (split_notes(local), split_notes(remote));
+    let in_tracks = tracks
+        .iter()
+        .map(|track| version_words(track.title.as_deref().unwrap_or_default()))
+        .filter(|words| !words.is_empty())
+        .collect::<Vec<_>>();
+    let borne_out = |note: &str| {
+        in_tracks.len() * 2 > tracks.len()
+            && note.split(' ').filter(|word| *word != "the").all(|word| {
+                version_word(word)
+                    .is_some_and(|version| in_tracks.iter().any(|words| words.contains(version)))
+            })
+    };
+    !base.is_empty()
+        && base == remote_base
+        && notes
+            .symmetric_difference(&remote_notes)
+            .all(|note| harmless_note(note) || borne_out(note))
+}
+
+/// Accept a MusicBrainz release whose every track, in order, has the length of
+/// the local file. That identifies the release even where edition notes in the
+/// tags keep the names from matching. Artist, year, country and release ID
+/// conflicts still reject it, and up to one title in five may differ. A track
+/// whose title differs keeps its own title, artist and recording ID: lengths do
+/// not say whose spelling is right, or that both name the same recording.
+pub(super) fn accept_timed_release(
+    request: &LookupRequest,
+    candidate: &AlbumCandidate,
+) -> Result<(CredibilityScore, AcceptedMatch), String> {
+    let reject = || "timings do not identify the release".to_string();
+    let remote = candidate_tracks_for_request(request, candidate);
+    let local_album = request
+        .tagged_album_hint
+        .as_deref()
+        .or(request.album_hint.as_deref())
+        .ok_or_else(reject)?;
+    if candidate.source != LookupSource::Musicbrainz
+        || request.tracks.is_empty()
+        || remote.len() != request.tracks.len()
+        || !candidate
+            .album
+            .as_deref()
+            .is_some_and(|album| albums_agree(local_album, album, &request.tracks))
+        || request
+            .musicbrainz_album_id
+            .as_ref()
+            .is_some_and(|id| candidate.musicbrainz_album_id.as_ref() != Some(id))
+    {
+        return Err(reject());
+    }
+    let mut differing = 0;
+    let mut tracks = Vec::new();
+    for (local, provider) in request.tracks.iter().zip(&remote) {
+        let (local_title, remote_title) = local
+            .title
+            .as_deref()
+            .zip(provider.title.as_deref())
+            .ok_or_else(reject)?;
+        let mut track = provider.clone();
+        track.length = provider.release_length.or(provider.length);
+        let in_step = normalize_duration(local.length, "local")
+            .zip(normalize_duration(track.length, "musicbrainz"))
+            .is_some_and(|(local, remote)| (local - remote).abs() <= TIMED_TOLERANCE_SECONDS);
+        if !in_step
+            || local.track_number.is_none()
+            || local.track_number != provider.track_number
+            || local.disc_number.unwrap_or(1) != provider.disc_number.unwrap_or(1)
+        {
+            return Err(reject());
+        }
+        let unexplained = version_words(local.filename.as_deref().unwrap_or_default())
+            .difference(&version_words(local_title))
+            .next()
+            .is_some();
+        if unexplained || !titles_agree(local_title, remote_title) {
+            differing += 1;
+            track.musicbrainz_track_id = local.musicbrainz_track_id.clone();
+            track.artist = local.artist.clone();
+            track.artists = local.artists.clone();
+            track.provider_performer_entities.clear();
+        }
+        track.filename = local.filename.clone();
+        if edition_title(local_title) != edition_title(remote_title) {
+            track.title = local.title.clone();
+        }
+        tracks.push(track);
+    }
+    if differing * 5 > tracks.len() {
+        return Err(reject());
+    }
+    preserve_collaborators(&request.tracks, &mut tracks);
+    // Titles and file names are settled above; every other safeguard still applies.
+    let mut validated = candidate.clone();
+    validated.album = Some(local_album.to_string());
+    validated.tracks = tracks.clone();
+    for (track, local) in validated.tracks.iter_mut().zip(&request.tracks) {
+        track.title = local.title.clone();
+        track.match_titles.clear();
+        track.release_disambiguation = None;
+    }
+    let mut named = request.clone();
+    for track in &mut named.tracks {
+        track.filename = None;
+    }
+    let mut score = strict_provider_candidate_credibility(&named, &validated)?;
+    score.strict_match = false;
+    Ok((
+        score,
+        AcceptedMatch {
+            coverage: remote.len(),
+            remote_indices: (0..remote.len()).map(Some).collect(),
+            evidence: vec![Some(MatchEvidence::TagTitle); remote.len()],
+            local_year: request.year_hint.clone(),
+            release_year: candidate.year.clone(),
+            duration_exception: None,
+            provider_tracks: remote,
+            tracks,
+        },
+    ))
 }
 
 pub(in crate::commands) fn preserve_collaborators(

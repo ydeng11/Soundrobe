@@ -8,6 +8,7 @@ use crate::commands::{
 use crate::{error::ApiError, state::write_queue::WriteQueue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use unicode_normalization::UnicodeNormalization;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -393,14 +394,43 @@ pub(super) fn folder_credit_compatible(track: &TrackData, credit: &str) -> bool 
             || (track.album_artists.len() == 1 && same(&track.album_artists[0])))
 }
 
+/// The artist folder's name as the tracks credit it. Folder names are typed by
+/// hand ("The killers"), so when the credits hold the same artist the commonest
+/// of their spellings wins; on a tie, or without one, the folder's name stands.
+pub(super) fn spelled_as_credited<'a>(
+    folder: &str,
+    credits: impl Iterator<Item = (&'a Option<String>, &'a Vec<String>)>,
+) -> String {
+    let mut spellings = BTreeMap::<String, usize>::new();
+    for (artist, artists) in credits {
+        let same = super::split_collaborative_artists(artist, artists)
+            .into_iter()
+            .find(|name| super::exact_artist_identity(name, folder));
+        if let Some(name) = same {
+            *spellings.entry(name.nfc().collect()).or_default() += 1;
+        }
+    }
+    spellings
+        .into_iter()
+        .max_by_key(|(name, tracks)| (*tracks, name == folder))
+        .map_or_else(|| folder.to_string(), |(name, _)| name)
+}
+
 pub(super) fn folder_credit_policy(album: &Path, credit: &str) -> Result<PolicyValues, ApiError> {
     let mut policy = PolicyValues::new();
-    for path in super::super::library::collect_audio_files(album) {
-        let path = Path::new(&path);
-        let source = RecordingSource::capture(path)?;
-        let track = read_track_metadata_without_lyrics(path)?;
-        if Field::AlbumArtist.present(&track) {
-            if !folder_credit_compatible(&track, credit) {
+    let tracks = super::super::library::collect_audio_files(album)
+        .into_iter()
+        .map(|path| {
+            let path = PathBuf::from(path);
+            let source = RecordingSource::capture(&path)?;
+            let track = read_track_metadata_without_lyrics(&path)?;
+            Ok((path, source, track))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let credit = &spelled_as_credited(credit, tracks.iter().map(|(_, _, track)| (&track.artist, &track.artists)));
+    for (path, source, track) in &tracks {
+        if Field::AlbumArtist.present(track) {
+            if !folder_credit_compatible(track, credit) {
                 return Ok(PolicyValues::new());
             }
         } else if let Some(name) = path.file_name().and_then(|name| name.to_str()) {

@@ -94,6 +94,7 @@ const REASON_LABEL: Record<string, string> = {
   edition_unresolved: "Could not tell which edition this is",
   provider_left_gaps: "Catalogue match left some fields empty",
   missing_identity: "Tracks lack the identity needed to match them",
+  no_release_match: "No catalogue release matches this album",
   ai_validation_failed: "AI suggestion failed validation",
   ai_circuit_open: "AI lookups paused after repeated failures",
   discovery_budget_limited: "Research stopped at its time or request budget",

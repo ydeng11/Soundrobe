@@ -4037,6 +4037,9 @@ async fn ordinary_model_keeps_unsupported_xo_year_and_low_genre_visible_without_
     let requests = server.join().unwrap();
     assert_eq!(requests.iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).count(), 1);
     assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
+    // The model answered; it is the catalogues that had nothing.
+    assert_eq!(result.reason_code.as_deref(), Some("no_release_match"));
+    assert_eq!(result.ai_status, None);
     assert_eq!(result.written, 0);
     for (field, value) in [(Field::Year, "2014"), (Field::Genre, "Electronic")] {
         let row = result.field_review.iter().find(|row| row.field == field).unwrap();
@@ -4590,4 +4593,44 @@ fn assert_year_offered(result: &AutoTagRunResult, file_prefix: &str, year: &str)
         .unwrap_or_else(|| panic!("no year review row for {file_prefix}: {:?}", result.field_review.iter().map(|r| json!(r)).collect::<Vec<_>>()));
     assert_eq!((row["status"].as_str(), row["suggestion"]["value"].as_str()), (Some("held"), Some(year)),
         "a referenced year is offered for review, not written: {row}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_fallback_spells_the_album_artist_as_the_tracks_do() {
+    for album_first_fallback in [false, true] {
+        let root = super::super::tests::temp_root();
+        let library = root.join("Library");
+        let queue = WriteQueue::default();
+        let cased = library.join("The killers/Sawdust");
+        let first = make_track(&queue, &cased, "Tranquilize", "Sawdust", "The Killers feat. Lou Reed", 1, false).await;
+        let second = make_track(&queue, &cased, "Shadowplay", "Sawdust", "The Killers", 2, false).await;
+        // No track credit names this folder, so its own spelling is all there is.
+        let other = library.join("Kesha/Animal");
+        let unrelated = make_track(&queue, &other, "Stephen", "Animal", "Ke$ha", 1, false).await;
+        crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
+        let cache = CacheState::new_in(root.join("cache"));
+        assert!(cache.initialize(None));
+        let providers = ProviderState::new();
+        let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled: Some(false), ..Default::default() };
+        for (folder, files, expected) in [
+            (&cased, vec![&first, &second], "The Killers"),
+            (&other, vec![&unrelated], "Kesha"),
+        ] {
+            let result = resolve_and_apply_album(folder, &config,
+                AutoTagServices { providers: &providers, cache: &cache, queue: &queue,
+                    alias_file: &root.join("aliases.json") },
+                &AtomicBool::new(false), |_,_|{}, |_,_,_|{}).await.unwrap();
+            for file in &files {
+                let tags = read_track_metadata_without_lyrics(file).unwrap();
+                assert_eq!(tags.album_artist.as_deref(), Some(expected), "{folder:?}, album first {album_first_fallback}");
+            }
+            // The run summary is read from this row, so it must count these
+            // writes. Album-first runs do not measure coverage.
+            if !album_first_fallback {
+                let coverage = result.diagnostics.iter().find(|row| row["stage"] == "coverage").unwrap();
+                assert_eq!(coverage["writtenFiles"], files.len());
+            }
+        }
+    }
 }
