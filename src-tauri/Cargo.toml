@@ -121,3 +121,8 @@ debug = "line-tables-only"
 # while making substring search fast in every profile.
 [profile.dev.package.memchr]
 opt-level = 3
+
+# Run-authority tests re-hash the ~200 MB test executable on every proposal and
+# intent check; unoptimized software SHA-256 rounds dominated their runtime.
+[profile.dev.package.sha2]
+opt-level = 3

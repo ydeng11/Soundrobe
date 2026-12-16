@@ -133,7 +133,7 @@ pub fn convert_chinese_text(value: &str, target: &str) -> String {
 }
 
 #[cfg(test)]
-fn mock_provider_origin(base_url: &str) -> Option<String> {
+pub(crate) fn mock_provider_origin(base_url: &str) -> Option<String> {
     let url = reqwest::Url::parse(base_url).ok()?;
     let host = url.host_str()?;
     (host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
@@ -4754,6 +4754,12 @@ pub struct RemoteArtworkClient {
     discogs: DiscogsClient,
     endpoints: ArtworkEndpoints,
     the_audio_db_key: Option<String>,
+    /// Unit tests never reach production artwork providers, as
+    /// `ProviderState::new` leaves the Apple catalog unset there. A leaked
+    /// request queues on the process-wide Discogs and MusicBrainz budgets that
+    /// every test shares. Remote-artwork tests name loopback fixtures via `at`.
+    #[cfg(test)]
+    offline: bool,
 }
 
 impl RemoteArtworkClient {
@@ -4762,13 +4768,17 @@ impl RemoteArtworkClient {
         discogs_token: Option<String>,
         the_audio_db_key: Option<String>,
     ) -> Self {
-        Self::at(
-            http,
-            discogs_token,
-            the_audio_db_key,
-            DISCOGS_BASE,
-            ArtworkEndpoints::default(),
-        )
+        Self {
+            #[cfg(test)]
+            offline: true,
+            ..Self::at(
+                http,
+                discogs_token,
+                the_audio_db_key,
+                DISCOGS_BASE,
+                ArtworkEndpoints::default(),
+            )
+        }
     }
 
     pub fn at(
@@ -4783,6 +4793,8 @@ impl RemoteArtworkClient {
             http,
             endpoints,
             the_audio_db_key,
+            #[cfg(test)]
+            offline: false,
         }
     }
 
@@ -4795,6 +4807,10 @@ impl RemoteArtworkClient {
         discogs_artist_id: Option<&str>,
         discogs_release_id: Option<&str>,
     ) -> Option<RemoteImage> {
+        #[cfg(test)]
+        if self.offline {
+            return None;
+        }
         if let Some(mbid) = musicbrainz_album_id.filter(|value| !value.is_empty()) {
             if let Some(image) = self.cover_art_archive(mbid).await.filter(valid_image) {
                 return Some(image);
@@ -4827,6 +4843,10 @@ impl RemoteArtworkClient {
         artist: &str,
         discogs_artist_id: Option<&str>,
     ) -> Option<RemoteImage> {
+        #[cfg(test)]
+        if self.offline {
+            return None;
+        }
         if let Some(id) = discogs_artist_id.filter(|value| !value.is_empty()) {
             if let Some(image) = self.discogs.artist_image(id).await.filter(valid_image) {
                 return Some(image);
@@ -4852,6 +4872,10 @@ impl RemoteArtworkClient {
     /// Resolve a Latin lookup alias only when the original name does not
     /// already resolve and Discogs independently validates the alias.
     pub async fn validated_discogs_alias(&self, artist: &str) -> DiscogsAliasResolution {
+        #[cfg(test)]
+        if self.offline {
+            return DiscogsAliasResolution::Unresolved;
+        }
         if self.discogs.search_artist_exact(artist).await.is_some() {
             return DiscogsAliasResolution::Direct;
         }
@@ -4864,6 +4888,10 @@ impl RemoteArtworkClient {
     }
 
     pub async fn validate_discogs_artist_name(&self, name: &str) -> bool {
+        #[cfg(test)]
+        if self.offline {
+            return false;
+        }
         self.discogs.search_artist_exact(name).await.is_some()
     }
 
@@ -5225,6 +5253,22 @@ mod tests {
         assert!(Arc::ptr_eq(&anonymous.limiter, &authenticated.limiter));
         assert!(Arc::ptr_eq(&anonymous.limiter, &remote.limiter),
             "test isolation must never create a separate budget for non-loopback providers");
+    }
+
+    #[tokio::test]
+    async fn production_artwork_client_sends_nothing_from_unit_tests() {
+        // A leaked request queues on the process-wide Discogs and MusicBrainz
+        // budgets every other test shares; this proxy records any that escape.
+        let (proxy, requests) = server(1, |_, _| ("502 Bad Gateway", String::new(), "text/plain"));
+        let http = Client::builder().proxy(reqwest::Proxy::all(&proxy).unwrap()).build().unwrap();
+        let remote = RemoteArtworkClient::new(http, Some("fixture-token".into()), Some("fixture-key".into()));
+        let cover = remote.album_cover(Some("Lead"), Some("Album"), Some("mbid"), Some("42"), Some("37"));
+        assert!(cover.await.is_none());
+        assert!(remote.artist_image("Lead", Some("42")).await.is_none());
+        assert_eq!(remote.validated_discogs_alias("Lead").await, DiscogsAliasResolution::Unresolved);
+        assert!(!remote.validate_discogs_artist_name("Lead").await);
+        assert!(requests.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a unit test reached a production artwork provider");
     }
 
     #[test]

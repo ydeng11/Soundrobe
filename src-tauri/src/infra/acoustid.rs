@@ -514,7 +514,7 @@ impl AcoustidClient {
         cancelled: &AtomicBool,
         response_limit: usize,
     ) -> Result<AcoustidLookup, AcoustidError> {
-        wait_for_rate_limit(cancelled).await?;
+        wait_for_rate_limit(&self.endpoint, cancelled).await?;
         let request = self
             .http
             .post(&self.endpoint)
@@ -597,12 +597,22 @@ impl AcoustidClient {
     }
 }
 
-async fn wait_for_rate_limit(cancelled: &AtomicBool) -> Result<(), AcoustidError> {
+async fn wait_for_rate_limit(_endpoint: &str, cancelled: &AtomicBool) -> Result<(), AcoustidError> {
+    let next_request = NEXT_ACOUSTID_REQUEST.get_or_init(|| tokio::sync::Mutex::new(None));
+    #[cfg(test)]
+    let fixture = crate::state::providers::mock_provider_origin(_endpoint).map(|origin| {
+        // Loopback fixture servers are independent providers; real providers
+        // and all production builds retain the process-wide request interval.
+        type Origins = std::collections::HashMap<String, Arc<tokio::sync::Mutex<Option<Instant>>>>;
+        static ORIGINS: OnceLock<std::sync::Mutex<Origins>> = OnceLock::new();
+        Arc::clone(ORIGINS.get_or_init(Default::default).lock().unwrap().entry(origin).or_default())
+    });
+    #[cfg(test)]
+    let next_request = fixture.as_deref().unwrap_or(next_request);
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(AcoustidError::RateLimitCancelled);
         }
-        let next_request = NEXT_ACOUSTID_REQUEST.get_or_init(|| tokio::sync::Mutex::new(None));
         let wait = {
             let mut next = next_request.lock().await;
             let now = Instant::now();
@@ -654,6 +664,20 @@ mod tests {
         permissions.set_mode(0o700);
         fs::set_permissions(&path, permissions).unwrap();
         path
+    }
+
+    #[tokio::test]
+    async fn acoustid_fixture_origins_do_not_consume_each_others_request_interval() {
+        let never = AtomicBool::new(false);
+        let busy = "http://127.0.0.1:1/lookup";
+        wait_for_rate_limit(busy, &never).await.unwrap();
+        let paced = tokio::time::timeout(Duration::from_millis(100), wait_for_rate_limit(busy, &never));
+        assert!(paced.await.is_err(), "one origin must still wait out its own interval");
+        let other = tokio::time::timeout(Duration::from_millis(100), wait_for_rate_limit("http://127.0.0.1:2/lookup", &never));
+        assert!(other.await.is_ok(), "an unrelated fixture origin waited on another test's interval");
+        wait_for_rate_limit(API_URL, &never).await.unwrap();
+        let remote = tokio::time::timeout(Duration::from_millis(100), wait_for_rate_limit("https://example.invalid/v2/lookup", &never));
+        assert!(remote.await.is_err(), "test isolation must never create a separate interval for non-loopback providers");
     }
 
     #[test]

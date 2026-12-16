@@ -1343,7 +1343,7 @@ async fn named_folder_inference_requires_the_folder_artist_in_the_track_credit()
     for (index, (title, artist, _)) in paths.iter().enumerate() {
         make_track(&queue, &album, title, "Mixed Set", artist, index as u32 + 1, false).await;
     }
-    let providers = ProviderState::new();
+    let (providers, _outage) = unavailable_providers();
     let cache = CacheState::new_in(root.join("cache"));
     assert!(cache.initialize(None));
     let report = resolve_and_apply_album(
@@ -3970,7 +3970,7 @@ async fn rooted_folder_fallback_keeps_xo_track_credits_and_compilations_distinct
         crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
         let cache = CacheState::new_in(root.join("cache"));
         assert!(cache.initialize(None));
-        let providers = ProviderState::new();
+        let (providers, _outage) = unavailable_providers();
         let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled: Some(false),
             ..Default::default() };
         for (folder, path, expected, artists) in [
@@ -4074,7 +4074,7 @@ async fn postverify_joined_xo_repairs_only_the_performer_list() {
         let audio = crate::commands::mutations::track_payload_digest(&path).unwrap();
         let cache = CacheState::new_in(root.join("cache"));
         assert!(cache.initialize(None));
-        let providers = ProviderState::new();
+        let (providers, _outage) = unavailable_providers();
         let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled: Some(false), ..Default::default() };
         resolve_and_apply_album(&album, &config, AutoTagServices { providers:&providers, cache:&cache, queue:&queue,
             alias_file:&root.join("aliases.json") }, &AtomicBool::new(false), |_,_|{}, |_,_,_|{}).await.unwrap();
@@ -4153,7 +4153,7 @@ async fn album_conventions_share_tagged_fields_and_reserve_existing_positions() 
         }
         let cache = CacheState::new_in(root.join("cache"));
         assert!(cache.initialize(None));
-        let providers = ProviderState::new();
+        let (providers, _outage) = unavailable_providers();
         let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled:Some(false), ..Default::default() };
         let cancelled = AtomicBool::new(false);
         let run = || resolve_and_apply_album(&album, &config,
@@ -4618,7 +4618,7 @@ async fn folder_fallback_spells_the_album_artist_as_the_tracks_do() {
         crate::state::library_authority::nominate(&library, uuid::Uuid::new_v4()).unwrap();
         let cache = CacheState::new_in(root.join("cache"));
         assert!(cache.initialize(None));
-        let providers = ProviderState::new();
+        let (providers, _outage) = unavailable_providers();
         let config = AutoTagConfig { album_first_fallback, remote_lookup_enabled: Some(false), ..Default::default() };
         for (folder, files, expected) in [
             (&cased, vec![&first, &second], "The Killers"),
@@ -4640,4 +4640,13 @@ async fn folder_fallback_spells_the_album_artist_as_the_tracks_do() {
             }
         }
     }
+}
+
+/// Remote lookup off still leaves Discogs enabled by default. Point it at a
+/// loopback outage so the run never queues on the shared production budget.
+fn unavailable_providers() -> (ProviderState, super::super::collection_tests::ReviewFixtureStop) {
+    let (base, stop, _server) = super::super::collection_tests::review_fixture_server(|_| {
+        ("503 Service Unavailable".into(), "{}".into())
+    });
+    (ProviderState::at(ProviderState::new().http(), &format!("{base}/mb"), &format!("{base}/dg")), stop)
 }
