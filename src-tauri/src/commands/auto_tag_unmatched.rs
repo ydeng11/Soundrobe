@@ -244,39 +244,9 @@ pub(super) async fn resolve(
     let held = confidence < AI_TAG_CONFIDENCE_THRESHOLD;
     let reason_code = AlbumCandidate { source: LookupSource::Llm, ..Default::default() }.review_reason();
     checkpoint_candidate_review(&mut proposal, review_intent)?;
-
-    let credit_patches = if held {
-        request.tracks.iter().map(|_| FilePatch::default()).collect()
-    } else {
-        request
-            .tracks
-            .iter()
-            .zip(&proposal.tracks)
-            .map(|(local, proposed)| credit_changes(local, proposed))
-            .collect::<Vec<_>>()
-    };
-    let final_credits = request
-        .tracks
-        .iter()
-        .zip(&proposal.tracks)
-        .zip(&credit_patches)
-        .map(|((local, proposed), patch)| {
-            (
-                if patch.0.contains_key("artist") { proposed.artist.clone() } else { local.artist.clone() },
-                if patch.0.contains_key("artists") { proposed.artists.clone() } else { local.artists.clone() },
-            )
-        })
-        .collect::<Vec<_>>();
-    // One patch per file: a second write would find the source it was bound to changed.
-    let patches = credit_patches
-        .into_iter()
-        .zip(album_artist_patches(album_path, &files, &final_credits, &mut diagnostics))
-        .map(|(mut credit, album_artist)| {
-            credit.0.extend(album_artist.0);
-            credit
-        })
-        .collect();
-    let written = write_patches(&files, patches, request, &clear_tags, queue).await?;
+    let written =
+        write_proposal(album_path, &files, request, &proposal, held, &clear_tags, queue, &mut diagnostics)
+            .await?;
 
     let (status, reason) = if held {
         (
@@ -312,6 +282,74 @@ pub(super) async fn resolve(
         album_artist_written: 0,
         diagnostics: Vec::new(),
     })
+}
+
+/// Write a proposal's titles and credits (none when it is `held`), then the
+/// album artist the resulting credits name.
+#[allow(clippy::too_many_arguments)]
+async fn write_proposal(
+    album_path: &Path,
+    files: &[String],
+    request: &LookupRequest,
+    proposal: &AlbumCandidate,
+    held: bool,
+    clear_tags: &[String],
+    queue: &WriteQueue,
+    diagnostics: &mut Vec<serde_json::Value>,
+) -> Result<usize, ApiError> {
+    let credit_patches = if held {
+        request.tracks.iter().map(|_| FilePatch::default()).collect()
+    } else {
+        request
+            .tracks
+            .iter()
+            .zip(&proposal.tracks)
+            .map(|(local, proposed)| credit_changes(local, proposed))
+            .collect::<Vec<_>>()
+    };
+    let final_credits = request
+        .tracks
+        .iter()
+        .zip(&proposal.tracks)
+        .zip(&credit_patches)
+        .map(|((local, proposed), patch)| {
+            (
+                if patch.0.contains_key("artist") { proposed.artist.clone() } else { local.artist.clone() },
+                if patch.0.contains_key("artists") { proposed.artists.clone() } else { local.artists.clone() },
+            )
+        })
+        .collect::<Vec<_>>();
+    // One patch per file: a second write would find the source it was bound to changed.
+    let patches = credit_patches
+        .into_iter()
+        .zip(album_artist_patches(album_path, files, &final_credits, diagnostics))
+        .map(|(mut credit, album_artist)| {
+            credit.0.extend(album_artist.0);
+            credit
+        })
+        .collect();
+    write_patches(files, patches, request, clear_tags, queue).await
+}
+
+/// Write a proposal an operator approved after the run held it. The album is
+/// read again, so a file changed since the run is refused rather than
+/// overwritten, and a proposal for a different set of tracks writes nothing.
+#[cfg(any(test, feature = "server"))]
+pub(crate) async fn approve(
+    album_path: &Path,
+    proposal: &AlbumCandidate,
+    config: &AutoTagConfig,
+    queue: &WriteQueue,
+) -> Result<usize, ApiError> {
+    let request = build_lookup_request(album_path)?;
+    let files = collect_audio_files(album_path);
+    if files.len() != request.tracks.len() || proposal.tracks.len() != files.len() {
+        return Err(ApiError::Message(
+            "the album's tracks have changed since the AI proposal; run auto-tag again".into(),
+        ));
+    }
+    let clear_tags = configured_clear_tag_ids(config);
+    write_proposal(album_path, &files, &request, proposal, false, &clear_tags, queue, &mut Vec::new()).await
 }
 
 /// A run whose only write was the album artist of an unmatched album: it left
@@ -512,6 +550,50 @@ mod tests {
         assert_eq!(result.ai_threshold, Some(AI_TAG_CONFIDENCE_THRESHOLD));
         assert_eq!(result.candidate.as_ref().unwrap().tracks[0].title.as_deref(), Some("Dirty Picture"));
         assert!(result.diagnostics.iter().any(|d| d["reason"].as_str().is_some_and(|r| r.contains("0.620"))));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // An operator who approves a held proposal gets exactly what a confident
+    // one would have written: titles and credits, the album artist from them,
+    // and never the model's album, year or album artist.
+    #[tokio::test]
+    async fn an_approved_held_proposal_is_written_as_a_confident_one_would_be() {
+        let root = temp_root();
+        let (album, path) = single_in_kesha_folder(&root).await;
+        let (base, stop, server) = fixture(Some(proposal(0.62, "Dirty Picture")));
+        let held = run(&root, &album, &base, Some("test-only")).await;
+        drop(stop);
+        server.join().unwrap();
+        let queue = WriteQueue::default();
+        let written = approve(&album, held.candidate.as_ref().unwrap(), &AutoTagConfig::default(), &queue)
+            .await
+            .unwrap();
+        let tags = crate::commands::tracks::read_track_metadata(&path).unwrap();
+        assert_eq!(written, 1);
+        assert_eq!(tags.title.as_deref(), Some("Dirty Picture"));
+        assert_eq!(tags.artists, ["Taio Cruz", "Ke$ha"]);
+        assert_eq!(tags.album_artist.as_deref(), Some("Taio Cruz"), "the proposal's album artist is ignored");
+        assert_eq!(tags.album.as_deref(), Some("Dirty Picture"), "the AI must not write the album");
+        assert_eq!(tags.year.as_deref(), Some("2010"), "the AI must not write the year");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // A proposal is positional: once the album holds other files it would
+    // retitle the wrong tracks, so approving it must write nothing.
+    #[tokio::test]
+    async fn a_held_proposal_for_tracks_that_have_changed_is_refused() {
+        let root = temp_root();
+        let (album, path) = single_in_kesha_folder(&root).await;
+        let (base, stop, server) = fixture(Some(proposal(0.62, "Dirty Picture")));
+        let held = run(&root, &album, &base, Some("test-only")).await;
+        drop(stop);
+        server.join().unwrap();
+        write_wav(&album, "02 bonus", 3);
+        let queue = WriteQueue::default();
+        let refused = approve(&album, held.candidate.as_ref().unwrap(), &AutoTagConfig::default(), &queue).await;
+        assert!(refused.is_err());
+        let tags = crate::commands::tracks::read_track_metadata(&path).unwrap();
+        assert_eq!(tags.title.as_deref(), Some("01 dirty picture"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

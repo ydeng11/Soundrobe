@@ -58,6 +58,7 @@ import {
   retryFailedBackgroundTagging,
   runBackgroundTagging,
   setMonitoringAlbumArtist,
+  applyMonitoringAiProposal,
   type BackgroundRun,
   type FolderPlan,
   type BackgroundRunTrigger,
@@ -101,6 +102,8 @@ export interface MonitoringViewProps {
   markReviewed?: (path: string) => Promise<unknown>;
   /** Write the album artist a finding names to every track of the album. */
   setAlbumArtist?: (path: string, value: string) => Promise<{ tracksWritten: number }>;
+  /** Write the AI proposal a run held for review, as the operator was shown it. */
+  applyAiProposal?: (path: string, runId: string) => Promise<{ tracksWritten: number }>;
   /** What fixing an album's folder would move; moves nothing. */
   planFolders?: (path: string) => Promise<FolderPlan>;
   /** Carry out the plan the operator was shown. */
@@ -174,6 +177,7 @@ const defaultRunNow = () => runBackgroundTagging();
 const defaultRetryFailed = (runId: string) => retryFailedBackgroundTagging(runId);
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
 const defaultSetAlbumArtist = (path: string, value: string) => setMonitoringAlbumArtist(path, value);
+const defaultApplyAiProposal = (path: string, runId: string) => applyMonitoringAiProposal(path, runId);
 const defaultPlanFolders = (path: string) => planMonitoringFolders(path);
 const defaultMoveFolders = (path: string, plan: FolderPlan) => moveMonitoringFolders(path, plan);
 const defaultMarkRelease = (path: string, mark: ReleaseMark | null) =>
@@ -245,6 +249,7 @@ function ReleaseFixes({
   planFolders,
   onMoveFolders,
   onSetAlbumArtist,
+  onApplyAiProposal,
   onMark,
 }: {
   release: MonitoredRelease;
@@ -252,9 +257,10 @@ function ReleaseFixes({
   planFolders: (path: string) => Promise<FolderPlan>;
   onMoveFolders: (plan: FolderPlan) => Promise<void>;
   onSetAlbumArtist: (value: string) => void;
+  onApplyAiProposal: (runId: string) => void;
   onMark: (mark: ReleaseMark) => void;
 }) {
-  const { finding } = release;
+  const { finding, proposal } = release;
   const movable =
     finding?.kind === "artistFolderMisspelt" ||
     finding?.kind === "compilationInArtistFolder" ||
@@ -263,6 +269,33 @@ function ReleaseFixes({
     <div className="sr-release-fixes" data-testid="release-resolve-panel">
       {movable && (
         <FolderFix path={release.path} busy={busy} planFolders={planFolders} onMove={onMoveFolders} />
+      )}
+      {proposal && (
+        <div>
+          <p className="sr-field__static">
+            No catalogue lists this album. The AI suggested these titles and artists
+            {proposal.confidence !== null && <> with {Math.round(proposal.confidence * 100)}% confidence</>},
+            too low to write without you. Album, year and IDs stay as they are; the album artist
+            follows the lead artist.
+          </p>
+          <ul className="sr-field__static" data-testid="release-ai-proposal">
+            {proposal.tracks.map((track, index) => (
+              <li key={index}>
+                {track.file ?? `Track ${index + 1}`}: {track.title ?? "(title unchanged)"} —{" "}
+                {track.artist ?? "(artist unchanged)"}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="sr-btn sr-btn--primary"
+            disabled={busy}
+            data-testid="release-apply-ai-proposal"
+            onClick={() => onApplyAiProposal(proposal.runId)}
+          >
+            Apply AI suggestion
+          </button>
+        </div>
       )}
       {finding?.kind === "albumArtistConflict" && (
         <div>
@@ -319,6 +352,7 @@ export function MonitoringView({
   retryFailed = defaultRetryFailed,
   markReviewed = defaultMarkReviewed,
   setAlbumArtist = defaultSetAlbumArtist,
+  applyAiProposal = defaultApplyAiProposal,
   planFolders = defaultPlanFolders,
   moveFolders = defaultMoveFolders,
   markRelease = defaultMarkRelease,
@@ -532,6 +566,13 @@ export function MonitoringView({
       const { tracksWritten } = await setAlbumArtist(path, value);
       const tracks = tracksWritten === 1 ? "1 track" : `${tracksWritten} tracks`;
       return `Album artist set to “${value}” on ${tracks} of ${albumNameOf(path)}; it will be tagged again.`;
+    });
+
+  const handleApplyAiProposal = (path: string, runId: string) =>
+    resolveRelease(async () => {
+      const { tracksWritten } = await applyAiProposal(path, runId);
+      const tracks = tracksWritten === 1 ? "1 track" : `${tracksWritten} tracks`;
+      return `AI suggestion written to ${tracks} of ${albumNameOf(path)}; its review is closed.`;
     });
 
   const handleMoveFolders = (path: string, plan: FolderPlan) =>
@@ -1090,6 +1131,9 @@ export function MonitoringView({
                                   onMoveFolders={(plan) => handleMoveFolders(release.path, plan)}
                                   onSetAlbumArtist={(value) =>
                                     void handleSetAlbumArtist(release.path, value)
+                                  }
+                                  onApplyAiProposal={(runId) =>
+                                    void handleApplyAiProposal(release.path, runId)
                                   }
                                   onMark={(mark) => void handleMarkRelease(release.path, mark)}
                                 />

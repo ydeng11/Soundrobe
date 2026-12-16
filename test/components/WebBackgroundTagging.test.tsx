@@ -238,6 +238,47 @@ describe("Monitoring", () => {
     await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
   });
 
+  const heldByAi = {
+    path: "/library/Avril Lavigne/Head Above Water",
+    status: "needs_review" as const,
+    reason: "ai_fallback",
+    proposal: {
+      runId: "run-7",
+      confidence: 0.78,
+      tracks: [
+        {
+          file: "01 head above water.flac",
+          title: "Head Above Water",
+          artist: "Avril Lavigne & We The Kings",
+          artists: ["Avril Lavigne", "We The Kings"],
+        },
+      ],
+    },
+  };
+
+  // The model was unsure, so a person decides. They must see what would be
+  // written before approving, and the approval names the run they saw.
+  it("applies a held AI proposal only after showing what it would write", async () => {
+    const applyAiProposal = vi.fn(async () => ({ tracksWritten: 1 }));
+    await openReleases([heldByAi], { applyAiProposal });
+    fireEvent.click(screen.getByTestId(`release-resolve-${heldByAi.path}`));
+    const panel = screen.getByTestId("release-resolve-panel").textContent;
+    expect(panel).toContain("78%");
+    expect(panel).toContain("01 head above water.flac");
+    expect(panel).toContain("Head Above Water — Avril Lavigne & We The Kings");
+    expect(applyAiProposal).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("release-apply-ai-proposal"));
+    await waitFor(() => expect(applyAiProposal).toHaveBeenCalledWith(heldByAi.path, "run-7"));
+    await waitFor(() => expect(screen.queryByTestId("release-resolve-panel")).toBeNull());
+  });
+
+  it("offers no AI approval for an album without a held proposal", async () => {
+    await openReleases([conflicted]);
+    fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
+    expect(screen.queryByTestId("release-apply-ai-proposal")).toBeNull();
+  });
+
   const misspelt = {
     path: "/library/The killer/Hot Fuss",
     status: "needs_review" as const,

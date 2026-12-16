@@ -507,6 +507,15 @@ export interface MonitoredRelease {
   finding?: LayoutFinding;
   /** Set exactly when `status` is `marked`. */
   mark?: ReleaseMark;
+  /** An AI proposal the run held below its confidence threshold. */
+  proposal?: HeldAiProposal;
+}
+
+/** What a held AI proposal would write; approval must name its `runId`. */
+export interface HeldAiProposal {
+  runId: string;
+  confidence: number | null;
+  tracks: { file: string | null; title: string | null; artist: string | null; artists: string[] }[];
 }
 
 export interface MonitoringReviewAcknowledgement extends MonitoredRelease {
@@ -632,6 +641,19 @@ export function setMonitoringAlbumArtist(
 ): Promise<{ path: string; tracksWritten: number }> {
   const { fetchImpl, baseUrl } = webRequestOptions(options);
   return requestCommand(fetchImpl, baseUrl, "monitoring:set-album-artist", { albumPath, value });
+}
+
+/**
+ * Write the AI proposal a run held for review. The server refuses it when the
+ * album now waits on a different run's proposal.
+ */
+export function applyMonitoringAiProposal(
+  albumPath: string,
+  runId: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; tracksWritten: number }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:apply-ai-proposal", { albumPath, runId });
 }
 
 /** The folders that fixing an album's layout finding would move. Moves nothing. */

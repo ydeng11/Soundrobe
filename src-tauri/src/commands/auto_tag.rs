@@ -4773,6 +4773,8 @@ mod latency_benchmark;
 
 #[path = "auto_tag_unmatched.rs"]
 mod unmatched;
+#[cfg(feature = "server")]
+pub(crate) use unmatched::approve as approve_held_ai_proposal;
 
 #[cfg(test)]
 fn paired_candidate(candidate: &AlbumCandidate) -> Result<(), ApiError> {

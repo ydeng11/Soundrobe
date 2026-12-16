@@ -234,6 +234,15 @@ pub struct ActionableReview {
     pub detail: Option<Value>,
 }
 
+/// An AI proposal a run held below the confidence threshold, kept in the
+/// run's evidence until an operator approves it or reviews the album.
+#[derive(Debug, PartialEq)]
+pub struct HeldAiProposal {
+    pub run_id: String,
+    pub confidence: Option<f64>,
+    pub candidate: Value,
+}
+
 #[derive(Clone)]
 pub struct WorkerStore {
     path: PathBuf,
@@ -2676,6 +2685,41 @@ impl WorkerStore {
             }
         }
         Ok(reviews)
+    }
+
+    /// Every held AI proposal whose album still waits on review, read from the
+    /// evidence of the run that raised the review.
+    pub fn held_ai_proposals(&self) -> Result<HashMap<PathBuf, HeldAiProposal>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut statement = connection
+            .prepare(
+                "SELECT f.path, f.run_id, e.evidence FROM review_flags f
+                 JOIN worker_evidence e ON e.path = f.path AND e.run_id = f.run_id
+                 WHERE f.reviewed_at IS NULL AND f.reason = 'ai_fallback'",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        let mut proposals = HashMap::new();
+        for (path, run_id, evidence) in rows {
+            let mut evidence: Value = serde_json::from_str(&evidence).map_err(|error| error.to_string())?;
+            if evidence["aiStatus"] != "review_pending" || !evidence["candidate"].is_object() {
+                continue;
+            }
+            let proposal = HeldAiProposal {
+                run_id,
+                confidence: evidence["aiConfidence"].as_f64(),
+                candidate: evidence["candidate"].take(),
+            };
+            proposals.insert(PathBuf::from(path), proposal);
+        }
+        Ok(proposals)
     }
 
     /// Record the operator's verdict and end every wait on this album: open
@@ -5792,6 +5836,39 @@ mod tests {
             folder: "The killer".into(),
             provider_artist: "The Killers".into(),
         }
+    }
+
+    fn run_with_ai(store: &WorkerStore, album: &Path, run: &str, ai_status: &str) {
+        store.enqueue(std::slice::from_ref(&album.to_path_buf()), "manual").unwrap();
+        store.mark_running(album, run).unwrap();
+        store.record_review_flag(album, "ai_fallback", run).unwrap();
+        let evidence = serde_json::json!({"aiStatus": ai_status, "aiConfidence": 0.62,
+            "candidate": {"tracks": [{"title": "Dirty Picture"}]}});
+        store
+            .finish_with_layout(album, run, "needs_review", Some("ai_fallback"), None, &evidence, LayoutFlag::Keep)
+            .unwrap();
+    }
+
+    // Monitoring can offer a held AI proposal for approval only while the
+    // album still waits on it; an applied proposal is never offered again.
+    #[test]
+    fn a_held_ai_proposal_is_offered_until_the_album_is_reviewed() {
+        let root = root();
+        let held = root.join("Held");
+        let applied = root.join("Applied");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        run_with_ai(&store, &held, "run-1", "review_pending");
+        run_with_ai(&store, &applied, "run-1", "applied");
+        let proposals = store.held_ai_proposals().unwrap();
+        assert_eq!(proposals.len(), 1);
+        let proposal = &proposals[&held];
+        assert_eq!(proposal.run_id, "run-1");
+        assert_eq!(proposal.confidence, Some(0.62));
+        assert_eq!(proposal.candidate["tracks"][0]["title"], "Dirty Picture");
+        store.mark_reviewed(&held).unwrap();
+        assert!(store.held_ai_proposals().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn run_layout(store: &WorkerStore, album: &Path, run: &str, status: &str, layout: LayoutFlag<'_>) {

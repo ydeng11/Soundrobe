@@ -1985,6 +1985,13 @@ struct SetAlbumArtistRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ApplyAiProposalRequest {
+    album_path: String,
+    run_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FolderPlanRequest {
     album_path: String,
 }
@@ -2124,6 +2131,18 @@ async fn monitoring_releases(state: &ServerState) -> Result<serde_json::Value, S
         let key = path.to_string_lossy().into_owned();
         if path.is_dir() && known.insert(key.clone()) {
             releases.push(marked_entry(&key, *mark));
+        }
+    }
+    let held = match state.worker.held_ai_proposals() {
+        Ok(held) => held,
+        Err(error) => return Err(format!("durable AI proposals unavailable: {error}")),
+    };
+    for release in &mut releases {
+        let path = PathBuf::from(release["path"].as_str().unwrap_or_default());
+        if release["status"] == serde_json::json!(ReleaseHealth::NeedsReview) {
+            if let Some(proposal) = held.get(&path) {
+                release["proposal"] = proposal_entry(&path, proposal);
+            }
         }
     }
     releases.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
@@ -2336,6 +2355,72 @@ async fn set_approved_album_artist(state: &ServerState, album: &Path, value: Str
     Json(serde_json::json!({ "path": album, "tracksWritten": total })).into_response()
 }
 
+/// Write the AI proposal a run held for review, once the operator approves the
+/// one they were shown. The album is then reviewed, not queued: a new run would
+/// only ask the model again.
+async fn apply_held_ai_proposal(state: &ServerState, album: &Path, run_id: &str) -> Response {
+    let held = match state.worker.held_ai_proposals() {
+        Ok(mut held) => held.remove(album),
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    };
+    let Some(held) = held.filter(|held| held.run_id == run_id) else {
+        return error_response(
+            StatusCode::CONFLICT,
+            "this album's AI proposal has changed; refresh and review it again",
+        );
+    };
+    let candidate = match serde_json::from_value(held.candidate) {
+        Ok(candidate) => candidate,
+        Err(error) => {
+            let message = format!("stored AI proposal is unreadable: {error}");
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
+    };
+    let written = crate::commands::auto_tag::approve_held_ai_proposal(
+        album,
+        &candidate,
+        &state.config.raw(),
+        &state.write_queue,
+    )
+    .await;
+    let written = match written {
+        Ok(written) => written,
+        // The review stays open, so the operator can rerun the album instead.
+        Err(error) => return error_response(StatusCode::CONFLICT, error.to_string()),
+    };
+    if let Err(error) = state.worker.mark_reviewed(album) {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
+    refresh_release_health(state, album).await;
+    Json(serde_json::json!({ "path": album, "tracksWritten": written })).into_response()
+}
+
+/// What a held AI proposal would write, file by file, for the operator to
+/// approve; `runId` names the run the approval must still match.
+fn proposal_entry(album: &Path, held: &crate::state::worker::HeldAiProposal) -> serde_json::Value {
+    let files = crate::state::library::collect_audio_files(album);
+    let tracks = held.candidate["tracks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let file = files
+                .get(index)
+                .and_then(|file| Path::new(file).file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            serde_json::json!({
+                "file": file,
+                "title": track["title"],
+                "artist": track["artist"],
+                "artists": track["artists"],
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({ "runId": held.run_id, "confidence": held.confidence, "tracks": tracks })
+}
+
 /// One monitoring row; `reason` is omitted unless the worker knows one, and
 /// `finding` unless a layout finding is open for the album.
 fn release_entry(
@@ -2413,6 +2498,7 @@ fn supported_web_command(command: &str) -> bool {
             | "monitoring:mark-reviewed"
             | "monitoring:mark-release"
             | "monitoring:set-album-artist"
+            | "monitoring:apply-ai-proposal"
             | "monitoring:folder-plan"
             | "monitoring:move-folders"
             | "monitoring:logs"
@@ -3829,6 +3915,19 @@ async fn command(
             };
             set_approved_album_artist(&state, &album, request.value).await
         }
+        "monitoring:apply-ai-proposal" => {
+            let request = match decode_command_payload::<ApplyAiProposalRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            apply_held_ai_proposal(&state, &album, &request.run_id).await
+        }
         "monitoring:folder-plan" => {
             let request = match decode_command_payload::<FolderPlanRequest>(payload) {
                 Ok(request) => request,
@@ -4359,6 +4458,7 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "debug:set-mode"
         | "album:search-apply-candidate"
         | "monitoring:set-album-artist"
+        | "monitoring:apply-ai-proposal"
         | "monitoring:move-folders" => Some(OperationKind::Mutation),
         _ => None,
     }
@@ -8605,6 +8705,83 @@ mod tests {
         let track = read_track_metadata(&album.join("01.mp3")).unwrap();
         assert_eq!(track.album_artist.as_deref(), Some("Keane"));
         assert_eq!(worker.actionable_reviews().unwrap().len(), 1);
+    }
+
+    /// An album whose run held an AI proposal below the confidence threshold.
+    async fn held_ai_release(config: &ServerConfig) -> (WorkerStore, PathBuf) {
+        let album = misfiled_album(&config.library_root_dir).await;
+        // No catalogue identified it, so it carries no recording ID.
+        let patch = serde_json::from_value(json!({"musicbrainzTrackId": null})).unwrap();
+        crate::commands::mutations::write_track_with_readback(&WriteQueue::default(), album.join("01.mp3"), patch)
+            .await
+            .unwrap();
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        worker.mark_running(&album, "run").unwrap();
+        worker.record_review_flag(&album, "ai_fallback", "run").unwrap();
+        let candidate = crate::commands::auto_tag::AlbumCandidate {
+            source: LookupSource::Llm,
+            album: Some("Invented".into()),
+            year: Some("1999".into()),
+            album_artist: Some("Someone Else".into()),
+            tracks: vec![crate::commands::auto_tag::TrackCandidate {
+                title: Some("Song (Live)".into()),
+                artist: Some("Keane feat. Guest".into()),
+                artists: vec!["Keane".into(), "Guest".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let evidence = json!({"aiStatus": "review_pending", "aiConfidence": 0.62, "candidate": candidate});
+        worker
+            .finish_with_layout(&album, "run", "needs_review", Some("ai_fallback"), None, &evidence, LayoutFlag::Keep)
+            .unwrap();
+        (worker, album)
+    }
+
+    // The operator sees what the AI proposed before approving it, and the
+    // approval writes that proposal the way a confident run would have.
+    #[tokio::test]
+    async fn an_approved_ai_proposal_is_shown_then_written_and_the_review_closes() {
+        let config = library_config("apply-ai-proposal");
+        let (worker, album) = held_ai_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let (_, value) = post_command(app.clone(), cookie.clone(), "monitoring:releases", json!({})).await;
+        let row = &value["releases"][0];
+        assert_eq!(row["proposal"]["runId"], "run");
+        assert_eq!(row["proposal"]["confidence"], json!(0.62));
+        assert_eq!(row["proposal"]["tracks"][0]["file"], "01.mp3");
+        assert_eq!(row["proposal"]["tracks"][0]["title"], "Song (Live)");
+
+        let request = json!({"albumPath": album, "runId": "run"});
+        let (status, value) = post_command(app.clone(), cookie.clone(), "monitoring:apply-ai-proposal", request).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["tracksWritten"], json!(1));
+        let track = read_track_metadata(&album.join("01.mp3")).unwrap();
+        assert_eq!(track.title.as_deref(), Some("Song (Live)"));
+        assert_eq!(track.artists, ["Keane", "Guest"]);
+        assert_eq!(track.album_artist.as_deref(), Some("Keane"), "the guest stays out of the album artist");
+        assert_eq!(track.album.as_deref(), Some("Live"), "the AI must not write the album");
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert!(worker.held_ai_proposals().unwrap().is_empty());
+    }
+
+    // The page may show a proposal from an earlier run; approving it must not
+    // write what the album no longer waits on.
+    #[tokio::test]
+    async fn applying_an_ai_proposal_from_another_run_is_refused() {
+        let config = library_config("apply-ai-proposal-stale");
+        let (worker, album) = held_ai_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let request = json!({"albumPath": album, "runId": "older"});
+        let (status, _) = post_command(app, cookie, "monitoring:apply-ai-proposal", request).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let track = read_track_metadata(&album.join("01.mp3")).unwrap();
+        assert_eq!(track.title.as_deref(), Some("Song"));
+        assert_eq!(worker.held_ai_proposals().unwrap().len(), 1);
     }
 
     /// `misfiled_release`, waiting because its artist folder is misspelt.
