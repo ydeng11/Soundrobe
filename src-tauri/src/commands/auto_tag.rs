@@ -3351,7 +3351,8 @@ fn provider_selection_diagnostics(
 }
 
 /// v8 added the release's own track lengths; older rows would hide a release.
-const MUSICBRAINZ_DETAIL_CACHE_VERSION: &str = "musicbrainz-v8";
+/// v9 left featured guests out of the release's album artists.
+const MUSICBRAINZ_DETAIL_CACHE_VERSION: &str = "musicbrainz-v9";
 const MUSICBRAINZ_CATALOG_CACHE_VERSION: &str = "artist-catalog-v1";
 const DISCOGS_CATALOG_CACHE_VERSION: &str = "artist-catalog-v1";
 const ARTIST_CATALOG_PAGE_LIMIT: u32 = 100;
@@ -3589,7 +3590,7 @@ async fn discogs_artist_candidates(
     let mut candidates = Vec::new();
     let ranked_releases = rank_releases_for_request(releases, request);
     let (window, unexamined) = ranked_detail_window(ranked_releases, |release| {
-        cached_release_detail(cache, "discogs-v5", &release.id).is_some()
+        cached_release_detail(cache, "discogs-v6", &release.id).is_some()
     });
     let detail_error = (unexamined > 0).then(|| {
         format!(

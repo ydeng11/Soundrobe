@@ -2630,6 +2630,7 @@ fn parse_musicbrainz_release(
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
     let artists = release_credit
+        .map(billed_credits)
         .and_then(complete_performer_entities)
         .filter(|names| !names.is_empty())
         .unwrap_or_else(|| artist.iter().cloned().collect());
@@ -2959,6 +2960,21 @@ fn complete_performer_entities(credits: &[serde_json::Value]) -> Option<Vec<Stri
         .collect()
 }
 
+/// The release credit up to its first featured guest: "Lead feat. Guest" bills
+/// only Lead as the album artist. MusicBrainz names the join `joinphrase`,
+/// Discogs `join`.
+fn billed_credits(credits: &[serde_json::Value]) -> &[serde_json::Value] {
+    let features_next = |item: &serde_json::Value| {
+        let join = item["joinphrase"].as_str().or(item["join"].as_str()).unwrap_or_default();
+        let join = join.trim().trim_start_matches('(').to_ascii_lowercase();
+        ["feat", "ft.", "featuring"].iter().any(|word| join.starts_with(word)) || join == "ft"
+    };
+    match credits.iter().position(features_next) {
+        Some(lead) => &credits[..=lead],
+        None => credits,
+    }
+}
+
 fn discogs_featured_credits(track: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
     track["extraartists"]
         .as_array()
@@ -3013,6 +3029,7 @@ fn parse_discogs_release(
     let artist = artist_display_name(&discogs_artists(value.get("artists"), None), None);
     let mut names_seen = HashSet::new();
     let artists = non_empty_credit(value.get("artists"))
+        .map(billed_credits)
         .and_then(complete_performer_entities)
         .map(|names| {
             names
@@ -5123,6 +5140,39 @@ mod tests {
         assert_eq!(album.artists, ["Billie Eilish", "ROSALÍA"]);
         assert_eq!(album.tracks[0].artists, ["Billie Eilish"]);
         assert!(album.tracks[0].performer_entities.is_empty());
+    }
+
+    #[test]
+    fn featured_guest_on_a_release_credit_is_not_an_album_artist() {
+        // The album artist is the billed act; a featured guest belongs only on
+        // the track credit, or "Lead feat. Guest" gets written as "Lead & Guest".
+        let mut body = serde_json::json!({
+            "id": "release", "title": "A Great Big Sled",
+            "artist-credit": [
+                {"name": "The Killers", "joinphrase": " feat. ", "artist": {"id": "lead"}},
+                {"name": "Toni Halliday", "artist": {"id": "guest"}}
+            ],
+            "media": [{"position": 1, "tracks": [{"position": 1, "title": "A Great Big Sled"}]}]
+        });
+        let album = super::parse_musicbrainz_release(&body, "release").unwrap();
+        assert_eq!(album.artists, ["The Killers"]);
+        body["artist-credit"][0]["joinphrase"] = " & ".into();
+        let album = super::parse_musicbrainz_release(&body, "release").unwrap();
+        assert_eq!(album.artists, ["The Killers", "Toni Halliday"]);
+
+        let mut discogs = serde_json::json!({
+            "id": 1, "title": "A Great Big Sled",
+            "artists": [
+                {"name": "The Killers", "join": "Featuring", "id": 1},
+                {"name": "Toni Halliday", "join": "", "id": 2}
+            ],
+            "tracklist": [{"position": "1", "title": "A Great Big Sled", "duration": "4:58"}]
+        });
+        let album = super::parse_discogs_release(&discogs, "1", Some("release")).unwrap();
+        assert_eq!(album.artists, ["The Killers"]);
+        discogs["artists"][0]["join"] = "&".into();
+        let album = super::parse_discogs_release(&discogs, "1", Some("release")).unwrap();
+        assert_eq!(album.artists, ["The Killers", "Toni Halliday"]);
     }
 
     #[tokio::test]
