@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 use super::auto_tag::{AlbumCandidate, AutoTagOutcome, AutoTagRunResult, LookupRequest};
 use super::tracks::TrackData;
@@ -144,9 +145,12 @@ pub fn diagnose(
 }
 
 /// Whether `folder` is `name` spelled as closely as a disk allows: "AC/DC"
-/// can only be filed as `AC_DC`.
+/// can only be filed as `AC_DC`. Compared in NFC, because macOS returns
+/// folder names decomposed while tags are usually precomposed.
 fn names_folder(name: &str, folder: &str) -> bool {
-    name == folder || crate::staging::sanitize_component(name) == folder
+    let name = name.nfc().collect::<String>();
+    let folder = folder.nfc().collect::<String>();
+    name == folder || crate::staging::sanitize_component(&name) == folder
 }
 
 /// Whether two differently written names are one name: the same up to case,
@@ -339,6 +343,39 @@ mod tests {
     fn a_folder_spelled_as_the_disk_allows_is_not_a_misspelling() {
         let tracks = tagged(&[Some("AC/DC")]);
         assert_eq!(diagnose(&artist("AC_DC"), &tracks, Some(&candidate("AC/DC"))), None);
+    }
+
+    // macOS hands back folder names decomposed ("e" + U+0301) while tags and
+    // providers write the precomposed "é". Both are the same name, so blaming
+    // the folder would send the operator after a rename that changes nothing.
+    #[test]
+    fn a_folder_in_another_unicode_form_is_not_a_misspelling() {
+        let decomposed = "Beyonce\u{301}";
+        let precomposed = "Beyonc\u{e9}";
+        assert_eq!(diagnose(&artist(decomposed), &[], Some(&candidate(precomposed))), None);
+        assert_eq!(diagnose(&artist(precomposed), &[], Some(&candidate(decomposed))), None);
+    }
+
+    #[test]
+    fn tags_in_another_unicode_form_than_the_folder_are_no_conflict() {
+        let decomposed = "Beyonce\u{301}";
+        let precomposed = "Beyonc\u{e9}";
+        assert_eq!(diagnose(&artist(decomposed), &tagged(&[Some(precomposed)]), None), None);
+        assert_eq!(diagnose(&artist(precomposed), &tagged(&[Some(decomposed)]), None), None);
+    }
+
+    // Normalising the form must not erase a real difference: tags that lost
+    // the accent still disagree with the folder.
+    #[test]
+    fn tags_missing_an_accent_still_conflict_with_the_folder() {
+        assert_eq!(
+            diagnose(&artist("Beyonce\u{301}"), &tagged(&[Some("Beyonce")]), None),
+            Some(LayoutFinding::AlbumArtistConflict {
+                expected: "Beyonce\u{301}".into(),
+                found: vec!["Beyonce".into()],
+                folder_rename: None,
+            })
+        );
     }
 
     // A clearly different artist is a different problem (wrong release
