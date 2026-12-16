@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(not(all(test, unix)))]
 use std::fs;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -2720,6 +2720,22 @@ impl WorkerStore {
             proposals.insert(PathBuf::from(path), proposal);
         }
         Ok(proposals)
+    }
+
+    /// Albums whose review the operator closed: the tags they carry were
+    /// accepted, whether or not a catalogue lists them.
+    pub fn reviewed_albums(&self) -> Result<HashSet<PathBuf>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut statement = connection
+            .prepare("SELECT path FROM review_flags WHERE reviewed_at IS NOT NULL")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(rows.into_iter().map(PathBuf::from).collect())
     }
 
     /// Record the operator's verdict and end every wait on this album: open
@@ -5868,6 +5884,21 @@ mod tests {
         assert_eq!(proposal.candidate["tracks"][0]["title"], "Dirty Picture");
         store.mark_reviewed(&held).unwrap();
         assert!(store.held_ai_proposals().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Closing a review is the operator accepting the album's tags; only a
+    // closed review says so, an open one is still a question.
+    #[test]
+    fn reviewed_albums_are_the_ones_whose_review_was_closed() {
+        let root = root();
+        let (closed, open) = (root.join("Closed"), root.join("Open"));
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        store.record_review_flag(&closed, "recording_identity", "run-1").unwrap();
+        store.record_review_flag(&open, "recording_identity", "run-1").unwrap();
+        store.mark_reviewed(&closed).unwrap();
+        assert_eq!(store.reviewed_albums().unwrap(), HashSet::from([closed]));
         fs::remove_dir_all(root).unwrap();
     }
 

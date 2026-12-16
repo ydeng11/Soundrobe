@@ -790,6 +790,32 @@ describe("Monitoring", () => {
     expect(screen.getByTestId("release-filter-needs_tagging").textContent).toContain("1");
   });
 
+  it("does not count albums with complete tags as needing tagging", async () => {
+    // An album no catalogue lists can never carry a release id. Filing a
+    // complete one under "Needs tagging" sends the operator to redo finished
+    // work, so complete-but-unconfirmed and accepted albums are named apart.
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({
+          releases: [
+            { path: "/library/Missing", status: "needs_tagging" },
+            { path: "/library/Moved", status: "unverified" },
+            { path: "/library/Accepted", status: "unlisted" },
+          ],
+        })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    await screen.findByTestId("monitoring-releases");
+    expect(screen.getByTestId("release-filter-needs_tagging").textContent).toContain("1");
+    expect(screen.getByTestId("release-filter-unverified").textContent).toContain("Not verified");
+    expect(screen.getByTestId("release-filter-unlisted").textContent).toContain("Tagged, no catalogue");
+  });
+
   it("turns a count into the way to that list, rather than a number to note", async () => {
     // This is the whole point of the overview strip: a reader who sees "1 needs
     // tagging" should be one click from the album, not left to search for it.

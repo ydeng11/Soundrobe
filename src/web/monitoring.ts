@@ -30,6 +30,8 @@ import type {
 export const RELEASE_LABEL: Record<ReleaseHealthStatus, string> = {
   healthy: "Tagged",
   needs_tagging: "Needs tagging",
+  unverified: "Not verified",
+  unlisted: "Tagged, no catalogue",
   unreadable: "Unreadable",
   tagging: "Tagging",
   needs_review: "Needs review",
@@ -45,6 +47,8 @@ export const MARK_LABEL: Record<ReleaseMark, string> = {
 export const RELEASE_CLASS: Record<ReleaseHealthStatus, string> = {
   healthy: "sr-badge--success",
   needs_tagging: "sr-badge--warning",
+  unverified: "sr-badge--info",
+  unlisted: "sr-badge--success",
   unreadable: "sr-badge--danger",
   tagging: "sr-badge--info",
   needs_review: "sr-badge--warning",
@@ -209,8 +213,10 @@ const RELEASE_FACET_ORDER: ReleaseHealthStatus[] = [
   "failed",
   "unreadable",
   "needs_tagging",
+  "unverified",
   "tagging",
   "healthy",
+  "unlisted",
   "marked",
 ];
 

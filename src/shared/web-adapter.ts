@@ -470,6 +470,8 @@ export interface MonitoringStatus extends BackgroundTaggingSettings {
 export type ReleaseHealthStatus =
   | "healthy"
   | "needs_tagging"
+  | "unverified"
+  | "unlisted"
   | "unreadable"
   | "tagging"
   | "needs_review"

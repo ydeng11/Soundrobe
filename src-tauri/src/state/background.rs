@@ -110,6 +110,12 @@ pub enum ReleaseHealth {
     Healthy,
     /// Surveyed and incomplete; a run would pick it up.
     NeedsTagging,
+    /// Every core tag is present, but no catalogue release confirms them; a
+    /// run would look it up again.
+    Unverified,
+    /// Every core tag is present and the operator accepted them after review;
+    /// no catalogue release lists it, so a run leaves it alone.
+    Unlisted,
     /// The tags could not be read.
     Unreadable,
     /// A run holds it right now.
@@ -128,7 +134,7 @@ impl ReleaseHealth {
     /// A healthy release is deliberately excluded: a retry that included it
     /// would re-tag the whole library instead of the part that failed.
     pub fn is_retryable(self) -> bool {
-        !matches!(self, Self::Healthy | Self::Tagging | Self::Marked)
+        !matches!(self, Self::Healthy | Self::Unlisted | Self::Tagging | Self::Marked)
     }
 }
 
@@ -925,6 +931,10 @@ mod tests {
         assert!(ReleaseHealth::NeedsTagging.is_retryable());
         assert!(!ReleaseHealth::Healthy.is_retryable());
         assert!(!ReleaseHealth::Tagging.is_retryable());
+        // Complete tags no catalogue confirms are still worth a lookup; an
+        // album the operator accepted without a catalogue is finished.
+        assert!(ReleaseHealth::Unverified.is_retryable());
+        assert!(!ReleaseHealth::Unlisted.is_retryable());
     }
 
     #[test]

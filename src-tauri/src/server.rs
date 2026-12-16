@@ -298,58 +298,69 @@ struct ServerState {
     staging: Option<Arc<StagingService>>,
 }
 
-fn release_is_healthy(path: &Path) -> Result<bool, String> {
+/// What an album's tags alone say about it.
+#[derive(Debug, PartialEq)]
+enum ReleaseTags {
+    /// A core tag, the album artist or a track position is missing.
+    Incomplete,
+    /// Every core tag is present, without a catalogue release id.
+    Uncatalogued,
+    /// Every core tag is present and every track names a catalogue release.
+    Catalogued,
+}
+
+fn release_tags(path: &Path) -> Result<ReleaseTags, String> {
     let album = read_album(path).map_err(|error| error.to_string())?;
     let tracks = album.tracks;
     let mut discs = HashMap::<u32, (u32, HashSet<u32>)>::new();
     for track in &tracks {
         let (Some(number), Some(total)) = (track.track_number, track.track_total) else {
-            return Ok(false);
+            return Ok(ReleaseTags::Incomplete);
         };
         if number == 0 || total == 0 || number > total {
-            return Ok(false);
+            return Ok(ReleaseTags::Incomplete);
         }
         let entry = discs
             .entry(track.disc_number.unwrap_or(1))
             .or_insert_with(|| (total, HashSet::new()));
         if entry.0 != total || !entry.1.insert(number) {
-            return Ok(false);
+            return Ok(ReleaseTags::Incomplete);
         }
     }
     if discs
         .values()
         .any(|(total, numbers)| *total as usize != numbers.len())
     {
-        return Ok(false);
+        return Ok(ReleaseTags::Incomplete);
     }
-    Ok(!tracks.is_empty()
+    let filled = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+    let complete = !tracks.is_empty()
         && tracks.iter().all(|track| {
-            let has_identity = track
-                .title
-                .as_deref()
-                .is_some_and(|value| !value.trim().is_empty())
-                && track
-                    .artist
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty())
-                && track
-                    .album
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty());
-            has_identity
-                && track
-                    .album_artist
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty())
-                && (track
-                    .musicbrainz_album_id
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty())
-                    || track
-                        .discogs_release_id
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty()))
-        }))
+            filled(track.title.as_deref())
+                && filled(track.artist.as_deref())
+                && filled(track.album.as_deref())
+                && filled(track.album_artist.as_deref())
+        });
+    if !complete {
+        return Ok(ReleaseTags::Incomplete);
+    }
+    let catalogued = tracks.iter().all(|track| {
+        filled(track.musicbrainz_album_id.as_deref()) || filled(track.discogs_release_id.as_deref())
+    });
+    Ok(if catalogued { ReleaseTags::Catalogued } else { ReleaseTags::Uncatalogued })
+}
+
+/// An album's state from its tags and the operator's verdicts. A complete
+/// album no catalogue lists can never carry a release id, so a closed review
+/// is what separates one the operator accepted from one nobody has checked.
+fn release_health(path: &Path, reviewed: &HashSet<PathBuf>) -> ReleaseHealth {
+    match release_tags(path) {
+        Ok(ReleaseTags::Catalogued) => ReleaseHealth::Healthy,
+        Ok(ReleaseTags::Uncatalogued) if reviewed.contains(path) => ReleaseHealth::Unlisted,
+        Ok(ReleaseTags::Uncatalogued) => ReleaseHealth::Unverified,
+        Ok(ReleaseTags::Incomplete) => ReleaseHealth::NeedsTagging,
+        Err(_) => ReleaseHealth::Unreadable,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -397,9 +408,13 @@ fn background_directories(state: &ServerState) -> Vec<PathBuf> {
     }
 }
 
-/// Albums under `directories`, optionally narrowed to the ones whose core tags
-/// are incomplete — the same judgement the startup sweep always made.
-fn background_albums(directories: &[PathBuf], skip_unchanged: bool) -> Vec<PathBuf> {
+/// Albums under `directories`, optionally narrowed to the ones a lookup could
+/// still improve — the same judgement the startup sweep makes.
+fn background_albums(
+    directories: &[PathBuf],
+    skip_unchanged: bool,
+    reviewed: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
     let mut albums = directories
         .iter()
         .flat_map(|directory| crate::state::library::scan_directory(directory))
@@ -408,7 +423,12 @@ fn background_albums(directories: &[PathBuf], skip_unchanged: bool) -> Vec<PathB
     albums.sort();
     albums.dedup();
     if skip_unchanged {
-        albums.retain(|album| matches!(release_is_healthy(album), Ok(false)));
+        albums.retain(|album| {
+            matches!(
+                release_health(album, reviewed),
+                ReleaseHealth::NeedsTagging | ReleaseHealth::Unverified
+            )
+        });
     }
     albums
 }
@@ -435,7 +455,8 @@ fn start_background_run(state: &ServerState, trigger: RunTrigger) -> Result<Stri
     if directories.is_empty() {
         return Err("no directories are available for background tagging".to_string());
     }
-    let albums = background_albums(&directories, settings.skip_unchanged);
+    let reviewed = state.worker.reviewed_albums()?;
+    let albums = background_albums(&directories, settings.skip_unchanged, &reviewed);
     start_background_run_for(state, trigger, albums)
 }
 
@@ -1117,17 +1138,14 @@ fn start_background_library_tagging(state: ServerState) {
         // anything, so Monitoring can show which ones need tagging even when a
         // run has nothing to do.
         let directories = background_directories(&state);
+        let reviewed = state.worker.reviewed_albums().unwrap_or_default();
         let surveyed = tokio::task::spawn_blocking(move || {
             directories
                 .iter()
                 .flat_map(|directory| crate::state::library::scan_directory(directory))
                 .map(|album| {
                     let path = PathBuf::from(&album.path);
-                    let status = match release_is_healthy(&path) {
-                        Ok(true) => ReleaseHealth::Healthy,
-                        Ok(false) => ReleaseHealth::NeedsTagging,
-                        Err(_) => ReleaseHealth::Unreadable,
-                    };
+                    let status = release_health(&path, &reviewed);
                     (path.to_string_lossy().into_owned(), status)
                 })
                 .collect::<Vec<_>>()
@@ -2176,17 +2194,15 @@ fn resolve_album_folder(state: &ServerState, path: &str) -> Result<PathBuf, Box<
     Ok(album)
 }
 
-async fn refresh_release_health(state: &ServerState, album: &Path) {
-    let status = match release_is_healthy(album) {
-        Ok(true) => ReleaseHealth::Healthy,
-        Ok(false) => ReleaseHealth::NeedsTagging,
-        Err(_) => ReleaseHealth::Unreadable,
-    };
+async fn refresh_release_health(state: &ServerState, album: &Path) -> ReleaseHealth {
+    let reviewed = state.worker.reviewed_albums().unwrap_or_default();
+    let status = release_health(album, &reviewed);
     state
         .health
         .write()
         .await
         .insert(album.to_string_lossy().into_owned(), status);
+    status
 }
 
 /// The layout finding still open for `album`, if any.
@@ -3864,16 +3880,7 @@ async fn command(
             if let Err(error) = state.worker.mark_reviewed(&album) {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
             }
-            let status = match release_is_healthy(&album) {
-                Ok(true) => ReleaseHealth::Healthy,
-                Ok(false) => ReleaseHealth::NeedsTagging,
-                Err(_) => ReleaseHealth::Unreadable,
-            };
-            state
-                .health
-                .write()
-                .await
-                .insert(album.to_string_lossy().into_owned(), status);
+            let status = refresh_release_health(&state, &album).await;
             Json(serde_json::json!({
                 "path": album,
                 "status": status,
@@ -9163,28 +9170,101 @@ mod tests {
         crate::commands::mutations::write_track_queued(&queue, file.clone(), patch)
             .await
             .unwrap();
-        assert!(
-            !release_is_healthy(&album).unwrap(),
+        assert_eq!(
+            release_tags(&album).unwrap(),
+            ReleaseTags::Incomplete,
             "one of twelve recordings remains a partial collection even after successful tags"
         );
         let patch = serde_json::from_value(json!({"trackTotal":1})).unwrap();
         crate::commands::mutations::write_track_queued(&queue, file.clone(), patch)
             .await
             .unwrap();
-        assert!(
-            !release_is_healthy(&album).unwrap(),
+        assert_eq!(
+            release_tags(&album).unwrap(),
+            ReleaseTags::Incomplete,
             "without an album artist the release still needs tagging, so a run fills it in"
         );
         let patch = serde_json::from_value(json!({"albumArtist":"Singer"})).unwrap();
         crate::commands::mutations::write_track_queued(&queue, file, patch)
             .await
             .unwrap();
-        assert!(
-            release_is_healthy(&album).unwrap(),
+        assert_eq!(
+            release_tags(&album).unwrap(),
+            ReleaseTags::Catalogued,
             "single-track complete fixture: {:?}",
             read_album(&album).unwrap().tracks
         );
         fs::remove_dir_all(config.library_root_dir).unwrap();
+    }
+
+    /// A one-track album at `library/<name>` with every core tag written and
+    /// no catalogue release id.
+    async fn uncatalogued_album(library: &Path, name: &str) -> PathBuf {
+        let album = library.join(name);
+        fs::create_dir_all(&album).unwrap();
+        let file = album.join("01.mp3");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../test/fixtures/tauri/media-corpus/minimal.mp3"),
+            &file,
+        )
+        .unwrap();
+        let patch = serde_json::from_value(json!({"title":"Dirty Picture", "artist":"Taio Cruz & Ke$ha", "album":"Dirty Picture", "albumArtist":"Taio Cruz", "trackNumber":1, "trackTotal":1, "musicbrainzAlbumId":null, "discogsReleaseId":null})).unwrap();
+        crate::commands::mutations::write_track_queued(&WriteQueue::default(), file, patch)
+            .await
+            .unwrap();
+        fs::canonicalize(album).unwrap()
+    }
+
+    // An album no catalogue lists can never carry a release id, so the id
+    // alone cannot say whether it is tagged. Calling a complete one "Needs
+    // tagging" sends the operator to redo finished work, and re-tagging one
+    // the operator accepted spends a lookup and an AI call on every run.
+    #[tokio::test]
+    async fn complete_tags_without_a_catalogue_release_are_told_apart_from_missing_ones() {
+        let mut config = isolated_config("uncatalogued-health");
+        config.library_root_dir = config.data_dir.join("libraries");
+        let library = config.library_root_dir.join("Library");
+        let accepted = uncatalogued_album(&library, "Accepted").await;
+        let unverified = uncatalogued_album(&library, "Unverified").await;
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker
+            .record_review_flag(&accepted, "recording_identity", "run-1")
+            .unwrap();
+
+        let app = router(config.clone());
+        let cookie = signed_in(app.clone()).await;
+        let (status, response) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "monitoring:mark-reviewed",
+            json!({"albumPath": accepted}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["status"], json!("unlisted"));
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        let shown = |album: &Path| {
+            value["releases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|release| release["path"] == json!(album))
+                .map(|release| release["status"].clone())
+        };
+        assert_eq!(shown(&accepted), Some(json!("unlisted")));
+
+        // What a restart's survey and the next scheduled run conclude.
+        let reviewed = worker.reviewed_albums().unwrap();
+        assert_eq!(release_health(&accepted, &reviewed), ReleaseHealth::Unlisted);
+        assert_eq!(release_health(&unverified, &reviewed), ReleaseHealth::Unverified);
+        assert_eq!(
+            background_albums(&[fs::canonicalize(&library).unwrap()], true, &reviewed),
+            [unverified],
+            "a run looks up what no catalogue has confirmed, not what the operator accepted"
+        );
+        fs::remove_dir_all(config.data_dir).unwrap();
     }
 
     #[tokio::test]
