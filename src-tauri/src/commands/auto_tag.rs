@@ -4023,7 +4023,6 @@ fn ai_circuit_open() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(test)]
 const AI_TAG_CONFIDENCE_THRESHOLD: f64 = 0.85;
 const AUTO_TAG_LLM_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -4084,7 +4083,6 @@ fn ai_validation_failure_from_error(error: &OpenRouterError) -> AiValidationFail
     }
 }
 
-#[cfg(test)]
 fn required_ai_string(
     value: &serde_json::Value,
     field: &str,
@@ -4098,7 +4096,6 @@ fn required_ai_string(
         .ok_or_else(|| ai_failure("ai_validation_failed", format!("{field} is required")))
 }
 
-#[cfg(test)]
 fn required_ai_strings(
     value: &serde_json::Value,
     field: &str,
@@ -4123,7 +4120,6 @@ fn required_ai_strings(
     }
 }
 
-#[cfg(test)]
 fn required_ai_u32(value: &serde_json::Value, field: &str) -> Result<u32, AiValidationFailure> {
     value
         .get(field)
@@ -4138,7 +4134,6 @@ fn required_ai_u32(value: &serde_json::Value, field: &str) -> Result<u32, AiVali
         })
 }
 
-#[cfg(test)]
 pub fn validated_ai_candidate(
     request: &LookupRequest,
     value: &serde_json::Value,
@@ -4148,15 +4143,6 @@ pub fn validated_ai_candidate(
         .and_then(serde_json::Value::as_f64)
         .filter(|confidence| confidence.is_finite() && (0.0..=1.0).contains(confidence))
         .ok_or_else(|| ai_failure("ai_validation_failed", "confidence must be numeric"))?;
-    if confidence < AI_TAG_CONFIDENCE_THRESHOLD {
-        let mut failure = ai_failure(
-            "ai_low_confidence",
-            format!("confidence {confidence:.3} is below {AI_TAG_CONFIDENCE_THRESHOLD:.2}"),
-        );
-        failure.confidence = Some(confidence);
-        return Err(failure);
-    }
-
     let artist = required_ai_string(value, "artist")?;
     let artists = required_ai_strings(value, "artists")?;
     let album_artist = required_ai_string(value, "albumArtist")?;
@@ -4694,7 +4680,6 @@ fn llm_string(value: Option<&serde_json::Value>) -> Option<String> {
     }
 }
 
-#[cfg(test)]
 fn tag_correction_request(request: &LookupRequest) -> (Vec<ChatMessage>, serde_json::Value) {
     let album_path = Path::new(&request.path);
     let payload = serde_json::json!({
@@ -4785,6 +4770,9 @@ fn tag_correction_client(
 #[cfg(test)]
 #[path = "auto_tag_benchmark.rs"]
 mod latency_benchmark;
+
+#[path = "auto_tag_unmatched.rs"]
+mod unmatched;
 
 #[cfg(test)]
 fn paired_candidate(candidate: &AlbumCandidate) -> Result<(), ApiError> {
@@ -5331,7 +5319,7 @@ async fn resolve_album_with_sources(
             Some("recording_conflict") if evidence.recording_conflicts.is_empty() => Some("album_evidence_conflict"),
             Some("duplicate_metadata_conflict" | "provider_credit_conflict"
                 | "recording_readback_conflict" | "basic_tag_clear_conflict") => Some("album_evidence_conflict"),
-            _ if result.written > 0 && evidence.recording_conflicts.is_empty() => Some("requires_review_after_album_write"),
+            _ if result.written > 0 && evidence.recording_conflicts.is_empty() && !unmatched::wrote_only_album_artist(&result) => Some("requires_review_after_album_write"),
             _ => None,
         };
         let (mut observations, hold_reason, mut year_anchors) = if let Some(reason) = hard_hold {
@@ -6067,7 +6055,6 @@ async fn resolve_and_apply_album_with_acoustid_override(
     }
     check_cancelled(cancelled)?;
 
-    let ordinary_field_research = field_evidence.is_some() && field_sources::research::enabled(config);
     if let Some(evidence) = field_evidence.as_deref_mut() {
         evidence.request = Some(request.clone());
         evidence.candidates.clone_from(&fresh);
@@ -6507,14 +6494,33 @@ async fn resolve_and_apply_album_with_acoustid_override(
     }
     let providers_confirmed_no_match =
         providers_confirmed_no_match(&provider_decision, acoustid_attempt.as_ref());
-    let ai_failure = (candidate.is_none() && providers_confirmed_no_match && !ordinary_field_research)
-        .then(|| {
-            if ai_circuit_open() {
-                ai_failure("ai_circuit_open", "AI billing circuit is open for this run")
-            } else {
-                ai_failure("ai_not_configured", "no AI API key is configured")
+    let mut ai_failure = None;
+    let mut unmatched_written = 0;
+    let mut unmatched_diagnostics = Vec::new();
+    // A run that never asked a catalogue has not found that none lists the album.
+    if candidate.is_none() && providers_confirmed_no_match && config.remote_lookup_enabled != Some(false) {
+        let unmatched = unmatched::resolve(
+            album_path,
+            &request,
+            config,
+            services.queue,
+            cancelled,
+            &mut review_intent,
+            &mut report,
+            &provider_attempts,
+            &provider_diagnostics,
+        )
+        .await?;
+        unmatched_written = unmatched.album_artist_written;
+        unmatched_diagnostics = unmatched.diagnostics;
+        match unmatched.step {
+            unmatched::AiStep::Done(result) => {
+                progress(9, "Needs review — AI proposal");
+                return Ok(*result);
             }
-        });
+            unmatched::AiStep::Failed(failure) => ai_failure = Some(failure),
+        }
+    }
 
     let Some(mut candidate) = candidate else {
         let (reason_code, reason, ai_status, ai_confidence) =
@@ -6585,12 +6591,13 @@ async fn resolve_and_apply_album_with_acoustid_override(
             authority: None,
             candidate: None,
             completion_basis: None,
-            written: 0,
+            written: unmatched_written,
             field_review: Vec::new(),
             reason_code: Some(reason_code.to_string()),
             layout_finding: None,
             diagnostics: provider_diagnostics
                 .into_iter()
+                .chain(unmatched_diagnostics)
                 .chain(std::iter::once(serde_json::json!({"reason": reason})))
                 .collect(),
             provider_attempts,
@@ -14174,10 +14181,10 @@ mod tests {
 
         let mut low = valid;
         low["confidence"] = serde_json::json!(0.849);
-        assert_eq!(
-            validated_ai_candidate(&request, &low).unwrap_err().code,
-            "ai_low_confidence"
-        );
+        // A low-confidence proposal is kept so it can be held for review.
+        let held = validated_ai_candidate(&request, &low).unwrap();
+        assert_eq!(held.confidence, Some(0.849));
+        assert!(held.confidence.unwrap() < AI_TAG_CONFIDENCE_THRESHOLD);
     }
 
     #[test]

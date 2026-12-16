@@ -82,7 +82,7 @@ impl ProviderRetryContext {
         Self {
             cancelled,
             max_attempts: AUTO_TAG_MAX_PROVIDER_ATTEMPTS,
-            retry_delays: Arc::new(vec![Duration::from_secs(1), Duration::from_secs(3)]),
+            retry_delays: Arc::new(vec![Duration::from_secs(2), Duration::from_secs(8)]),
             metrics,
         }
     }
@@ -106,16 +106,11 @@ impl ProviderRetryContext {
         Ok(delay)
     }
 
+    /// Retry-After is a floor: a provider asking for one second must not cut
+    /// the backoff short.
     fn retry_delay(&self, retry_index: usize, retry_after_seconds: Option<u64>) -> Duration {
-        retry_after_seconds
-            .filter(|seconds| *seconds > 0)
-            .map(Duration::from_secs)
-            .unwrap_or_else(|| {
-                self.retry_delays
-                    .get(retry_index)
-                    .copied()
-                    .unwrap_or_default()
-            })
+        let backoff = self.retry_delays.get(retry_index).copied().unwrap_or_default();
+        retry_after_seconds.map_or(backoff, |seconds| backoff.max(Duration::from_secs(seconds)))
     }
 
     pub(crate) fn metrics(&self) -> ProviderRetryMetrics {
@@ -8389,6 +8384,18 @@ mod tests {
         assert!(receive.recv().unwrap().contains("/release/release-id"));
     }
 
+    #[test]
+    fn a_short_retry_after_does_not_shorten_the_backoff() {
+        // MusicBrainz answers a busy 503 with "Retry-After: 1". Taking that
+        // as the whole wait spent all three attempts within two seconds, so
+        // brief busy spells deferred the album instead of riding them out.
+        let context = ProviderRetryContext::new(Arc::new(AtomicBool::new(false)), ProviderRetryMetrics::default());
+        assert_eq!(context.retry_delay(0, Some(1)), Duration::from_secs(2));
+        assert_eq!(context.retry_delay(1, Some(1)), Duration::from_secs(8));
+        assert_eq!(context.retry_delay(0, None), Duration::from_secs(2));
+        assert_eq!(context.retry_delay(0, Some(20)), Duration::from_secs(20));
+    }
+
     #[tokio::test]
     async fn auto_tag_musicbrainz_stops_after_three_total_attempts() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -8476,10 +8483,10 @@ mod tests {
         let metrics = ProviderRetryMetrics::default();
         let context = ProviderRetryContext::new(Arc::new(AtomicBool::new(false)), metrics.clone());
 
-        assert_eq!(context.retry_delay(0, None), Duration::from_secs(1));
-        assert_eq!(context.retry_delay(1, None), Duration::from_secs(3));
-        assert_eq!(context.retry_delay(0, Some(0)), Duration::from_secs(1));
-        assert_eq!(context.retry_delay(1, Some(0)), Duration::from_secs(3));
+        assert_eq!(context.retry_delay(0, None), Duration::from_secs(2));
+        assert_eq!(context.retry_delay(1, None), Duration::from_secs(8));
+        assert_eq!(context.retry_delay(0, Some(0)), Duration::from_secs(2));
+        assert_eq!(context.retry_delay(1, Some(0)), Duration::from_secs(8));
         assert_eq!(context.retry_delay(0, Some(7)), Duration::from_secs(7));
         assert_eq!(context.retry_delay(0, Some(60)), Duration::from_secs(60));
         metrics.record_retry(Some(60));

@@ -42,10 +42,7 @@ fn benchmark_checks_coverage_even_when_real_confidence_gate_rejects() {
     let mut data = json!({"artist": "Twins", "artists": ["Twins"], "albumArtist": "Twins", "albumArtists": ["Twins"],
         "album": "LOL Live In HK", "year": "2016", "genre": null, "confidence": 0.8,
         "tracks": [{"index": 0, "title": "One", "artist": "Twins", "artists": ["Twins"], "trackNumber": 1, "trackTotal": 1, "discNumber": 1, "discTotal": 1}]});
-    assert_eq!(
-        validated_ai_candidate(&request, &data).unwrap_err().code,
-        "ai_low_confidence"
-    );
+    assert_eq!(validated_ai_candidate(&request, &data).unwrap().confidence, Some(0.8));
     assert_eq!(
         structure_and_evidence(&request, &data)["structure_valid"],
         true

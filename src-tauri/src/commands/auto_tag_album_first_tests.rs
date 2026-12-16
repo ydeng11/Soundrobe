@@ -4004,6 +4004,10 @@ async fn ordinary_model_keeps_unsupported_xo_year_and_low_genre_visible_without_
     let (base, stop, server) = super::super::collection_tests::review_fixture_server(move |request| {
         if request.starts_with("POST /v1/chat/completions ") {
             let wire: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            if wire["response_format"]["json_schema"]["name"] == "TagCorrectionResponse" {
+                // The unmatched-album proposal comes first; this model has nothing usable for it.
+                return ("200 OK".into(), json!({"choices":[{"message":{"content":"not json"},"finish_reason":"stop"}]}).to_string());
+            }
             assert_eq!(wire["model"], "fixture/metadata");
             assert!(wire.get("tools").is_none() && wire.get("plugins").is_none());
             assert_eq!(wire["response_format"]["json_schema"]["name"], "FieldResearchResponse");
@@ -4035,11 +4039,14 @@ async fn ordinary_model_keeps_unsupported_xo_year_and_low_genre_visible_without_
         &AtomicBool::new(false), |_,_|{}, |_,_,_|{}).await.unwrap();
     drop(stop);
     let requests = server.join().unwrap();
-    assert_eq!(requests.iter().filter(|r| r.starts_with("POST /v1/chat/completions ")).count(), 1);
+    // The unreadable album proposal is separate from the one field research call.
+    let chat = |name: &str| requests.iter().filter(|r| r.starts_with("POST /v1/chat/completions ") && r.contains(name)).count();
+    assert_eq!(chat("FieldResearchResponse"), 1);
+    assert!(chat("TagCorrectionResponse") >= 1);
     assert_eq!(result.outcome, AutoTagOutcome::NeedsReview);
-    // The model answered; it is the catalogues that had nothing.
-    assert_eq!(result.reason_code.as_deref(), Some("no_release_match"));
-    assert_eq!(result.ai_status, None);
+    assert_eq!(result.reason_code.as_deref(), Some("ai_malformed"));
+    assert_eq!(result.ai_status.as_deref(), Some("ai_malformed"));
+    // "Beyoncé" already names the lead act, so the shared credit writes nothing.
     assert_eq!(result.written, 0);
     for (field, value) in [(Field::Year, "2014"), (Field::Genre, "Electronic")] {
         let row = result.field_review.iter().find(|row| row.field == field).unwrap();
