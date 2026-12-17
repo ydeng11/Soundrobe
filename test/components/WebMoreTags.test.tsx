@@ -58,6 +58,28 @@ describe("MoreTagsDialog", () => {
     expect(rowOf("Artists: Guest")).toContain("1/2");
   });
 
+  it("writes other tags before standard fields, so a standard edit is the one left on disk", async () => {
+    // The extra-tag writer rewrites COMMENT and ARTISTS from its list; written second,
+    // it would put the old comment back over the one just saved.
+    const order: string[] = [];
+    const api = makeApi({
+      readExtraTags: vi.fn(async () => [
+        { key: "COMMENT", value: "old", source: "vorbis" },
+        { key: "MOOD", value: "calm", source: "vorbis" },
+      ]),
+      writeTracks: vi.fn(async (updates) => { order.push("tracks"); return { tracks: updates.map((u) => track(u.path)), failures: [] }; }),
+      writeExtraTagsBatch: vi.fn(async (updates) => { order.push("extras"); return updates.map((u) => track(u.path)); }),
+    });
+    const { onApplied } = await open([track("/m/c.flac", { comment: "old" })], api);
+    fireEvent.change(screen.getByLabelText("Comment: old"), { target: { value: "new" } });
+    fireEvent.change(screen.getByLabelText("MOOD: calm"), { target: { value: "tense" } });
+    fireEvent.click(apply(/^Apply/));
+
+    await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["extras", "tracks"]);
+    expect(api.writeTracks).toHaveBeenCalledWith([{ path: "/m/c.flac", fields: { comment: "new" } }]);
+  });
+
   it("renaming a guest artist writes only the file that carries it", async () => {
     const { api, onApplied } = await open([A, B]);
     fireEvent.change(screen.getByLabelText("Artists: Guest"), { target: { value: "Visitor" } });

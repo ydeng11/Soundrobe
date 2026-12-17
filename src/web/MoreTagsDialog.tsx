@@ -3,9 +3,9 @@
  *
  * Each value shows how many selected files carry it. Editing or removing it
  * touches only those files, and a new value goes to all of them. Applying
- * writes standard fields through `writeTracks` and other tags through
- * `writeExtraTagsBatch`; if either reports a failure the dialog stays open with
- * the edits intact.
+ * writes other tags through `writeExtraTagsBatch`, then standard fields through
+ * `writeTracks`; if either reports a failure the dialog stays open with the
+ * edits intact.
  */
 
 import React from "react";
@@ -112,6 +112,9 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
     try {
       const standard = plan.filter((write) => write.fields).map((write) => ({ path: write.path, fields: write.fields! }));
       const extra = plan.filter((write) => write.extras).map((write) => ({ path: write.path, tags: write.extras! }));
+      // Other tags first: that writer rewrites COMMENT, ARTISTS and the IDs from
+      // the list as read, so the standard write must come after it to stand.
+      if (extra.length > 0) updated.push(...await api.writeExtraTagsBatch(extra));
       if (standard.length > 0) {
         const result = await api.writeTracks(standard);
         updated.push(...result.tracks);
@@ -119,7 +122,6 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
           throw new Error(`${result.failures.length} of ${standard.length} files were not written. ${result.failures[0].error}`);
         }
       }
-      if (extra.length > 0) updated.push(...await api.writeExtraTagsBatch(extra));
       onApplied(updated, plan.length);
     } catch (reason) {
       if (updated.length > 0) onWritten?.(updated);

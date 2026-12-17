@@ -163,10 +163,23 @@ export function isMultiline(field: string): boolean {
   return SPEC.get(field)?.multiline ?? false;
 }
 
+/**
+ * Raw keys `readExtraTags` returns that are also standard fields. They are not
+ * shown as other tags, but the extra-tag writer deletes any key its list leaves
+ * out, so they still travel in that list unchanged.
+ */
+const STANDARD_RAW_KEYS: ReadonlySet<string> = new Set([
+  "ARTISTS", "ALBUMARTISTS", "COMMENT", "DESCRIPTION",
+  "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_ARTISTID",
+  "DISCOGS_ARTIST_ID", "DISCOGS_RELEASE_ID",
+]);
+
 /** One file's tags: field id (standard) or raw key (extra) → its values. */
 export interface FileTags {
   path: string;
   values: Map<string, string[]>;
+  /** Raw tags that duplicate a standard field, written back as read. */
+  hidden: ExtraTagUpdate[];
   /** Carried through a lyrics edit so timed lyrics are not discarded with it. */
   syncedLyrics?: string | null;
 }
@@ -185,11 +198,13 @@ export function fileTagsOf(track: TrackData, extras: ExtraTag[]): FileTags {
     if (spec.id === "albumArtists" && list.length === 0 && track.albumArtist) list.push(track.albumArtist);
     values.set(spec.id, list.filter((value) => value.trim()));
   }
+  const hidden: ExtraTagUpdate[] = [];
   for (const tag of extras) {
     const key = tag.key.toUpperCase();
-    values.set(key, [...(values.get(key) ?? []), tag.value]);
+    if (STANDARD_RAW_KEYS.has(key)) hidden.push({ key: tag.key, value: tag.value });
+    else values.set(key, [...(values.get(key) ?? []), tag.value]);
   }
-  return { path: track.path, values, syncedLyrics: track.lyrics?.syncedLyrics ?? null };
+  return { path: track.path, values, hidden, syncedLyrics: track.lyrics?.syncedLyrics ?? null };
 }
 
 /** One value of one tag. `from` is null for a value the user is adding. */
@@ -295,9 +310,12 @@ export function planWrites(files: FileTags[], rows: TagRow[]): FileWrite[] {
       }
     }
     const extras = extrasChanged
-      ? [...next]
-          .filter(([field]) => !isStandard(field))
-          .flatMap(([key, values]) => values.map((value) => ({ key, value })))
+      ? [
+          ...file.hidden,
+          ...[...next]
+            .filter(([field]) => !isStandard(field))
+            .flatMap(([key, values]) => values.map((value) => ({ key, value }))),
+        ]
       : null;
     if (Object.keys(fields).length > 0 || extras) {
       writes.push({ path: file.path, fields: Object.keys(fields).length > 0 ? fields : null, extras });

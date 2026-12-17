@@ -105,6 +105,32 @@ describe("planWrites", () => {
     return rows.map((item) => (item === row ? { ...item, ...patch } : item));
   };
 
+  it("does not list a raw tag twice when it is also a standard field", () => {
+    // readExtraTags returns ARTISTS, COMMENT and the provider IDs too; showing them twice
+    // invites two edits of one tag through two writers.
+    const file = fileTagsOf(track("/c.flac", { artists: ["Lead", "Guest"], comment: "note" }), [
+      extra("ARTISTS", "Lead"), extra("ARTISTS", "Guest"), extra("COMMENT", "note"),
+      extra("MUSICBRAINZ_TRACKID", "id-1"), extra("MOOD", "calm"),
+    ]);
+    const fields = rowsOf([file]).map((row) => row.field);
+    expect(fields).not.toContain("ARTISTS");
+    expect(fields).not.toContain("COMMENT");
+    expect(fields).not.toContain("MUSICBRAINZ_TRACKID");
+    expect(fields).toContain("MOOD");
+  });
+
+  it("keeps hidden raw tags in the extra-tag list, because that writer deletes any key it is not given", () => {
+    const file = fileTagsOf(track("/c.flac", { artists: ["Lead", "Guest"] }), [
+      extra("ARTISTS", "Lead"), extra("ARTISTS", "Guest"), extra("MOOD", "calm"),
+    ]);
+    const rows = rowsOf([file]).map((row) => (row.field === "MOOD" ? { ...row, value: "tense" } : row));
+    const [write] = planWrites([file], rows);
+    expect(write.extras).toEqual(expect.arrayContaining([
+      { key: "ARTISTS", value: "Lead" }, { key: "ARTISTS", value: "Guest" }, { key: "MOOD", value: "tense" },
+    ]));
+    expect(write.extras).toHaveLength(3);
+  });
+
   it("renaming a value touches only the files that carry it", () => {
     const writes = planWrites(files(), edit("artists", "Guest", { value: "Visitor" }));
     expect(writes).toEqual([{ path: "/a.flac", fields: { artists: ["Lead", "Visitor"] }, extras: null }]);
