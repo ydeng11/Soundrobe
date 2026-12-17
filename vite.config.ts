@@ -9,7 +9,9 @@ export default defineConfig({
   },
   test: {
     testTimeout: 15000,
-    exclude: ["node_modules/**", "dist/**", "e2e/**"],
+    // .claude/ and .amp/ hold agent worktrees and snapshots: whole copies of
+    // this repository whose tests are not this checkout's.
+    exclude: ["node_modules/**", "dist/**", "e2e/**", ".claude/**", ".amp/**"],
   },
   plugins: [react()],
   build: {

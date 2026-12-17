@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 const repositoryRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
   encoding: "utf8",
@@ -87,4 +87,38 @@ describe("repository layout", () => {
       expect(desktop).toContain(`commands::auto_tag_review::${command},`);
     }
   });
+});
+
+// Agent worktrees and snapshots keep full copies of this repository under
+// .claude/ and .amp/. The test scripts filter by path fragments such as
+// "test/components", which match inside those copies too, so without an
+// exclude `npm run test:web` runs every stale copy and fails on their bugs.
+describe("vitest file selection", () => {
+  it("runs this repository's tests and none from nested copies under .claude or .amp", () => {
+    const probe = "vitest-exclude-probe";
+    const copies = [".claude/worktrees", ".amp/in"].map((parent) =>
+      resolve(repositoryRoot, parent, probe, "test/components", `${probe}.test.ts`),
+    );
+    try {
+      for (const copy of copies) {
+        mkdirSync(dirname(copy), { recursive: true });
+        writeFileSync(copy, 'import { it } from "vitest";\nit("probe", () => {});\n');
+      }
+      const listed = execFileSync(
+        process.execPath,
+        [resolve(repositoryRoot, "node_modules/vitest/vitest.mjs"), "list", "--filesOnly", probe, "test/repository-layout"],
+        { cwd: repositoryRoot, encoding: "utf8" },
+      )
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+      expect(listed).toContain("test/repository-layout.test.ts");
+      expect(listed.filter((file) => file.includes(probe))).toEqual([]);
+    } finally {
+      for (const copy of copies) {
+        rmSync(resolve(dirname(copy), "../.."), { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
 });
