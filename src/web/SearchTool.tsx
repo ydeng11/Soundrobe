@@ -508,7 +508,7 @@ export function SearchTool({
       errors={failures}
       onClose={onClose}
       testId="search-drawer"
-      wide
+      size="wide"
     >
       {/*
         Announced and read first: an outcome reported below ten results is an

@@ -337,7 +337,7 @@ describe("detail editor patch semantics", () => {
   });
 
   it("renders the reference's editor sections", () => {
-    render(<TrackDetailEditor track={track()} onApply={vi.fn()} />);
+    render(<TrackDetailEditor tracks={[track()]} onApply={vi.fn()} />);
 
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(headings).toEqual([
@@ -351,13 +351,13 @@ describe("detail editor patch semantics", () => {
   });
 
   it("asks for a selection instead of rendering a half-empty editor", () => {
-    render(<TrackDetailEditor track={null} onApply={vi.fn()} />);
+    render(<TrackDetailEditor tracks={[]} onApply={vi.fn()} />);
     expect(screen.getByTestId("editor-empty")).toBeTruthy();
     expect(screen.queryByTestId("track-editor")).toBeNull();
   });
 
   it("leaves the file name out of the file details", () => {
-    render(<TrackDetailEditor track={track()} onApply={vi.fn()} />);
+    render(<TrackDetailEditor tracks={[track()]} onApply={vi.fn()} />);
 
     // The file name is not an editable tag, and the file table already carries
     // it as its own column, so repeating it in the details pane only crowded
@@ -368,7 +368,7 @@ describe("detail editor patch semantics", () => {
   });
 
   it("disables Apply until a field changes, so Cancel can never write", () => {
-    render(<TrackDetailEditor track={track()} onApply={vi.fn()} />);
+    render(<TrackDetailEditor tracks={[track()]} onApply={vi.fn()} />);
     const apply = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);
 
@@ -382,7 +382,7 @@ describe("detail editor patch semantics", () => {
 
   it("submits the staged patch through onApply", () => {
     const onApply = vi.fn();
-    render(<TrackDetailEditor track={track()} onApply={onApply} />);
+    render(<TrackDetailEditor tracks={[track()]} onApply={onApply} />);
 
     fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
@@ -391,12 +391,51 @@ describe("detail editor patch semantics", () => {
     expect(onApply.mock.calls[0][0].genre).toBe("Jazz");
   });
 
+  describe("with several tracks selected", () => {
+    const pair = () => [
+      track({ path: "/m/a.flac", album: "First Album", year: "2019", title: "A" }),
+      track({ path: "/m/b.flac", album: "Second Album", year: "2019", title: "B" }),
+    ];
+
+    // A field the selection disagrees on has no honest value to show; showing
+    // one track's would invite saving it over the others.
+    it("leaves a disagreeing field empty as Mixed values and shows an agreed one", () => {
+      render(<TrackDetailEditor tracks={pair()} onApply={vi.fn()} />);
+      const album = screen.getByLabelText("Albums") as HTMLInputElement;
+      expect(album.value).toBe("");
+      expect(album.placeholder).toBe("Mixed values");
+      expect((screen.getByLabelText("Year") as HTMLInputElement).value).toBe("2019");
+    });
+
+    it("disables the fields that identify one recording", () => {
+      render(<TrackDetailEditor tracks={pair()} onApply={vi.fn()} />);
+      expect((screen.getByLabelText("Title") as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByLabelText("Track No.") as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByLabelText("Lyrics") as HTMLTextAreaElement).disabled).toBe(true);
+      expect((screen.getByLabelText("Genres") as HTMLInputElement).disabled).toBe(false);
+    });
+
+    it("never writes an untouched mixed field", () => {
+      const onApply = vi.fn();
+      render(<TrackDetailEditor tracks={pair()} onApply={onApply} />);
+      fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+      expect(onApply).toHaveBeenCalledTimes(1);
+      expect(onApply.mock.calls[0][0]).toEqual({ genre: "Jazz" });
+    });
+
+    it("hides the per-file technical readout", () => {
+      render(<TrackDetailEditor tracks={pair()} onApply={vi.fn()} />);
+      expect(screen.queryByTestId("editor-technical")).toBeNull();
+    });
+  });
+
   it("reports LRC sidecar state", () => {
     const { rerender } = render(
-      <TrackDetailEditor track={track()} hasLrc onApply={vi.fn()} />,
+      <TrackDetailEditor tracks={[track()]} hasLrc onApply={vi.fn()} />,
     );
     expect(screen.getByTestId("editor-lrc-status").textContent).toBe("Present");
-    rerender(<TrackDetailEditor track={track()} hasLrc={false} onApply={vi.fn()} />);
+    rerender(<TrackDetailEditor tracks={[track()]} hasLrc={false} onApply={vi.fn()} />);
     expect(screen.getByTestId("editor-lrc-status").textContent).toBe("None");
   });
 });

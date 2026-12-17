@@ -806,7 +806,7 @@ export function WorkspaceView({
       >
         <h2 className="sr-inspector__label">Track editor</h2>
         <TrackDetailEditor
-          track={selectedTrack}
+          tracks={selectedTrack ? [selectedTrack] : []}
           coverDataUrl={directory?.coverDataUrl ?? null}
           hasLrc={selectedTrack ? directory?.names.has(
             `${fileNameOf(selectedTrack.path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase(),

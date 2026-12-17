@@ -17,7 +17,11 @@ import { TechnicalRow } from "./TechnicalRow";
 import { fileNameOf } from "./columns";
 
 export interface TrackDetailEditorProps {
-  track: TrackData | null;
+  /**
+   * The selection: none shows the empty state, one edits that track, and
+   * several edit the fields they have in common in one patch.
+   */
+  tracks: readonly TrackData[];
   coverDataUrl?: string | null;
   /** True when a lyrics sidecar exists next to the track. */
   hasLrc?: boolean;
@@ -50,6 +54,11 @@ interface Draft {
   trackTotal: string;
 }
 
+/** Fields that identify one recording; disabled when more than one track is selected. */
+const TRACK_SCOPED: ReadonlySet<keyof Draft> = new Set(["title", "trackNumber", "lyrics"]);
+
+const MIXED_PLACEHOLDER = "Mixed values";
+
 const EMPTY_DRAFT: Draft = {
   title: "",
   artistsText: "",
@@ -67,8 +76,7 @@ const EMPTY_DRAFT: Draft = {
   trackTotal: "",
 };
 
-function draftFromTrack(track: TrackData | null): Draft {
-  if (!track) return EMPTY_DRAFT;
+function draftFromTrack(track: TrackData): Draft {
   const artists =
     track.artists.length > 0 ? track.artists.join(", ") : track.artist ?? "";
   return {
@@ -89,6 +97,23 @@ function draftFromTrack(track: TrackData | null): Draft {
     trackNumber: track.trackNumber != null ? String(track.trackNumber) : "",
     trackTotal: track.trackTotal != null ? String(track.trackTotal) : "",
   };
+}
+
+/** Common value per field, or "" plus membership in `mixed` when the selection disagrees. */
+export function draftFromTracks(
+  tracks: readonly TrackData[],
+): { draft: Draft; mixed: ReadonlySet<keyof Draft> } {
+  if (tracks.length === 0) return { draft: EMPTY_DRAFT, mixed: new Set() };
+  const drafts = tracks.map(draftFromTrack);
+  const draft = { ...drafts[0] };
+  const mixed = new Set<keyof Draft>();
+  for (const key of Object.keys(draft) as Array<keyof Draft>) {
+    if (drafts.some((other) => other[key] !== drafts[0][key])) {
+      draft[key] = "";
+      mixed.add(key);
+    }
+  }
+  return { draft, mixed };
 }
 
 /** Split the comma-separated artist text into individual credits. */
@@ -132,7 +157,7 @@ export function buildTrackPatch(draft: Draft): Record<string, unknown> {
 }
 
 export function TrackDetailEditor({
-  track,
+  tracks,
   coverDataUrl,
   hasLrc = false,
   onApply,
@@ -147,7 +172,7 @@ export function TrackDetailEditor({
 }: TrackDetailEditorProps) {
   const [drafts, setDrafts] = React.useState<Record<string, Partial<Draft>>>({});
 
-  if (!track) {
+  if (tracks.length === 0) {
     return (
       <div className="sr-empty" data-testid="editor-empty">
         <h3 className="sr-empty__title">Select a track to start organizing</h3>
@@ -158,21 +183,25 @@ export function TrackDetailEditor({
     );
   }
 
-  const path = track.path;
-  const baseline = draftFromTrack(track);
-  const draft = { ...baseline, ...drafts[path] };
+  const batch = tracks.length > 1;
+  const track = tracks[0];
+  const selectionKey = tracks.map((item) => item.path).sort().join("\n");
+  const { draft: baseline, mixed } = draftFromTracks(tracks);
+  const draft = { ...baseline, ...drafts[selectionKey] };
   const resetDraft = () => setDrafts((current) => {
     const next = { ...current };
-    delete next[path];
+    delete next[selectionKey];
     return next;
   });
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
     setDrafts((current) => {
-      const fields = { ...current[path] };
+      const fields = { ...current[selectionKey] };
       if (value === baseline[key]) delete fields[key];
       else fields[key] = value;
-      return { ...current, [path]: fields };
+      return { ...current, [selectionKey]: fields };
     });
+  const mixedPlaceholder = (key: keyof Draft) => (mixed.has(key) ? MIXED_PLACEHOLDER : undefined);
+  const scopedOff = (key: keyof Draft) => batch && TRACK_SCOPED.has(key);
 
   const originalPatch = buildTrackPatch(baseline);
   const patch = Object.fromEntries(Object.entries(buildTrackPatch(draft)).filter(
@@ -182,7 +211,9 @@ export function TrackDetailEditor({
   const position = trackPosition ?? track.trackNumber;
   const total = albumTrackCount ?? track.trackTotal;
   const heading = inspector
-    ? position != null
+    ? batch
+      ? `Edit ${tracks.length} tracks`
+      : position != null
       ? `Edit track ${position}${total ? ` of ${total}` : ""}`
       : "Edit track"
     : "File details";
@@ -193,6 +224,7 @@ export function TrackDetailEditor({
         <input
           className="sr-input"
           aria-label="Albums"
+          placeholder={mixedPlaceholder("album")}
           value={draft.album}
           onChange={(event) => set("album", event.target.value)}
         />
@@ -202,6 +234,7 @@ export function TrackDetailEditor({
         <input
           className="sr-input"
           aria-label="Album Artist"
+          placeholder={mixedPlaceholder("albumArtist")}
           value={draft.albumArtist}
           onChange={(event) => set("albumArtist", event.target.value)}
         />
@@ -211,6 +244,7 @@ export function TrackDetailEditor({
         <input
           className="sr-input"
           aria-label="Year"
+          placeholder={mixedPlaceholder("year")}
           value={draft.year}
           onChange={(event) => set("year", event.target.value)}
         />
@@ -222,6 +256,7 @@ export function TrackDetailEditor({
       <input
         className="sr-input"
         aria-label="Genres"
+        placeholder={mixedPlaceholder("genre")}
         value={draft.genre}
         onChange={(event) => set("genre", event.target.value)}
       />
@@ -240,7 +275,7 @@ export function TrackDetailEditor({
     >
       <div className="sr-editor__header">
         <h2 className="sr-editor__heading">{heading}</h2>
-        {inspector && <p className="sr-inspector__file" title={path}>{fileNameOf(path)}</p>}
+        {inspector && <p className="sr-inspector__file" title={batch ? undefined : track.path}>{batch ? `${tracks.length} tracks selected` : fileNameOf(track.path)}</p>}
       </div>
 
       {inspector && (
@@ -265,6 +300,8 @@ export function TrackDetailEditor({
             <input
               className="sr-input"
               aria-label="Title"
+              placeholder={mixedPlaceholder("title")}
+              disabled={scopedOff("title")}
               value={draft.title}
               onChange={(event) => set("title", event.target.value)}
             />
@@ -274,7 +311,7 @@ export function TrackDetailEditor({
             <input
               className="sr-input"
               aria-label="Artists"
-              placeholder="Comma separated"
+              placeholder={mixed.has("artistsText") ? MIXED_PLACEHOLDER : "Comma separated"}
               value={draft.artistsText}
               onChange={(event) => set("artistsText", event.target.value)}
             />
@@ -310,7 +347,7 @@ export function TrackDetailEditor({
                   <button
                     type="button"
                     className="sr-btn"
-                    disabled={!track.hasCover}
+                    disabled={!tracks.some((item) => item.hasCover)}
                     onClick={onRemoveCover}
                   >
                     Remove cover
@@ -329,7 +366,8 @@ export function TrackDetailEditor({
               <textarea
                 id="sr-lyrics"
                 className="sr-textarea"
-                placeholder="One line per lyric. LRC timestamps are preserved."
+                placeholder={mixed.has("lyrics") ? MIXED_PLACEHOLDER : "One line per lyric. LRC timestamps are preserved."}
+                disabled={scopedOff("lyrics")}
                 value={draft.lyrics}
                 onChange={(event) => set("lyrics", event.target.value)}
               />
@@ -350,6 +388,7 @@ export function TrackDetailEditor({
               <input
                 className="sr-input"
                 aria-label="Composer"
+                placeholder={mixedPlaceholder("composer")}
                 value={draft.composer}
                 onChange={(event) => set("composer", event.target.value)}
               />
@@ -366,6 +405,7 @@ export function TrackDetailEditor({
               <textarea
                 id="sr-comment"
                 className="sr-textarea"
+                placeholder={mixedPlaceholder("comment")}
                 value={draft.comment}
                 onChange={(event) => set("comment", event.target.value)}
               />
@@ -378,6 +418,7 @@ export function TrackDetailEditor({
               <textarea
                 id="sr-description"
                 className="sr-textarea"
+                placeholder={mixedPlaceholder("description")}
                 value={draft.description}
                 onChange={(event) => set("description", event.target.value)}
               />
@@ -391,6 +432,7 @@ export function TrackDetailEditor({
               <input
                 className="sr-input"
                 aria-label="Disc Number"
+                placeholder={mixedPlaceholder("discNumber")}
                 value={draft.discNumber}
                 onChange={(event) => set("discNumber", event.target.value)}
               />
@@ -400,6 +442,8 @@ export function TrackDetailEditor({
               <input
                 className="sr-input"
                 aria-label="Track No."
+                placeholder={mixedPlaceholder("trackNumber")}
+                disabled={scopedOff("trackNumber")}
                 value={draft.trackNumber}
                 onChange={(event) => set("trackNumber", event.target.value)}
               />
@@ -409,6 +453,7 @@ export function TrackDetailEditor({
               <input
                 className="sr-input"
                 aria-label="Total Tracks"
+                placeholder={mixedPlaceholder("trackTotal")}
                 value={draft.trackTotal}
                 onChange={(event) => set("trackTotal", event.target.value)}
               />
@@ -418,18 +463,19 @@ export function TrackDetailEditor({
               <input
                 className="sr-input"
                 aria-label="Total Discs"
+                placeholder={mixedPlaceholder("discTotal")}
                 value={draft.discTotal}
                 onChange={(event) => set("discTotal", event.target.value)}
               />
             </Field>
 
-            <div className="sr-technical" data-testid="editor-technical">
+            {!batch && <div className="sr-technical" data-testid="editor-technical">
               <TechnicalRow label="Duration" value={formatDuration(track.duration)} />
               <TechnicalRow label="Bitrate" value={formatBitrate(track.bitrate)} />
               <TechnicalRow label="Sample Rate" value={formatSampleRate(track.sampleRate)} />
               <TechnicalRow label="Format" value={track.codec.toUpperCase()} />
               <TechnicalRow label="File Size" value={formatBytes(track.sizeBytes)} />
-            </div>
+            </div>}
           </section>
         </details>
       </fieldset>
