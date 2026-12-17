@@ -19,6 +19,7 @@ import React from "react";
 import { OperationLogView } from "./OperationLogView";
 import { TechnicalRow } from "./TechnicalRow";
 import { albumNameOf } from "./review";
+import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import {
   LOG_LEVEL_LABEL,
   LOG_LEVEL_ORDER,
@@ -41,11 +42,10 @@ import {
   itemsNeedingAction,
   levelCounts,
   parseLog,
-  findingLabel,
-  isLayoutReason,
-  reasonLabel,
+  reviewActions,
   relativeTime,
   type LogLevel,
+  type ReviewAction,
 } from "./monitoring";
 import {
   getMonitoringStatus,
@@ -53,12 +53,15 @@ import {
   markMonitoringRelease,
   markMonitoringReleaseReviewed,
   moveMonitoringFolders,
+  loadMonitoringReleaseEvidence,
   planMonitoringFolders,
   readMonitoringLog,
   retryFailedBackgroundTagging,
+  retryMonitoringRelease,
   runBackgroundTagging,
   setMonitoringAlbumArtist,
   applyMonitoringAiProposal,
+  type AutoTagEvidence,
   type BackgroundRun,
   type FolderPlan,
   type BackgroundRunTrigger,
@@ -104,6 +107,10 @@ export interface MonitoringViewProps {
   setAlbumArtist?: (path: string, value: string) => Promise<{ tracksWritten: number }>;
   /** Write the AI proposal a run held for review, as the operator was shown it. */
   applyAiProposal?: (path: string, runId: string) => Promise<{ tracksWritten: number }>;
+  /** Queue one album for the next background pass. */
+  retryRelease?: (path: string) => Promise<unknown>;
+  /** The evidence of an album's latest run, shown in the review details. */
+  loadEvidence?: (path: string) => Promise<{ evidence: AutoTagEvidence | null }>;
   /** What fixing an album's folder would move; moves nothing. */
   planFolders?: (path: string) => Promise<FolderPlan>;
   /** Carry out the plan the operator was shown. */
@@ -124,6 +131,21 @@ export interface MonitoringViewProps {
   /** Countdown tick; 0 disables it (used by tests). */
   tickMs?: number;
 }
+
+const REVIEW_ACTION_LABEL: Record<ReviewAction, string> = {
+  accept: "Accept",
+  retry: "Retry",
+  edit: "Edit tags",
+  done: "Mark done",
+};
+
+/** Edit tags keeps the id the plain Open button had; Mark done keeps the old review id. */
+const REVIEW_ACTION_TESTID: Record<ReviewAction, string> = {
+  accept: "accept",
+  retry: "retry",
+  edit: "open",
+  done: "review",
+};
 
 type MonitoringTab = "overview" | "releases" | "operations" | "logs";
 
@@ -178,6 +200,8 @@ const defaultRetryFailed = (runId: string) => retryFailedBackgroundTagging(runId
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
 const defaultSetAlbumArtist = (path: string, value: string) => setMonitoringAlbumArtist(path, value);
 const defaultApplyAiProposal = (path: string, runId: string) => applyMonitoringAiProposal(path, runId);
+const defaultRetryRelease = (path: string) => retryMonitoringRelease(path);
+const defaultLoadEvidence = (path: string) => loadMonitoringReleaseEvidence(path);
 const defaultPlanFolders = (path: string) => planMonitoringFolders(path);
 const defaultMoveFolders = (path: string, plan: FolderPlan) => moveMonitoringFolders(path, plan);
 const defaultMarkRelease = (path: string, mark: ReleaseMark | null) =>
@@ -353,6 +377,8 @@ export function MonitoringView({
   markReviewed = defaultMarkReviewed,
   setAlbumArtist = defaultSetAlbumArtist,
   applyAiProposal = defaultApplyAiProposal,
+  retryRelease = defaultRetryRelease,
+  loadEvidence = defaultLoadEvidence,
   planFolders = defaultPlanFolders,
   moveFolders = defaultMoveFolders,
   markRelease = defaultMarkRelease,
@@ -574,6 +600,32 @@ export function MonitoringView({
       const tracks = tracksWritten === 1 ? "1 track" : `${tracksWritten} tracks`;
       return `AI suggestion written to ${tracks} of ${albumNameOf(path)}; its review is closed.`;
     });
+
+  const handleRetryRelease = (path: string) =>
+    resolveRelease(async () => {
+      await retryRelease(path);
+      evidenceCache.current.delete(path);
+      return `${albumNameOf(path)} is queued and will be tagged again at the next background pass.`;
+    });
+
+  /** The last run's evidence, fetched once per album and kept until it is retried. */
+  const evidenceCache = React.useRef(new Map<string, Promise<string[]>>());
+  const loadEvidenceLines = React.useCallback(
+    (release: MonitoredRelease) => {
+      const cached = evidenceCache.current.get(release.path);
+      if (cached) return cached;
+      const lines = loadEvidence(release.path).then(({ evidence }) => evidenceLines(release, evidence));
+      lines.catch(() => evidenceCache.current.delete(release.path));
+      evidenceCache.current.set(release.path, lines);
+      return lines;
+    },
+    [loadEvidence],
+  );
+
+  const handleAccept = (release: MonitoredRelease) => {
+    if (release.proposal) void handleApplyAiProposal(release.path, release.proposal.runId);
+    else setResolvingPath(release.path);
+  };
 
   const handleMoveFolders = (path: string, plan: FolderPlan) =>
     resolveRelease(async () => {
@@ -1047,40 +1099,35 @@ export function MonitoringView({
                                   ? MARK_LABEL[release.mark]
                                   : (RELEASE_LABEL[release.status] ?? release.status)}
                               </span>
-                              {release.status === "needs_review" && release.finding && (
-                                <span
-                                  className="sr-cell--muted sr-release-reason"
-                                  data-testid="release-finding"
-                                >
-                                  {findingLabel(release.finding)}
-                                </span>
+                              {release.status === "needs_review" && (
+                                <ReleaseReviewDetails
+                                  release={release}
+                                  actions={reviewActions(release, Boolean(onOpenAlbum))}
+                                  loadLines={() => loadEvidenceLines(release)}
+                                />
                               )}
-                              {release.status === "needs_review" &&
-                                release.reason &&
-                                !(release.finding && isLayoutReason(release.reason)) && (
-                                  <span
-                                    className="sr-cell--muted sr-release-reason"
-                                    data-testid="release-reason"
-                                    title={release.reason}
-                                  >
-                                    {reasonLabel(release.reason)}
-                                  </span>
-                                )}
                             </td>
                             {releaseActions && (
                               <td className="sr-release-actions">
                                 <div>
-                                  {release.status === "needs_review" && (
-                                    <button
-                                      type="button"
-                                      className="sr-btn"
-                                      disabled={busy}
-                                      data-testid={`release-review-${release.path}`}
-                                      onClick={() => void handleMarkReviewed(release.path)}
-                                    >
-                                      Mark reviewed
-                                    </button>
-                                  )}
+                                  {release.status === "needs_review" &&
+                                    reviewActions(release, Boolean(onOpenAlbum)).map((action) => (
+                                      <button
+                                        key={action}
+                                        type="button"
+                                        className={`sr-btn${action === "accept" ? " sr-btn--primary" : ""}`}
+                                        disabled={busy}
+                                        data-testid={`release-${REVIEW_ACTION_TESTID[action]}-${release.path}`}
+                                        onClick={() => {
+                                          if (action === "accept") handleAccept(release);
+                                          else if (action === "retry") void handleRetryRelease(release.path);
+                                          else if (action === "edit") onOpenAlbum?.(release.path);
+                                          else void handleMarkReviewed(release.path);
+                                        }}
+                                      >
+                                        {REVIEW_ACTION_LABEL[action]}
+                                      </button>
+                                    ))}
                                   {release.status === "needs_review" && (
                                     <button
                                       type="button"
@@ -1093,7 +1140,7 @@ export function MonitoringView({
                                         )
                                       }
                                     >
-                                      Resolve…
+                                      More…
                                     </button>
                                   )}
                                   {release.status === "marked" && (
@@ -1107,7 +1154,7 @@ export function MonitoringView({
                                       Remove mark
                                     </button>
                                   )}
-                                  {onOpenAlbum && (
+                                  {onOpenAlbum && release.status !== "needs_review" && (
                                     <button
                                       type="button"
                                       className="sr-btn"

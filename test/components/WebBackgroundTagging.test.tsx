@@ -111,9 +111,10 @@ describe("Monitoring", () => {
     );
   });
 
-  // "Needs review" with no explanation leaves the operator guessing; the
-  // reason code stays reachable for support in the tooltip.
-  it("says why a release needs review", async () => {
+  // "Needs review" with no explanation leaves the operator guessing, and forty
+  // raw codes are no better. The row names one of seven plain groups; the
+  // specific reason and the raw code stay reachable for support in the details.
+  it("says why a release needs review, in a plain group, with the code in the details", async () => {
     render(
       <MonitoringView
         refreshMs={0}
@@ -129,10 +130,14 @@ describe("Monitoring", () => {
     );
 
     fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
-    const reason = await screen.findByTestId("release-reason");
-    expect(reason.textContent).not.toBe("provider_incomplete");
-    expect(reason.getAttribute("title")).toBe("provider_incomplete");
-    expect(screen.getAllByTestId("release-reason")).toHaveLength(1);
+    const groups = await screen.findAllByTestId("release-group");
+    expect(groups.map((group) => group.textContent)).toEqual(["Lookup didn't finish", "Needs a look"]);
+
+    fireEvent.focus(screen.getAllByRole("button", { name: /Details/ })[0]);
+    expect(screen.getByTestId("release-reason").textContent).toBe(
+      "Catalogue search did not finish; it can be resumed",
+    );
+    expect(screen.getByTestId("release-code").textContent).toBe("provider_incomplete");
   });
 
   // The screen is where the diagnosis reaches the operator: the specific
@@ -161,15 +166,15 @@ describe("Monitoring", () => {
     );
 
     fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    fireEvent.focus(await screen.findByRole("button", { name: /Details/ }));
     const finding = await screen.findByTestId("release-finding");
     expect(finding.textContent).toBe(
       'Artist folder "The killer" may be misspelt; the catalogue says "The Killers"',
     );
     // The finding is a likely cause, not the run's verdict: the run's own
     // reason stays on screen beside it.
-    expect(screen.getByTestId("release-reason").getAttribute("title")).toBe(
-      "provider_incomplete",
-    );
+    expect(screen.getByTestId("release-code").textContent).toBe("provider_incomplete");
+    expect(screen.getByTestId("release-reason")).toBeTruthy();
   });
 
   // With no run reason the server sends the finding's own code; wording it a
@@ -194,6 +199,7 @@ describe("Monitoring", () => {
     );
 
     fireEvent.click(await screen.findByTestId("monitoring-tab-releases"));
+    fireEvent.focus(await screen.findByRole("button", { name: /Details/ }));
     await screen.findByTestId("release-finding");
     expect(screen.queryByTestId("release-reason")).toBeNull();
   });
@@ -277,6 +283,93 @@ describe("Monitoring", () => {
     await openReleases([conflicted]);
     fireEvent.click(screen.getByTestId(`release-resolve-${conflicted.path}`));
     expect(screen.queryByTestId("release-apply-ai-proposal")).toBeNull();
+  });
+
+  // The four actions are the whole decision: take the suggestion, try again
+  // later, fix it by hand, or call it done. Each must reach its own command.
+  it("accepts a held AI proposal straight from the row, as the run it was shown", async () => {
+    const applyAiProposal = vi.fn(async () => ({ tracksWritten: 1 }));
+    await openReleases([heldByAi], { applyAiProposal });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(applyAiProposal).toHaveBeenCalledWith(heldByAi.path, "run-7"));
+  });
+
+  it("opens the fix for an Accept on a finding instead of changing anything", async () => {
+    const setAlbumArtist = vi.fn(async () => ({ tracksWritten: 1 }));
+    await openReleases([conflicted], { setAlbumArtist });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(screen.getByTestId("release-resolve-panel")).toBeTruthy();
+    expect(setAlbumArtist).not.toHaveBeenCalled();
+  });
+
+  it("offers no Accept when nothing is proposed and nothing is fixable", async () => {
+    await openReleases([{ path: "/library/A/One", status: "needs_review", reason: "provider_incomplete" }]);
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("retries one album and says it is queued for the next pass", async () => {
+    const retryRelease = vi.fn(async () => ({}));
+    await openReleases([conflicted], { retryRelease });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(retryRelease).toHaveBeenCalledWith(conflicted.path));
+    expect(await screen.findByText(/next background pass/)).toBeTruthy();
+  });
+
+  it("marks a review done through the acknowledgement command", async () => {
+    const markReviewed = vi.fn(async () => ({}));
+    await openReleases([conflicted], { markReviewed });
+    fireEvent.click(screen.getByRole("button", { name: "Mark done" }));
+    await waitFor(() => expect(markReviewed).toHaveBeenCalledWith(conflicted.path));
+  });
+
+  it("opens the album for Edit tags, and hides it where albums cannot be opened", async () => {
+    const onOpenAlbum = vi.fn();
+    await openReleases([conflicted], { onOpenAlbum });
+    fireEvent.click(screen.getByRole("button", { name: "Edit tags" }));
+    expect(onOpenAlbum).toHaveBeenCalledWith(conflicted.path);
+    cleanup();
+    await openReleases([conflicted]);
+    expect(screen.queryByRole("button", { name: "Edit tags" })).toBeNull();
+  });
+
+  // The tooltip is the operator's whole basis for deciding, so it must be
+  // reachable without a mouse, say what each action does, and load the last
+  // run's evidence only once someone looks.
+  it("opens the details on focus with evidence loaded once, and closes on Escape", async () => {
+    const loadEvidence = vi.fn(async () => ({
+      path: heldByAi.path,
+      runId: "run-7",
+      evidence: { providerAttempts: [{ provider: "musicbrainz", status: "no_match" }] },
+    }));
+    await openReleases([heldByAi], { loadEvidence });
+    expect(loadEvidence).not.toHaveBeenCalled();
+    const trigger = screen.getByRole("button", { name: /Details/ });
+    fireEvent.focus(trigger);
+
+    const tip = await screen.findByRole("tooltip");
+    expect(trigger.getAttribute("aria-describedby")).toBe(tip.id);
+    expect(tip.textContent).toContain("AI guessed the tags");
+    expect(tip.textContent).toContain("78%");
+    expect(tip.textContent).toContain("Head Above Water");
+    expect(tip.textContent).toContain("Accept:");
+    expect(tip.textContent).toContain("Mark done:");
+    await waitFor(() => expect(tip.textContent).toContain("musicbrainz: no_match"));
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.focus(trigger);
+    await screen.findByRole("tooltip");
+    expect(loadEvidence).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the evidence cannot be loaded, rather than leaving the details empty", async () => {
+    const loadEvidence = vi.fn(async () => {
+      throw new Error("worker unavailable");
+    });
+    await openReleases([conflicted], { loadEvidence });
+    fireEvent.focus(screen.getByRole("button", { name: /Details/ }));
+    expect(await screen.findByText(/worker unavailable/)).toBeTruthy();
   });
 
   const misspelt = {
@@ -888,8 +981,10 @@ describe("Monitoring", () => {
       within(row).getByText("Album One").closest("td"),
     );
     expect(within(row).getByText("Needs review")).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Mark reviewed" })).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Mark done" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Edit tags" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(within(panel).queryByRole("columnheader", { name: "Path" })).toBeNull();
   });
 

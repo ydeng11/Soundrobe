@@ -151,4 +151,23 @@ describe("browser workspace state-token contract", () => {
       /\.sr-editor--inspector \.sr-editor__actions\s*\{[^}]*justify-content:\s*flex-end/s,
     );
   });
+
+  // The review details are the operator's basis for a decision, so their trigger
+  // needs the same hover and ring every control has, and their body only the
+  // palette: a literal colour here would drift from the reference.
+  it("styles the review details from tokens, with a hover and a focus ring", () => {
+    const rule = (selector: string) =>
+      web.match(new RegExp(`${selector.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
+    expect(rule(".sr-release-tip__trigger:hover")).toContain("var(--sr-hover)");
+    expect(rule(".sr-release-tip__trigger:focus-visible")).toContain("var(--sr-focus-ring)");
+    const body = rule(".sr-release-tip__body");
+    expect(body).toContain("var(--sr-surface)");
+    expect(body).toContain("var(--sr-border-strong)");
+    const css = [".sr-release-tip__trigger", ".sr-release-tip__body", ".sr-release-group"]
+      .map((selector) => rule(selector))
+      .join("")
+      // The shadow alpha is one of the two tolerated literals.
+      .replace(/box-shadow:[^;]*;/g, "");
+    expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i);
+  });
 });
