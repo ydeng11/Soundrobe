@@ -82,7 +82,15 @@ export const TRIGGER_LABEL: Record<BackgroundRunTrigger, string> = {
  * Plain-English wording for the reason codes the tagger records when an album
  * waits for review. Unknown codes fall back to the raw code in `reasonLabel`.
  */
-const REASON_LABEL: Record<string, string> = {
+export const REASON_LABEL: Record<string, string> = {
+  ai_genre_fill: "The AI filled in a missing genre",
+  acoustid_unavailable: "The audio-fingerprint service (AcoustID) was unavailable",
+  acoustid_incomplete: "The audio-fingerprint lookup (AcoustID) did not finish",
+  recording_readback_conflict: "A track read back differently from what was just written",
+  basic_tag_clear_conflict: "Your cleanup settings would clear tags the tagger needs",
+  ai_cancelled: "The AI request was cancelled before it finished",
+  ai_circuit_checkpoint_failed: "AI lookups were paused, but the pause could not be saved",
+  cancelled: "The run was cancelled before this album finished",
   verified_track_core: "Track titles/artists verified; edition unresolved",
   partial_collection: "Folder holds only part of the matched release",
   provider_incomplete: "Catalogue search did not finish; it can be resumed",
@@ -155,6 +163,142 @@ const LAYOUT_REASONS = new Set([
 /** Whether a reason code only names a layout finding's kind. */
 export function isLayoutReason(code: string): boolean {
   return LAYOUT_REASONS.has(code);
+}
+
+export type ReviewGroupId =
+  | "ai_guess"
+  | "folder"
+  | "edition"
+  | "mismatch"
+  | "not_found"
+  | "unfinished"
+  | "ai_setup"
+  | "other";
+
+export type ReviewAction = "accept" | "retry" | "edit" | "done";
+
+export interface ReviewGroup {
+  id: ReviewGroupId;
+  /** The row label. */
+  title: string;
+  /** One plain sentence: what happened. */
+  summary: string;
+  /** One plain sentence: what usually fixes it. */
+  advice: string;
+  codes: readonly string[];
+}
+
+/**
+ * What the operator sees in place of the tagger's reason codes: seven plain
+ * groups and a catch-all. The codes stay the tagger's vocabulary; this is the
+ * only place that maps them, so a new code is one line here.
+ */
+export const REVIEW_GROUPS: readonly ReviewGroup[] = [
+  {
+    id: "ai_guess",
+    title: "AI guessed the tags. Check them",
+    summary: "No catalogue matched this album, so the AI suggested values from the file names and existing tags.",
+    advice: "Read the suggested titles and artists. Accept them if they are right, or edit the tags yourself.",
+    codes: ["ai_fallback", "ai_genre_fill"],
+  },
+  {
+    id: "folder",
+    title: "Folder may be in the wrong place",
+    summary: "The album's folder does not match the artist named in its tags or in the catalogue.",
+    advice: "Accept to see the fix, which moves the folder or sets the album artist only after you approve it.",
+    codes: ["artist_folder_misspelt", "compilation_in_artist_folder", "album_artist_conflict", "unplaceable_path"],
+  },
+  {
+    id: "edition",
+    title: "Not sure which version of the album this is",
+    summary: "The album matches the catalogue, but more than one edition fits or the folder holds only part of it.",
+    advice: "Open the album and check the track list against the edition you own, then mark it done.",
+    codes: ["ambiguous_edition", "edition_unresolved", "verified_track_core", "partial_collection", "provider_left_gaps"],
+  },
+  {
+    id: "mismatch",
+    title: "Track details don't agree",
+    summary: "The tags in the files and the catalogue (or the AI) name different recordings or credits.",
+    advice: "Compare the track titles and artists, then correct the tags by hand.",
+    codes: [
+      "recording_conflict",
+      "recording_identity",
+      "duplicate_metadata_conflict",
+      "provider_credit_conflict",
+      "recording_readback_conflict",
+      "basic_tag_clear_conflict",
+      "ai_version_conflict",
+    ],
+  },
+  {
+    id: "not_found",
+    title: "Couldn't find this album online",
+    summary: "No catalogue release matched this album, or its tracks lack the details needed to look it up.",
+    advice: "Edit the album and artist tags so the lookup can find it, or mark it as unofficial if no catalogue lists it.",
+    codes: ["no_release_match", "missing_identity"],
+  },
+  {
+    id: "unfinished",
+    title: "Lookup didn't finish",
+    summary: "A catalogue, the audio-fingerprint service or the AI did not answer in time, so the album was left half done.",
+    advice: "Retry. It is queued for the next background pass and usually finishes once the service answers.",
+    codes: [
+      "provider_incomplete",
+      "provider_retryable",
+      "provider_retry_scheduled",
+      "provider_retry_exhausted",
+      "provider_unavailable",
+      "interrupted_checkpoint",
+      "discovery_budget_limited",
+      "acoustid_unavailable",
+      "acoustid_incomplete",
+      "ai_failed",
+      "ai_timeout",
+      "ai_truncated",
+      "ai_malformed",
+      "ai_validation_failed",
+      "ai_cancelled",
+      "cancelled",
+    ],
+  },
+  {
+    id: "ai_setup",
+    title: "AI isn't set up",
+    summary: "The AI step could not run because no API key is set, its credit ran out, or it was paused after failures.",
+    advice: "Fix the AI settings or credit, then retry the album.",
+    codes: ["ai_not_configured", "ai_payment_required", "ai_circuit_open", "ai_circuit_checkpoint_failed"],
+  },
+  {
+    id: "other",
+    title: "Needs a look",
+    summary: "The tagger left this album for you with a reason this page does not have a plain name for.",
+    advice: "Open the album to see what is wrong. The reason code below is what to quote when asking for help.",
+    codes: [],
+  },
+];
+
+const GROUP_OF_CODE = new Map(REVIEW_GROUPS.flatMap((group) => group.codes.map((code) => [code, group] as const)));
+
+/** The group a reason code belongs to; an unknown or absent code is "other". */
+export function reviewGroupOf(code: string | undefined): ReviewGroup {
+  return (code && GROUP_OF_CODE.get(code)) || REVIEW_GROUPS[REVIEW_GROUPS.length - 1];
+}
+
+/**
+ * The actions an album waiting on review offers, in button order. Accept only
+ * appears when there is something concrete to accept: a held AI proposal, or a
+ * layout finding that has a fix to preview.
+ */
+export function reviewActions(release: MonitoredRelease, canEdit: boolean): ReviewAction[] {
+  if (release.status !== "needs_review") return [];
+  const fixable =
+    release.finding !== undefined && release.finding.kind !== "unplaceablePath";
+  const actions: ReviewAction[] = [];
+  if (release.proposal || fixable) actions.push("accept");
+  actions.push("retry");
+  if (canEdit) actions.push("edit");
+  actions.push("done");
+  return actions;
 }
 
 /** The label for a worker reason code, or the code itself when it has none. */

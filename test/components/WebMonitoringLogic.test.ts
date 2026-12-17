@@ -27,6 +27,10 @@ import {
   findingLabel,
   reasonLabel,
   relativeTime,
+  REASON_LABEL,
+  REVIEW_GROUPS,
+  reviewActions,
+  reviewGroupOf,
 } from "../../src/web/monitoring";
 
 const release = (path: string, status: MonitoredRelease["status"]): MonitoredRelease => ({
@@ -413,6 +417,79 @@ describe("reasonLabel", () => {
     ]) {
       expect(reasonLabel(code)).not.toBe(code);
     }
+  });
+});
+
+// Forty reason codes are the tagger's vocabulary, not the operator's. Seven
+// plain groups are what the operator sees, so a code that falls through to
+// "other" is one nobody wrote a sentence for.
+describe("review groups", () => {
+  it("places every worded reason code in a group other than 'other'", () => {
+    for (const code of Object.keys(REASON_LABEL)) {
+      expect(reviewGroupOf(code).id, code).not.toBe("other");
+    }
+  });
+
+  it("lists each code in exactly one group", () => {
+    const all = REVIEW_GROUPS.flatMap((group) => group.codes);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it("sends a code it does not know to 'other', and an absent code too", () => {
+    expect(reviewGroupOf("brand_new_code").id).toBe("other");
+    expect(reviewGroupOf(undefined).id).toBe("other");
+  });
+
+  it("gives each group a title, a summary and advice an operator can read", () => {
+    for (const group of REVIEW_GROUPS) {
+      expect(group.title).not.toMatch(/_/);
+      expect(group.summary.length).toBeGreaterThan(10);
+      expect(group.advice.length).toBeGreaterThan(10);
+    }
+    expect(REVIEW_GROUPS).toHaveLength(8);
+  });
+
+  it("words the codes the first label pass missed", () => {
+    for (const code of [
+      "ai_genre_fill",
+      "acoustid_unavailable",
+      "acoustid_incomplete",
+      "recording_readback_conflict",
+      "basic_tag_clear_conflict",
+      "ai_cancelled",
+      "ai_circuit_checkpoint_failed",
+      "cancelled",
+    ]) {
+      expect(reasonLabel(code), code).not.toBe(code);
+    }
+  });
+});
+
+describe("reviewActions", () => {
+  const review = (extra: Partial<MonitoredRelease> = {}): MonitoredRelease => ({
+    path: "/library/A/B",
+    status: "needs_review",
+    reason: "provider_incomplete",
+    ...extra,
+  });
+  const proposal = { runId: "r", confidence: 0.6, tracks: [] };
+
+  // Accept means "write what is proposed". With nothing proposed there is
+  // nothing to accept, and a button that does nothing misleads.
+  it("offers Accept only when there is a proposal or a fixable finding", () => {
+    expect(reviewActions(review(), true)).toEqual(["retry", "edit", "done"]);
+    expect(reviewActions(review({ proposal }), true)).toEqual(["accept", "retry", "edit", "done"]);
+    const misspelt = { kind: "artistFolderMisspelt" as const, folder: "a", providerArtist: "b" };
+    expect(reviewActions(review({ finding: misspelt }), true)).toContain("accept");
+    expect(reviewActions(review({ finding: { kind: "unplaceablePath" } }), true)).not.toContain("accept");
+  });
+
+  it("leaves out Edit tags when the album cannot be opened here", () => {
+    expect(reviewActions(review(), false)).toEqual(["retry", "done"]);
+  });
+
+  it("offers nothing for an album that is not waiting on review", () => {
+    expect(reviewActions({ path: "/a", status: "healthy" }, true)).toEqual([]);
   });
 });
 
