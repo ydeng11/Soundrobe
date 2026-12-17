@@ -8616,4 +8616,19 @@ mod tests {
         assert_eq!(read_track_metadata(&path).unwrap().remixers, ["X"]);
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn nul_separated_txxx_lists_read_as_separate_values() {
+        for name in ["minimal.mp3", "minimal.wav"] {
+            let (root, path) = copy_to_temp(&media_fixture(name), name);
+            let rows = ["DJ One", "DJ Two"].map(|value| ExtraTagUpdate { key: "REMIXER".into(), value: value.into() });
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(read_track_metadata(&path).unwrap().remixers, ["DJ One", "DJ Two"], "{name}");
+
+            let title = serde_json::from_value::<TrackPatch>(serde_json::json!({"title": "Edited"})).unwrap();
+            write_track_dispatch(&path, &title).unwrap();
+            assert_eq!(read_track_metadata(&path).unwrap().remixers, ["DJ One", "DJ Two"], "{name}: unrelated edit");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 }
