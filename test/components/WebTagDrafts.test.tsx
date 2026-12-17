@@ -103,7 +103,8 @@ describe("useTagDrafts", () => {
     act(() => result.current.setShared(["/a", "/b"], "genre", "Jazz"));
     await act(() => result.current.save());
     expect(Object.keys(result.current.drafts)).toEqual(["/b"]);
-    expect(result.current.outcome).toEqual({ state: "failed", count: 1, reason: "locked" });
+    // The reason names the file, since several files can fail in one save.
+    expect(result.current.outcome).toEqual({ state: "failed", count: 1, reason: "b: locked" });
   });
 
   it("cancel discards every draft and the failure that came with it", async () => {

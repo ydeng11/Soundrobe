@@ -9,6 +9,7 @@
 
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
+import { fileNameOf } from "./columns";
 import { keyFieldPatch, readKeyField, type KeyField } from "./tags";
 
 export type TagDraft = Partial<Record<KeyField, string>>;
@@ -114,6 +115,7 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
     try {
       const response = await api.writeTracks(updates);
       const failed = new Map(response.failures.map((failure) => [failure.path, failure.error]));
+      const first = response.failures[0];
       onWritten(response.tracks);
       setDrafts((current) => {
         const copy = { ...current };
@@ -133,7 +135,7 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
       }));
       setOutcome(
         failed.size > 0
-          ? { state: "failed", count: failed.size, reason: [...failed.values()][0] ?? "" }
+          ? { state: "failed", count: failed.size, reason: `${fileNameOf(first.path)}: ${first.error}` }
           : { state: "saved", count: updates.length },
       );
     } catch (error) {

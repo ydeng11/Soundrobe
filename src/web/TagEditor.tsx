@@ -107,10 +107,13 @@ export function TagEditor({
     } else if (event.key === "Escape") {
       event.preventDefault();
       const touched = tracks.filter((track) => drafts.drafts[track.path]?.[key] !== undefined);
+      // An enclosing drawer closes on Escape; undoing a field or leaving for the table is not that.
       if (touched.length > 0) {
+        event.stopPropagation();
         for (const track of touched) drafts.setField(track.path, key, readKeyField(track, key));
-      } else {
-        onReturnToTable?.();
+      } else if (onReturnToTable) {
+        event.stopPropagation();
+        onReturnToTable();
       }
     }
   };
