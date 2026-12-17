@@ -10,7 +10,7 @@
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
 import { fileNameOf } from "./columns";
-import { keyFieldPatch, readKeyField, type KeyField } from "./tags";
+import { FIELD_LABEL, invalidNumberField, keyFieldPatch, readKeyField, type KeyField } from "./tags";
 
 export type TagDraft = Partial<Record<KeyField, string>>;
 export type SaveResult = { state: "saved" } | { state: "failed"; reason: string };
@@ -105,6 +105,14 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
 
   const save = React.useCallback(async () => {
     if (savingRef.current) return;
+    const invalid = Object.entries(drafts)
+      .filter(([path]) => byPath.has(path))
+      .map(([, draft]) => invalidNumberField(draft))
+      .filter((key): key is KeyField => key !== null);
+    if (invalid.length > 0) {
+      setOutcome({ state: "failed", count: invalid.length, reason: `${FIELD_LABEL[invalid[0]]} must be a whole number.` });
+      return;
+    }
     const updates = Object.entries(drafts)
       .filter(([path]) => byPath.has(path))
       .map(([path, draft]) => ({ path, fields: keyFieldPatch(draft, byPath.get(path)!) }));

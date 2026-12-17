@@ -56,9 +56,22 @@ export function otherArtists(track: TrackData): string[] {
 }
 
 /**
+ * The first number field in a draft that is neither blank nor a whole number.
+ * Saving must stop on it: the writer takes whole numbers only, and dropping
+ * the field while reporting success would lose the edit.
+ */
+export function invalidNumberField(draft: Partial<Record<KeyField, string>>): KeyField | null {
+  for (const key of ["trackNumber", "disc"] as const) {
+    const value = draft[key]?.trim();
+    if (value && !/^\d+$/.test(value)) return key;
+  }
+  return null;
+}
+
+/**
  * The write payload for the fields a draft touched. The lead artist is
- * replaced in place, so guests and remixers keep their credits. A number that
- * does not parse is left out rather than written as a guess.
+ * replaced in place, so guests and remixers keep their credits. Callers check
+ * `invalidNumberField` first.
  */
 export function keyFieldPatch(
   draft: Partial<Record<KeyField, string>>,
@@ -68,9 +81,7 @@ export function keyFieldPatch(
   for (const [key, value] of Object.entries(draft) as Array<[KeyField, string]>) {
     const trimmed = value.trim();
     if (key === "trackNumber" || key === "disc") {
-      const number = trimmed ? Number(trimmed) : null;
-      if (number !== null && !Number.isFinite(number)) continue;
-      patch[key === "disc" ? "discNumber" : "trackNumber"] = number;
+      patch[key === "disc" ? "discNumber" : "trackNumber"] = trimmed ? Number(trimmed) : null;
     } else if (key === "artists") {
       patch.artists = trimmed ? [trimmed, ...otherArtists(track)] : otherArtists(track);
     } else if (key === "albumArtist") {

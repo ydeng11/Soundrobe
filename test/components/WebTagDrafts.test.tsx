@@ -57,6 +57,16 @@ describe("useTagDrafts", () => {
     expect(result.current.value("/a", "album")).toBe("One");
   });
 
+  it("refuses to save a track number that is not a whole number, and keeps the draft", async () => {
+    // Writing nothing while reporting "saved" would silently throw the person's edit away.
+    const { result, writeTracks } = setup();
+    act(() => result.current.setField("/a", "trackNumber", "3b"));
+    await act(() => result.current.save());
+    expect(writeTracks).not.toHaveBeenCalled();
+    expect(result.current.outcome).toEqual({ state: "failed", count: 1, reason: "Track must be a whole number." });
+    expect(result.current.drafts["/a"]).toEqual({ trackNumber: "3b" });
+  });
+
   it("keeps guest credits when the lead artist is edited", async () => {
     const { result, writeTracks } = setup();
     act(() => result.current.setField("/a", "artists", "New Lead"));

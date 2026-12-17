@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
 import {
   fileTagsOf,
+  invalidNumberField,
   keyFieldPatch,
   newRow,
   planWrites,
@@ -79,10 +80,13 @@ describe("keyFieldPatch", () => {
     });
   });
 
-  it("parses numbers and leaves out a value that is not one", () => {
+  it("parses whole numbers, and flags any other value so save can stop on it", () => {
     const t = track("/a.flac");
     expect(keyFieldPatch({ trackNumber: "7", disc: "2" }, t)).toEqual({ trackNumber: 7, discNumber: 2 });
-    expect(keyFieldPatch({ trackNumber: "seven" }, t)).toEqual({});
+    expect(keyFieldPatch({ trackNumber: "" }, t)).toEqual({ trackNumber: null });
+    expect(invalidNumberField({ trackNumber: "seven" })).toBe("trackNumber");
+    expect(invalidNumberField({ disc: "1.5" })).toBe("disc");
+    expect(invalidNumberField({ trackNumber: " 7 ", disc: "" })).toBeNull();
   });
 
   it("reads the lead artist and the album artist fallbacks the table shows", () => {

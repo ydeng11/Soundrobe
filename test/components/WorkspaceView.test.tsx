@@ -606,6 +606,17 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     expect(screen.getByText("2 tracks selected")).toBeTruthy();
   });
 
+  it("names the disc from the album's rows, not the disc total, which files often leave blank", async () => {
+    // "Select all tracks" here would select only one disc of a two-disc album.
+    setup([
+      withDisc(`${rootPath}/101.mp3`, "D1 T1", 1, { discTotal: null }),
+      withDisc(`${rootPath}/201.mp3`, "D2 T1", 2, { discTotal: null }),
+    ]);
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
+    expect(await screen.findByRole("menuitem", { name: /Select all of disc 2/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /Select all tracks/ })).toBeNull();
+  });
+
   it("labels the same action Select all tracks when the album has one disc", async () => {
     setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")]);
     fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));

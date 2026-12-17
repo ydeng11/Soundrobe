@@ -397,8 +397,6 @@ export function WorkspaceView({
   );
 
   const selectedTrackPath = selectedPaths.length > 0 ? selectedPaths[selectedPaths.length - 1] : null;
-  const selectedTrack =
-    directory?.tracks.find((track) => track.path === selectedTrackPath) ?? null;
   const directoryTracks = directory?.tracks ?? [];
   const mergeWritten = React.useCallback((updated: TrackData[]) => {
     if (updated.length === 0) return;
@@ -612,11 +610,14 @@ export function WorkspaceView({
       });
     }
     const disc = menuTrack.discNumber ?? 1;
-    const discPaths = displayedTracks
-      .filter((track) => track.album === menuTrack.album && (track.discNumber ?? 1) === disc)
+    const albumTracks = displayedTracks.filter((track) => track.album === menuTrack.album);
+    const discPaths = albumTracks
+      .filter((track) => (track.discNumber ?? 1) === disc)
       .map((track) => track.path);
+    // Count the discs on screen: many files leave the disc total blank.
+    const discCount = new Set(albumTracks.map((track) => track.discNumber ?? 1)).size;
     menuItems.push({
-      label: (menuTrack.discTotal ?? 1) > 1 ? `Select all of disc ${disc}` : "Select all tracks",
+      label: discCount > 1 ? `Select all of disc ${disc}` : "Select all tracks",
       hint: String(discPaths.length),
       onSelect: () => {
         setSelectedPaths(discPaths);
