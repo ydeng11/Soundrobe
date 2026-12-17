@@ -101,11 +101,12 @@ describe("browser workspace state-token contract", () => {
   });
 
   // The editor is the place a save is pressed, so on a scrolling phone page it must stay in
-  // reach with its Save and Cancel inside it, and carry the shadow that lifts it off the rows.
+  // reach with its Save and Cancel inside it, and carry the shadow that lifts it off the rows. The shadow falls upward, onto the rows
+  // above; a downward one lands off screen.
   it("keeps the tag editor and its Save row reachable while the mobile workspace scrolls", () => {
     const mobile = web.slice(web.lastIndexOf("@media (max-width: 900px) {", web.indexOf(".sr-work > .sr-inspector {\n    position: sticky")));
     expect(mobile).toMatch(
-      /\.sr-work > \.sr-inspector\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*max-height:\s*62vh[^}]*overflow-y:\s*auto[^}]*box-shadow:\s*0 8px 20px rgb\(0 0 0 \/ 0\.14\)/s,
+      /\.sr-work > \.sr-inspector\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*max-height:\s*62vh[^}]*overflow-y:\s*auto[^}]*box-shadow:\s*0 -8px 20px rgb\(0 0 0 \/ 0\.14\)/s,
     );
     expect(mobile).toMatch(/\.sr-work \.sr-tags__foot\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0/s);
     expect(web).toMatch(/\.sr-tags__foot\s*\{[^}]*background:\s*var\(--sr-surface\)/s);

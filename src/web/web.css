@@ -3128,7 +3128,7 @@
     z-index: 2;
     max-height: 62vh;
     overflow-y: auto;
-    box-shadow: 0 8px 20px rgb(0 0 0 / 0.14);
+    box-shadow: 0 -8px 20px rgb(0 0 0 / 0.14);
   }
 
   .sr-work > .sr-inspector[hidden] { display: none; }
