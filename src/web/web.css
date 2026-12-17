@@ -1133,7 +1133,7 @@
 }
 /* Details tooltip: a focusable trigger and a described-by body that opens on
    hover and focus. Ported from the settings page tooltip, tokens only. */
-.sr-release-tip { position: relative; display: inline-block; }
+.sr-release-tip { display: inline-block; }
 .sr-release-tip__trigger {
   padding: 0;
   border: 0;
@@ -1151,13 +1151,14 @@
   outline-offset: 2px;
 }
 .sr-release-tip__body {
-  position: absolute;
-  top: calc(100% + var(--sr-space-6));
-  left: 0;
+  /* Pinned to the window with geometry from placeTooltip: the table around it
+     scrolls, and an absolutely placed body would be clipped by it. */
+  position: fixed;
   z-index: 20;
   display: grid;
+  align-content: start;
   gap: var(--sr-space-6);
-  width: min(26rem, calc(100vw - 2 * var(--sr-gutter)));
+  overflow-y: auto;
   padding: var(--sr-space-10);
   border: 1px solid var(--sr-border-strong);
   border-radius: var(--sr-radius-xs);
@@ -1178,20 +1179,6 @@
   border-top: 1px solid var(--sr-border);
 }
 .sr-release-tip__code { color: var(--sr-text-muted); font-family: ui-monospace, monospace; }
-@media (max-width: 720px) {
-  /* The state column is narrow and mid-table, so the body spans the viewport
-     from where the trigger sits instead of running off the right edge. */
-  .sr-release-tip { position: static; }
-  .sr-release-tip__body {
-    position: fixed;
-    top: auto;
-    right: var(--sr-gutter);
-    left: var(--sr-gutter);
-    width: auto;
-    max-height: 60vh;
-    overflow-y: auto;
-  }
-}
 .sr-release-fixes {
   display: grid;
   gap: var(--sr-space-10);

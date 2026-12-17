@@ -18,6 +18,39 @@ import {
 
 const PROPOSED_TRACKS_SHOWN = 5;
 const EVIDENCE_LINES_SHOWN = 8;
+/** 26rem, the body's width wherever the window allows it. */
+const TIP_WIDTH = 416;
+const TIP_MARGIN = 12;
+const TIP_GAP = 6;
+/** Below the trigger is preferred while at least this much room remains. */
+const TIP_ROOM = 240;
+
+export interface TooltipPlace {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+}
+
+/**
+ * Where the details open, in window coordinates. The rows sit in a scrolling
+ * table that clips anything positioned inside it, so the body is pinned to the
+ * window: below the trigger, or above it when below has less room, and never
+ * past either edge.
+ */
+export function placeTooltip(
+  trigger: { top: number; bottom: number; left: number },
+  viewport: { width: number; height: number },
+): TooltipPlace {
+  const width = Math.min(TIP_WIDTH, viewport.width - 2 * TIP_MARGIN);
+  const left = Math.max(TIP_MARGIN, Math.min(trigger.left, viewport.width - TIP_MARGIN - width));
+  const below = viewport.height - trigger.bottom - TIP_GAP - TIP_MARGIN;
+  const above = trigger.top - TIP_GAP - TIP_MARGIN;
+  return below >= TIP_ROOM || below >= above
+    ? { top: trigger.bottom + TIP_GAP, left, width, maxHeight: below }
+    : { bottom: viewport.height - trigger.top + TIP_GAP, left, width, maxHeight: above };
+}
 
 /** What each action does, in the words the operator will see on its button. */
 function actionLine(action: ReviewAction, release: MonitoredRelease): string {
@@ -48,13 +81,34 @@ export function ReleaseReviewDetails({
   loadLines: (path: string) => Promise<string[]>;
 }) {
   const group = reviewGroupOf(release.reason);
-  const [open, setOpen] = React.useState(false);
+  const [place, setPlace] = React.useState<TooltipPlace | null>(null);
+  const open = place !== null;
   const [evidence, setEvidence] = React.useState<EvidenceState>(null);
   const requested = React.useRef(false);
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const body = React.useRef<HTMLSpanElement>(null);
   const tooltipId = React.useId();
 
+  // A pinned body would stay put while its row scrolls away, so scrolling
+  // closes it; scrolling the body's own overflow does not.
+  React.useEffect(() => {
+    if (!open) return;
+    const close = (event: Event) => {
+      if (event.target instanceof Node && body.current?.contains(event.target)) return;
+      setPlace(null);
+    };
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
   const show = () => {
-    setOpen(true);
+    const rect = trigger.current?.getBoundingClientRect();
+    if (!rect) return;
+    setPlace(placeTooltip(rect, { width: window.innerWidth, height: window.innerHeight }));
     if (requested.current) return;
     requested.current = true;
     loadLines(release.path).then(
@@ -78,23 +132,24 @@ export function ReleaseReviewDetails({
       <span
         className="sr-release-tip"
         onMouseEnter={show}
-        onMouseLeave={() => setOpen(false)}
+        onMouseLeave={() => setPlace(null)}
       >
         <button
+          ref={trigger}
           type="button"
           className="sr-release-tip__trigger"
           aria-describedby={open ? tooltipId : undefined}
           onFocus={show}
-          onBlur={() => setOpen(false)}
+          onBlur={() => setPlace(null)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") setOpen(false);
+            if (event.key === "Escape") setPlace(null);
           }}
         >
           Details
           <span className="sr-sr-only"> about {group.title}</span>
         </button>
-        {open && (
-          <span id={tooltipId} role="tooltip" className="sr-release-tip__body">
+        {place && (
+          <span ref={body} id={tooltipId} role="tooltip" className="sr-release-tip__body" style={place}>
             <strong className="sr-release-tip__title">{group.title}</strong>
             <span>{group.summary}</span>
             <span>{group.advice}</span>

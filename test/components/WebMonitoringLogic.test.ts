@@ -8,6 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { placeTooltip } from "../../src/web/ReleaseReview";
 import type { BackgroundRun, MonitoredRelease } from "../../src/shared/web-adapter";
 import {
   describeMove,
@@ -503,5 +504,34 @@ describe("describeMove", () => {
     expect(describeMove({ from: "/m/Lib/Moby/Cafe Mix", to: "/m/Lib/Compilations/Cafe Mix" })).toBe(
       "Moby/Cafe Mix → Compilations/Cafe Mix",
     );
+  });
+});
+
+// The details sit inside a scrolling table, which clips anything positioned
+// inside it. The tooltip is pinned to the window instead, so where it opens
+// must keep all of it on screen: that is what these assert.
+describe("placeTooltip", () => {
+  const viewport = { width: 1920, height: 1080 };
+
+  it("opens below the trigger when there is room", () => {
+    const place = placeTooltip({ top: 300, bottom: 316, left: 900 }, viewport);
+    expect(place.top).toBeGreaterThan(316);
+    expect(place.bottom).toBeUndefined();
+    expect(place.maxHeight).toBeLessThanOrEqual(1080 - 316);
+  });
+
+  it("opens above a trigger near the bottom of the window", () => {
+    const place = placeTooltip({ top: 1000, bottom: 1016, left: 900 }, viewport);
+    expect(place.top).toBeUndefined();
+    expect(place.bottom).toBeGreaterThan(1080 - 1000);
+    expect(place.maxHeight).toBeLessThanOrEqual(1000);
+  });
+
+  it("never runs off the right edge or the left edge", () => {
+    const right = placeTooltip({ top: 300, bottom: 316, left: 1880 }, viewport);
+    expect(right.left + right.width).toBeLessThanOrEqual(1920);
+    const phone = placeTooltip({ top: 300, bottom: 316, left: 200 }, { width: 390, height: 844 });
+    expect(phone.left).toBeGreaterThanOrEqual(0);
+    expect(phone.left + phone.width).toBeLessThanOrEqual(390);
   });
 });

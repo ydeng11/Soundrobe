@@ -197,7 +197,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
   {
     id: "ai_guess",
     title: "AI guessed the tags. Check them",
-    summary: "No catalogue matched this album, so the AI suggested values from the file names and existing tags.",
+    summary: "The AI suggested values no catalogue confirmed: track titles and artists, or a missing genre.",
     advice: "Read the suggested titles and artists. Accept them if they are right, or edit the tags yourself.",
     codes: ["ai_fallback", "ai_genre_fill"],
   },

@@ -363,6 +363,20 @@ describe("Monitoring", () => {
     expect(loadEvidence).toHaveBeenCalledTimes(1);
   });
 
+  // The details are pinned to the window, so a page scroll would leave them
+  // floating over another row; reading a long body must not close it.
+  it("closes the details when the page scrolls, but not when the details scroll", async () => {
+    await openReleases([heldByAi]);
+    const trigger = screen.getByRole("button", { name: /Details/ });
+    fireEvent.focus(trigger);
+    const tip = await screen.findByRole("tooltip");
+
+    fireEvent.scroll(tip);
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+    fireEvent.scroll(window);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("says so when the evidence cannot be loaded, rather than leaving the details empty", async () => {
     const loadEvidence = vi.fn(async () => {
       throw new Error("worker unavailable");
