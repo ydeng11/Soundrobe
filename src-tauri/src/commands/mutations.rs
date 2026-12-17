@@ -3,7 +3,8 @@
 
 use crate::commands::lyrics::{is_lyrics_alias, LyricsDocument};
 use crate::commands::tracks::{
-    id3_user_text_values, read_track_metadata, strip_wav_padding, unreadable_track_data, TrackData,
+    id3_user_text_values, read_track_metadata, split_list_values, strip_wav_padding,
+    unreadable_track_data, TrackData,
 };
 use crate::error::ApiError;
 #[cfg(all(test, unix))]
@@ -3743,19 +3744,7 @@ fn preserve_omitted_list(
     if !matches!(patch, Patch::Omitted) {
         return;
     }
-    let values = id3_user_text_values(path, description);
-    if !values.is_empty() {
-        let joined = values.join(";");
-        // Keep an already complete frame in place during unrelated edits.
-        // Reconstruction is only needed when parsing lost plural values.
-        if user_text_descriptions(tag, description) == [description]
-            && tag.get_user_text(description) == Some(joined.as_str())
-        {
-            return;
-        }
-        remove_user_text_variants(tag, description);
-        tag.insert_user_text(description.to_string(), joined);
-    }
+    restore_list_frame(tag, description, id3_user_text_values(path, description));
 }
 
 /// Preserve plural values already present in a parsed ID3 tag. WAV writers
@@ -3774,22 +3763,35 @@ fn preserve_omitted_list_from_tag(
     for frame in &*tag {
         if let Frame::UserText(frame) = frame {
             if frame.description.eq_ignore_ascii_case(description) {
-                values.extend(
-                    frame
-                        .content
-                        .split([';', '\0'])
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(ToOwned::to_owned),
-                );
+                values.extend(split_list_values(&frame.content));
             }
         }
     }
-    if values.is_empty() {
+    restore_list_frame(tag, description, values);
+}
+
+fn restore_list_frame(tag: &mut Id3v2Tag, description: &str, values: Vec<String>) {
+    if values.is_empty()
+        || sole_user_text(tag, description)
+            .is_some_and(|content| split_list_values(content) == values)
+    {
         return;
     }
     remove_user_text_variants(tag, description);
     tag.insert_user_text(description.to_string(), values.join(";"));
+}
+
+fn sole_user_text<'a>(tag: &'a Id3v2Tag, description: &str) -> Option<&'a str> {
+    let mut frames = tag.into_iter().filter_map(|frame| match frame {
+        Frame::UserText(frame) if frame.description.eq_ignore_ascii_case(description) => {
+            Some(frame)
+        }
+        _ => None,
+    });
+    match (frames.next(), frames.next()) {
+        (Some(frame), None) if frame.description == description => Some(&frame.content),
+        _ => None,
+    }
 }
 
 fn user_text_descriptions(tag: &Id3v2Tag, description: &str) -> Vec<String> {
@@ -8623,10 +8625,22 @@ mod tests {
             let (root, path) = copy_to_temp(&media_fixture(name), name);
             let rows = ["DJ One", "DJ Two"].map(|value| ExtraTagUpdate { key: "REMIXER".into(), value: value.into() });
             write_extra_tags_dispatch(&path, &rows).unwrap();
+            let stored_remixer = || {
+                let bytes = fs::read(&path).unwrap();
+                let options = ParseOptions::new().read_properties(false);
+                let tag = if name.ends_with(".wav") {
+                    WavFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
+                } else {
+                    MpegFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
+                };
+                tag.unwrap().get_user_text("REMIXER").map(ToOwned::to_owned)
+            };
+            assert_eq!(stored_remixer().as_deref(), Some("DJ One\0DJ Two"), "{name}: seed stores one NUL-separated frame");
             assert_eq!(read_track_metadata(&path).unwrap().remixers, ["DJ One", "DJ Two"], "{name}");
 
             let title = serde_json::from_value::<TrackPatch>(serde_json::json!({"title": "Edited"})).unwrap();
             write_track_dispatch(&path, &title).unwrap();
+            assert_eq!(stored_remixer().as_deref(), Some("DJ One\0DJ Two"), "{name}: an unrelated edit keeps the list frame as written");
             assert_eq!(read_track_metadata(&path).unwrap().remixers, ["DJ One", "DJ Two"], "{name}: unrelated edit");
             fs::remove_dir_all(root).unwrap();
         }

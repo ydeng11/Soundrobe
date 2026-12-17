@@ -1392,19 +1392,21 @@ fn id3_user_text_values_at(data: &[u8], start: usize, wanted: &str) -> Vec<Strin
         if id == b"TXXX" {
             if let Some((description, value)) = decode_txxx(&data[body_start..body_end]) {
                 if description.eq_ignore_ascii_case(wanted) {
-                    values.extend(
-                        value
-                            .split([';', '\0'])
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                            .map(ToOwned::to_owned),
-                    );
+                    values.extend(split_list_values(&value));
                 }
             }
         }
         offset = body_end;
     }
     values
+}
+
+pub(crate) fn split_list_values(text: &str) -> Vec<String> {
+    text.split([';', '\0'])
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 pub(super) fn syncsafe_u32(bytes: &[u8]) -> Option<u32> {
