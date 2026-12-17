@@ -20,6 +20,7 @@ import { OperationLogView } from "./OperationLogView";
 import { TechnicalRow } from "./TechnicalRow";
 import { albumNameOf } from "./review";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
+import { AlbumEditDialog, type AlbumEditDialogProps } from "./AlbumEditDialog";
 import {
   LOG_LEVEL_LABEL,
   LOG_LEVEL_ORDER,
@@ -125,6 +126,8 @@ export interface MonitoringViewProps {
    * attention; without this it could only describe the problem.
    */
   onOpenAlbum?: (path: string) => void;
+  /** Reads and writes the album the Edit tags dialog opens. Defaults to `window.api`. */
+  api?: AlbumEditDialogProps["api"];
   onOpenSettings?: () => void;
   /** Poll interval; 0 disables polling (used by tests). */
   refreshMs?: number;
@@ -385,10 +388,12 @@ export function MonitoringView({
   loadTasks = defaultLoadTasks,
   cancelTask = defaultCancelTask,
   onOpenAlbum,
+  api = window.api,
   onOpenSettings,
   refreshMs = 5000,
   tickMs = 1000,
 }: MonitoringViewProps) {
+  const [editingPath, setEditingPath] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<MonitoringStatus | null>(null);
   const [releases, setReleases] = React.useState<MonitoredRelease[]>([]);
   const [missingFolders, setMissingFolders] = React.useState(0);
@@ -1102,7 +1107,7 @@ export function MonitoringView({
                               {release.status === "needs_review" && (
                                 <ReleaseReviewDetails
                                   release={release}
-                                  actions={reviewActions(release, Boolean(onOpenAlbum))}
+                                  actions={reviewActions(release)}
                                   loadLines={() => loadEvidenceLines(release)}
                                 />
                               )}
@@ -1111,7 +1116,7 @@ export function MonitoringView({
                               <td className="sr-release-actions">
                                 <div>
                                   {release.status === "needs_review" &&
-                                    reviewActions(release, Boolean(onOpenAlbum)).map((action) => (
+                                    reviewActions(release).map((action) => (
                                       <button
                                         key={action}
                                         type="button"
@@ -1121,7 +1126,7 @@ export function MonitoringView({
                                         onClick={() => {
                                           if (action === "accept") handleAccept(release);
                                           else if (action === "retry") void handleRetryRelease(release.path);
-                                          else if (action === "edit") onOpenAlbum?.(release.path);
+                                          else if (action === "edit") setEditingPath(release.path);
                                           else void handleMarkReviewed(release.path);
                                         }}
                                       >
@@ -1339,6 +1344,9 @@ export function MonitoringView({
             )}
           </section>
         </div>
+      )}
+      {editingPath && (
+        <AlbumEditDialog albumPath={editingPath} api={api} onClose={() => setEditingPath(null)} />
       )}
     </div>
   );

@@ -478,19 +478,21 @@ describe("reviewActions", () => {
   // Accept means "write what is proposed". With nothing proposed there is
   // nothing to accept, and a button that does nothing misleads.
   it("offers Accept only when there is a proposal or a fixable finding", () => {
-    expect(reviewActions(review(), true)).toEqual(["retry", "edit", "done"]);
-    expect(reviewActions(review({ proposal }), true)).toEqual(["accept", "retry", "edit", "done"]);
+    expect(reviewActions(review())).toEqual(["retry", "edit", "done"]);
+    expect(reviewActions(review({ proposal }))).toEqual(["accept", "retry", "edit", "done"]);
     const misspelt = { kind: "artistFolderMisspelt" as const, folder: "a", providerArtist: "b" };
-    expect(reviewActions(review({ finding: misspelt }), true)).toContain("accept");
-    expect(reviewActions(review({ finding: { kind: "unplaceablePath" } }), true)).not.toContain("accept");
+    expect(reviewActions(review({ finding: misspelt }))).toContain("accept");
+    expect(reviewActions(review({ finding: { kind: "unplaceablePath" } }))).not.toContain("accept");
   });
 
-  it("leaves out Edit tags when the album cannot be opened here", () => {
-    expect(reviewActions(review(), false)).toEqual(["retry", "done"]);
+  // Edit tags opens the album dialog, which does not depend on navigating
+  // anywhere, so it is offered for every review.
+  it("always offers Edit tags for a review", () => {
+    expect(reviewActions(review())).toContain("edit");
   });
 
   it("offers nothing for an album that is not waiting on review", () => {
-    expect(reviewActions({ path: "/a", status: "healthy" }, true)).toEqual([]);
+    expect(reviewActions({ path: "/a", status: "healthy" })).toEqual([]);
   });
 });
 

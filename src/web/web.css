@@ -1335,6 +1335,95 @@
   max-height: calc(100vh - 96px);
 }
 
+/* The album editor is a workspace of its own: table beside editor, so it takes
+   the viewport rather than a column of it. */
+.sr-drawer--full {
+  width: min(1280px, 100%);
+  height: calc(100vh - 96px);
+  overflow: hidden;
+}
+
+.sr-album-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(var(--sr-workspace-inspector-min-w), var(--sr-workspace-inspector-max-w));
+  gap: var(--sr-gutter);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sr-album-edit__main,
+.sr-album-edit__editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+}
+
+.sr-album-edit__main {
+  overflow: auto;
+}
+
+.sr-album-edit__editor {
+  overflow-y: auto;
+}
+
+.sr-album-edit__table {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sr-album-edit__metadata {
+  flex: none;
+  border-top: 1px solid var(--sr-border);
+  padding: var(--sr-space-6) var(--sr-gutter);
+}
+
+.sr-album-edit__metadata > summary {
+  cursor: pointer;
+  font-weight: var(--sr-fw-medium);
+}
+
+.sr-album-edit__metadata > summary:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-metadata .sr-table-wrap {
+  max-height: 40vh;
+}
+
+.sr-metadata__table {
+  table-layout: auto;
+  width: max-content;
+  min-width: 100%;
+}
+
+.sr-metadata__table th,
+.sr-metadata__table td {
+  white-space: nowrap;
+  padding: 0 8px;
+}
+
+@media (max-width: 900px) {
+  .sr-drawer--full {
+    height: auto;
+    overflow: auto;
+  }
+
+  .sr-album-edit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sr-album-edit__main,
+  .sr-album-edit__editor {
+    overflow: visible;
+  }
+}
+
 .sr-search-flow {
   display: flex;
   flex-direction: column;

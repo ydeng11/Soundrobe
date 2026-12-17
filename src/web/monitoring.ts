@@ -289,14 +289,14 @@ export function reviewGroupOf(code: string | undefined): ReviewGroup {
  * appears when there is something concrete to accept: a held AI proposal, or a
  * layout finding that has a fix to preview.
  */
-export function reviewActions(release: MonitoredRelease, canEdit: boolean): ReviewAction[] {
+export function reviewActions(release: MonitoredRelease): ReviewAction[] {
   if (release.status !== "needs_review") return [];
   const fixable =
     release.finding !== undefined && release.finding.kind !== "unplaceablePath";
   const actions: ReviewAction[] = [];
   if (release.proposal || fixable) actions.push("accept");
   actions.push("retry");
-  if (canEdit) actions.push("edit");
+  actions.push("edit");
   actions.push("done");
   return actions;
 }

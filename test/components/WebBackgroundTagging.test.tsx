@@ -17,6 +17,7 @@ import { SettingsView, SCHEDULE_PRESETS } from "../../src/web/SettingsView";
 import { WorkspaceSettingsDrawer } from "../../src/web/WorkspaceSettingsDrawer";
 import { TrackTable } from "../../src/web/TrackTable";
 import { WebShell } from "../../src/web/WebShell";
+import { albumNameOf } from "../../src/web/review";
 import type {
   BackgroundTaggingSettings,
   MonitoredRelease,
@@ -323,14 +324,29 @@ describe("Monitoring", () => {
     await waitFor(() => expect(markReviewed).toHaveBeenCalledWith(conflicted.path));
   });
 
-  it("opens the album for Edit tags, and hides it where albums cannot be opened", async () => {
+  // Fixing tags used to mean leaving Monitoring for Workspace. The dialog keeps
+  // the operator on the review list they are working through.
+  it("opens the album edit dialog for Edit tags instead of navigating away", async () => {
     const onOpenAlbum = vi.fn();
-    await openReleases([conflicted], { onOpenAlbum });
+    const api = {
+      readDirectory: vi.fn(async () => ({ path: conflicted.path, name: "B", subdirs: [], tracks: [], audioCount: 0 })),
+      listDirectory: vi.fn(async () => []),
+      getCoverDataUrl: vi.fn(async () => null),
+      writeTracks: vi.fn(),
+      readExtraTags: vi.fn(),
+    };
+    await openReleases([conflicted], { onOpenAlbum, api });
     fireEvent.click(screen.getByRole("button", { name: "Edit tags" }));
-    expect(onOpenAlbum).toHaveBeenCalledWith(conflicted.path);
-    cleanup();
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(albumNameOf(conflicted.path));
+    expect(api.readDirectory).toHaveBeenCalledWith(conflicted.path);
+    expect(onOpenAlbum).not.toHaveBeenCalled();
+  });
+
+  it("offers Edit tags even where albums cannot be opened in the workspace", async () => {
     await openReleases([conflicted]);
-    expect(screen.queryByRole("button", { name: "Edit tags" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit tags" })).toBeTruthy();
   });
 
   // The tooltip is the operator's whole basis for deciding, so it must be
@@ -955,21 +971,22 @@ describe("Monitoring", () => {
 
   it("gives every release row a way into the album it names", async () => {
     // Monitoring can say an album needs attention; without this it can do
-    // nothing about it.
+    // nothing about it. Reviews edit in the dialog; every other row opens in
+    // the Workspace.
     const onOpenAlbum = vi.fn();
     render(
       <MonitoringView
         refreshMs={0}
         loadStatus={async () => status()}
         loadReleases={async () => ({
-          releases: [{ path: "/library/Album One", status: "needs_review" }],
+          releases: [{ path: "/library/Album One", status: "needs_tagging" }],
         })}
         readLog={async () => emptyLog()}
         onOpenAlbum={onOpenAlbum}
       />,
     );
 
-    fireEvent.click(await screen.findByTestId("monitoring-tile-needs_review"));
+    fireEvent.click(await screen.findByTestId("monitoring-tile-needs_tagging"));
     fireEvent.click(await screen.findByTestId("release-open-/library/Album One"));
     expect(onOpenAlbum).toHaveBeenCalledWith("/library/Album One");
   });

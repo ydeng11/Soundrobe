@@ -50,6 +50,7 @@ export function WebApp({ api = window.api }: WebAppProps) {
       {view === "sources" && <TagSourcesView api={api} />}
       {view === "monitoring" && (
         <MonitoringView
+          api={api}
           loadTasks={() => import("../shared/web-adapter").then((m) => m.listWebTasks())}
           cancelTask={(taskId) => api.cancelTask(taskId)}
           onOpenAlbum={(path) => {
