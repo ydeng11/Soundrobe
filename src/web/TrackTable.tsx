@@ -8,7 +8,7 @@
  */
 
 import React from "react";
-import { formatDuration } from "./TrackDetailEditor";
+import { formatDuration } from "./format";
 import type { TrackData } from "../shared/desktop-api";
 import {
   WEB_TABLE_COLUMNS,

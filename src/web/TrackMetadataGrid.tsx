@@ -10,7 +10,7 @@
 import React from "react";
 import type { ExtraTag, TrackData } from "../shared/desktop-api";
 import { fileNameOf } from "./columns";
-import { formatBitrate, formatBytes, formatDuration, formatSampleRate } from "./TrackDetailEditor";
+import { formatBitrate, formatBytes, formatDuration, formatSampleRate } from "./format";
 
 export interface MetadataField {
   key: string;

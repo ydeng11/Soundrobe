@@ -22,12 +22,10 @@ import {
 import { TrackTable } from "../../src/web/TrackTable";
 import {
   buildTrackPatch,
-  formatBitrate,
-  formatBytes,
-  formatDuration,
   parseArtistList,
   TrackDetailEditor,
 } from "../../src/web/TrackDetailEditor";
+import { formatBitrate, formatBytes, formatDuration } from "../../src/web/format";
 import { WebShell } from "../../src/web/WebShell";
 import { WorkspaceView } from "../../src/web/WorkspaceView";
 
