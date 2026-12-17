@@ -1446,31 +1446,38 @@ fn decode_txxx(body: &[u8]) -> Option<(String, String)> {
                 .find(|index| text[*index] == 0 && text[*index + 1] == 0)
                 .unwrap_or(text.len());
             let value_start = separator.saturating_add(2).min(text.len());
+            let (description, value) = (&text[..separator], &text[value_start..]);
+            let description_big_endian = utf16_bom_big_endian(description).unwrap_or(encoding == 2);
+            let value_big_endian = utf16_bom_big_endian(value).unwrap_or(description_big_endian);
             Some((
-                decode_utf16(&text[..separator], encoding == 2),
-                decode_utf16(&text[value_start..], encoding == 2),
+                decode_utf16(description, description_big_endian),
+                decode_utf16(value, value_big_endian),
             ))
         }
         _ => None,
     }
 }
 
-fn decode_utf16(bytes: &[u8], default_big_endian: bool) -> String {
-    let (bytes, big_endian) = if bytes.starts_with(&[0xfe, 0xff]) {
-        (&bytes[2..], true)
-    } else if bytes.starts_with(&[0xff, 0xfe]) {
-        (&bytes[2..], false)
-    } else {
-        (bytes, default_big_endian)
-    };
-    let units = bytes.chunks_exact(2).map(|pair| {
-        let pair = [pair[0], pair[1]];
-        if big_endian {
-            u16::from_be_bytes(pair)
-        } else {
-            u16::from_le_bytes(pair)
-        }
-    });
+fn utf16_bom_big_endian(bytes: &[u8]) -> Option<bool> {
+    match bytes.get(..2) {
+        Some([0xfe, 0xff]) => Some(true),
+        Some([0xff, 0xfe]) => Some(false),
+        _ => None,
+    }
+}
+
+fn decode_utf16(bytes: &[u8], big_endian: bool) -> String {
+    let units = bytes
+        .chunks_exact(2)
+        .filter(|pair| !matches!(pair, [0xfe, 0xff] | [0xff, 0xfe]))
+        .map(|pair| {
+            let pair = [pair[0], pair[1]];
+            if big_endian {
+                u16::from_be_bytes(pair)
+            } else {
+                u16::from_le_bytes(pair)
+            }
+        });
     String::from_utf16_lossy(&units.collect::<Vec<_>>())
 }
 

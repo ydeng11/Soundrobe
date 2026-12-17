@@ -8620,6 +8620,56 @@ mod tests {
     }
 
     #[test]
+    fn utf16_txxx_lists_read_and_survive_an_unrelated_edit() {
+        let (root, path) = copy_fixture();
+        let audio = mpeg_payload(&fs::read(&path).unwrap()).unwrap().to_vec();
+        let utf16 = |text: &str, bom: &[u8], big_endian: bool| {
+            let mut bytes = bom.to_vec();
+            for unit in text.encode_utf16() {
+                bytes.extend(if big_endian { unit.to_be_bytes() } else { unit.to_le_bytes() });
+            }
+            bytes
+        };
+        let little = [0xff, 0xfe];
+        let big = [0xfe, 0xff];
+        let per_value_boms = [
+            utf16("REMIXER", &little, false),
+            utf16("Alpha", &little, false),
+            utf16("Beta", &little, false),
+        ]
+        .join(&[0, 0][..]);
+        let description_bom_only =
+            [utf16("ALBUMARTISTS", &big, true), utf16("Alpha;Beta", &[], true)].join(&[0, 0][..]);
+        let mut frames = Vec::new();
+        for text in [per_value_boms, description_bom_only] {
+            let body = [&[1][..], &text].concat();
+            frames.extend_from_slice(b"TXXX");
+            frames.extend_from_slice(&[0, 0, 0, body.len() as u8, 0, 0]);
+            frames.extend_from_slice(&body);
+        }
+        assert!(frames.len() < 128);
+        let mut original = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, frames.len() as u8];
+        original.extend_from_slice(&frames);
+        original.extend_from_slice(&audio);
+        fs::write(&path, &original).unwrap();
+
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.remixers, ["Alpha", "Beta"], "each value carries its own BOM");
+        assert_eq!(track.album_artists, ["Alpha", "Beta"], "the value inherits the description's byte order");
+
+        let title = serde_json::from_value::<TrackPatch>(serde_json::json!({"title": "Edited"})).unwrap();
+        write_track_dispatch(&path, &title).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.remixers, ["Alpha", "Beta"], "unrelated edit");
+        assert_eq!(track.album_artists, ["Alpha", "Beta"], "unrelated edit");
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(split_list_values(tag.get_user_text("ALBUMARTISTS").unwrap()), ["Alpha", "Beta"]);
+        assert_eq!(split_list_values(tag.get_user_text("REMIXER").unwrap()), ["Alpha", "Beta"]);
+        assert_eq!(mpeg_payload(&fs::read(&path).unwrap()), Some(audio.as_slice()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn nul_separated_txxx_lists_read_as_separate_values() {
         for name in ["minimal.mp3", "minimal.wav"] {
             let (root, path) = copy_to_temp(&media_fixture(name), name);
