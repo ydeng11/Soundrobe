@@ -3777,7 +3777,7 @@ fn preserve_omitted_list_from_tag(
                 values.extend(
                     frame
                         .content
-                        .split(';')
+                        .split([';', '\0'])
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .map(ToOwned::to_owned),

@@ -1394,7 +1394,7 @@ fn id3_user_text_values_at(data: &[u8], start: usize, wanted: &str) -> Vec<Strin
                 if description.eq_ignore_ascii_case(wanted) {
                     values.extend(
                         value
-                            .split(';')
+                            .split([';', '\0'])
                             .map(str::trim)
                             .filter(|value| !value.is_empty())
                             .map(ToOwned::to_owned),
