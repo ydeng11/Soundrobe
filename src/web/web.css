@@ -1414,13 +1414,21 @@
     overflow: auto;
   }
 
+  /* Stacked panes take their content height and the drawer scrolls as one;
+     a squeezed grid row would let the table draw over the editor. */
   .sr-album-edit {
     grid-template-columns: minmax(0, 1fr);
+    flex: none;
   }
 
   .sr-album-edit__main,
   .sr-album-edit__editor {
     overflow: visible;
+  }
+
+  /* The table scrolls inside itself so the editor stays a short scroll away. */
+  .sr-album-edit__table {
+    max-height: 50vh;
   }
 }
 
