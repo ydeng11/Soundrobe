@@ -20,6 +20,7 @@ function makeTrack(path: string, overrides?: Partial<TrackData>): TrackData {
     album: "Test Album",
     albumArtist: null,
     albumArtists: [],
+    remixers: [],
     trackNumber: 1,
     trackTotal: 10,
     discNumber: null,

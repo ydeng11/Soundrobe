@@ -36,6 +36,7 @@ pub struct TrackData {
     pub album_artist: Option<String>,
     #[serde(rename = "albumArtists")]
     pub album_artists: Vec<String>,
+    pub remixers: Vec<String>,
     #[serde(rename = "trackNumber")]
     pub track_number: Option<u32>,
     #[serde(rename = "trackTotal")]
@@ -368,6 +369,7 @@ fn unreadable_track(path: &Path, size_bytes: u64, title: String) -> TrackData {
         album: None,
         album_artist: None,
         album_artists: Vec::new(),
+        remixers: Vec::new(),
         track_number: None,
         track_total: None,
         disc_number: None,
@@ -465,6 +467,10 @@ fn track_from_lofty(path: &Path, size_bytes: u64, tagged: &lofty::file::TaggedFi
     } else {
         all_strings(tags, ItemKey::AlbumArtists, ItemKey::AlbumArtist)
     };
+    let mut remixers = crate::commands::tracks::id3_user_text_values(path, "REMIXER");
+    if remixers.is_empty() {
+        remixers = all_strings(tags, ItemKey::Remixer, ItemKey::Remixer);
+    }
     TrackData {
         path: path.to_string_lossy().into_owned(),
         title: first_string(tags, ItemKey::TrackTitle),
@@ -473,6 +479,7 @@ fn track_from_lofty(path: &Path, size_bytes: u64, tagged: &lofty::file::TaggedFi
         album: first_string(tags, ItemKey::AlbumTitle),
         album_artist,
         album_artists,
+        remixers,
         track_number: first_number(tags, ItemKey::TrackNumber),
         track_total: first_number(tags, ItemKey::TrackTotal),
         disc_number: first_number(tags, ItemKey::DiscNumber),

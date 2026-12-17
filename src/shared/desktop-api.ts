@@ -77,6 +77,7 @@ export interface TrackData {
   album: string | null;
   albumArtist: string | null;
   albumArtists: string[];
+  remixers: string[];
   trackNumber: number | null;
   trackTotal: number | null;
   discNumber: number | null;

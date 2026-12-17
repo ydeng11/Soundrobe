@@ -131,6 +131,8 @@ pub struct TrackPatch {
     #[serde(default)]
     pub album_artists: Patch<StringList>,
     #[serde(default)]
+    pub remixers: Patch<StringList>,
+    #[serde(default)]
     pub year: Patch<String>,
     #[serde(default)]
     pub track_number: Patch<u32>,
@@ -2635,6 +2637,7 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let mut tag = parsed.id3v2().cloned().unwrap_or_default();
     preserve_omitted_list_from_tag(&mut tag, "ARTISTS", &patch.artists);
     preserve_omitted_list_from_tag(&mut tag, "ALBUMARTISTS", &patch.album_artists);
+    preserve_omitted_list_from_tag(&mut tag, "REMIXER", &patch.remixers);
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
 
@@ -2882,6 +2885,7 @@ fn try_id3v2_inplace_update(
     let before = read_track_metadata(path)?;
     preserve_omitted_list(tag, path, "ARTISTS", &patch.artists);
     preserve_omitted_list(tag, path, "ALBUMARTISTS", &patch.album_artists);
+    preserve_omitted_list(tag, path, "REMIXER", &patch.remixers);
     let use_id3v23 = should_use_id3v23(tag, patch);
     apply_patch(tag, patch, use_id3v23)?;
 
@@ -2960,6 +2964,7 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let mut tag = read_id3v2(path)?;
     preserve_omitted_list(&mut tag, path, "ARTISTS", &patch.artists);
     preserve_omitted_list(&mut tag, path, "ALBUMARTISTS", &patch.album_artists);
+    preserve_omitted_list(&mut tag, path, "REMIXER", &patch.remixers);
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
@@ -3153,6 +3158,10 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
         &patch.album_artist,
         &patch.album_artists,
     )?;
+    if !patch.remixers.is_omitted() {
+        tag.remove("MixArtist");
+    }
+    apply_ape_merged_list(tag, "REMIXER", &Patch::Omitted, &patch.remixers)?;
     apply_ape_bool(tag, "COMPILATION", &patch.compilation)?;
     apply_ape_provider(tag, "MUSICBRAINZ_TRACKID", &patch.musicbrainz_track_id)?;
     apply_ape_provider(tag, "MUSICBRAINZ_ALBUMID", &patch.musicbrainz_album_id)?;
@@ -3311,6 +3320,7 @@ fn apply_mp4_patch(tag: &mut Ilst, patch: &TrackPatch) {
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9alb"), &patch.album);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"aART"), &patch.album_artist);
     apply_mp4_freeform_list(tag, "ALBUMARTISTS", &patch.album_artists);
+    apply_mp4_freeform_list(tag, "REMIXER", &patch.remixers);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9day"), &patch.year);
     apply_mp4_number_pair(tag, patch);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9gen"), &patch.genre);
@@ -3427,6 +3437,10 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     apply_vorbis_string(tag, "TITLE", &patch.title);
     apply_vorbis_string(tag, "ARTIST", &patch.artist);
     apply_vorbis_list(tag, "ARTISTS", &patch.artists);
+    if !patch.remixers.is_omitted() {
+        drop(tag.remove("MIXARTIST"));
+    }
+    apply_vorbis_list(tag, "REMIXER", &patch.remixers);
     apply_vorbis_string(tag, "ALBUM", &patch.album);
     // ALBUMARTIST / ALBUM ARTIST: Lofty maps both variants to ItemKey::AlbumArtist.
     // When inserting or clearing, remove ALL known variants so no stale entry
@@ -3655,6 +3669,10 @@ fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Resu
     }
     apply_list(tag, "ARTISTS", &patch.artists);
     apply_list(tag, "ALBUMARTISTS", &patch.album_artists);
+    if !patch.remixers.is_omitted() {
+        drop(tag.remove(&frame_id("TPE4")));
+    }
+    apply_list(tag, "REMIXER", &patch.remixers);
     apply_user_text(tag, "DESCRIPTION", &patch.description);
     apply_user_text(tag, "MusicBrainz Track Id", &patch.musicbrainz_track_id);
     apply_user_text(tag, "MusicBrainz Album Id", &patch.musicbrainz_album_id);
@@ -3730,10 +3748,12 @@ fn preserve_omitted_list(
         let joined = values.join(";");
         // Keep an already complete frame in place during unrelated edits.
         // Reconstruction is only needed when parsing lost plural values.
-        if tag.get_user_text(description) == Some(joined.as_str()) {
+        if user_text_descriptions(tag, description) == [description]
+            && tag.get_user_text(description) == Some(joined.as_str())
+        {
             return;
         }
-        tag.remove_user_text(description);
+        remove_user_text_variants(tag, description);
         tag.insert_user_text(description.to_string(), joined);
     }
 }
@@ -3751,11 +3771,9 @@ fn preserve_omitted_list_from_tag(
     }
 
     let mut values = Vec::new();
-    let mut descriptions = Vec::new();
     for frame in &*tag {
         if let Frame::UserText(frame) = frame {
             if frame.description.eq_ignore_ascii_case(description) {
-                descriptions.push(frame.description.to_string());
                 values.extend(
                     frame
                         .content
@@ -3770,28 +3788,40 @@ fn preserve_omitted_list_from_tag(
     if values.is_empty() {
         return;
     }
-
-    descriptions.sort_unstable();
-    descriptions.dedup();
-    for existing in descriptions {
-        while tag.remove_user_text(&existing).is_some() {}
-    }
+    remove_user_text_variants(tag, description);
     tag.insert_user_text(description.to_string(), values.join(";"));
 }
 
-fn apply_list(tag: &mut Id3v2Tag, description: &str, patch: &Patch<StringList>) {
-    match patch {
-        Patch::Omitted => {}
-        Patch::Null => {
-            tag.remove_user_text(description);
-        }
-        Patch::Value(values) => {
-            let values = values.normalized();
-            if values.is_empty() {
-                tag.remove_user_text(description);
-            } else {
-                tag.insert_user_text(description.to_string(), values.join(";"));
+fn user_text_descriptions(tag: &Id3v2Tag, description: &str) -> Vec<String> {
+    let mut descriptions: Vec<String> = tag
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::UserText(frame) if frame.description.eq_ignore_ascii_case(description) => {
+                Some(frame.description.to_string())
             }
+            _ => None,
+        })
+        .collect();
+    descriptions.sort_unstable();
+    descriptions.dedup();
+    descriptions
+}
+
+fn remove_user_text_variants(tag: &mut Id3v2Tag, description: &str) {
+    for existing in user_text_descriptions(tag, description) {
+        while tag.remove_user_text(&existing).is_some() {}
+    }
+}
+
+fn apply_list(tag: &mut Id3v2Tag, description: &str, patch: &Patch<StringList>) {
+    if patch.is_omitted() {
+        return;
+    }
+    remove_user_text_variants(tag, description);
+    if let Patch::Value(values) = patch {
+        let values = values.normalized();
+        if !values.is_empty() {
+            tag.insert_user_text(description.to_string(), values.join(";"));
         }
     }
 }
@@ -8475,6 +8505,115 @@ mod tests {
             assert_eq!(track.track_number, Some((i + 1) as u32));
         }
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remixer_list_round_trips_without_touching_audio_or_other_tags() {
+        type Writer = fn(&Path, &TrackPatch) -> Result<TrackWriteOutcome, ApiError>;
+        type Payload = Option<fn(&[u8]) -> Option<&[u8]>>;
+        let cases: [(&str, Writer, Payload); 5] = [
+            ("minimal.flac", write_flac_atomic, Some(flac_audio_payload)),
+            ("minimal.mp3", write_mp3_atomic, Some(mpeg_payload)),
+            ("minimal.m4a", write_mp4_atomic, None),
+            ("minimal.wav", write_wav_atomic, None),
+            ("ape-id3v1-fallback.ape", write_ape_atomic, None),
+        ];
+        for (name, write, payload) in cases {
+            let (root, path) = copy_to_temp(&media_fixture(name), name);
+            let patch = |value| serde_json::from_value::<TrackPatch>(value).unwrap();
+            write(&path, &patch(serde_json::json!({
+                "title": "Song (Remix)", "artist": "Lead", "artists": ["Lead"],
+                "albumArtist": "Lead",
+                "remixers": ["Remixer One", "Remixer Two"]
+            }))).unwrap();
+            let track = read_track_metadata(&path).unwrap();
+            assert_eq!(track.remixers, ["Remixer One", "Remixer Two"], "{name}");
+            assert_eq!(track.artists, ["Lead"], "{name}: remixers must not fold into ARTISTS");
+            assert_eq!(track.album_artist.as_deref(), Some("Lead"), "{name}");
+
+            let before = fs::read(&path).unwrap();
+            write(&path, &patch(serde_json::json!({"title": "Renamed"}))).unwrap();
+            if let Some(payload) = payload {
+                let after = fs::read(&path).unwrap();
+                assert_eq!(payload(&after), payload(&before), "{name}: audio bytes");
+            }
+            let track = read_track_metadata(&path).unwrap();
+            assert_eq!(track.title.as_deref(), Some("Renamed"), "{name}");
+            assert_eq!(track.remixers, ["Remixer One", "Remixer Two"], "{name}: unrelated edit");
+
+            write(&path, &patch(serde_json::json!({"remixers": null}))).unwrap();
+            let track = read_track_metadata(&path).unwrap();
+            assert!(track.remixers.is_empty(), "{name}: cleared");
+            assert_eq!(track.title.as_deref(), Some("Renamed"), "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Picard and Mp3tag store remixers in TPE4 (ID3), MIXARTIST (Vorbis) or
+    /// MixArtist (APE). Navidrome reads those keys too, so a remixer edit that
+    /// left them behind would keep crediting the old remixer.
+    #[test]
+    fn remixer_write_replaces_legacy_remixer_keys() {
+        use lofty::tag::ItemKey;
+        type Writer = fn(&Path, &TrackPatch) -> Result<TrackWriteOutcome, ApiError>;
+        type Seed = fn(&Path);
+        type Legacy = fn(&Path) -> Vec<String>;
+        fn mp3_seed(path: &Path) {
+            let mut tag = read_id3v2(path).unwrap();
+            apply_text_frame(&mut tag, "TPE4", &Patch::Value("Old Remixer".into()));
+            tag.save_to_path(path, WriteOptions::new()).unwrap();
+        }
+        fn mp3_legacy(path: &Path) -> Vec<String> {
+            read_id3v2(path).unwrap().get_text(&frame_id("TPE4")).map(ToOwned::to_owned).into_iter().collect()
+        }
+        fn flac_seed(path: &Path) {
+            let legacy = ExtraTagUpdate { key: "MIXARTIST".into(), value: "Old Remixer".into() };
+            write_flac_extra_tags_atomic(path, &[legacy]).unwrap();
+        }
+        fn flac_legacy(path: &Path) -> Vec<String> {
+            let flac = read_flac(path).unwrap();
+            flac.vorbis_comments().map(|c| c.get_all("MIXARTIST").map(ToOwned::to_owned).collect()).unwrap_or_default()
+        }
+        fn ape_seed(path: &Path) {
+            let legacy = ExtraTagUpdate { key: "MixArtist".into(), value: "Old Remixer".into() };
+            write_ape_extra_tags_atomic(path, &[legacy]).unwrap();
+        }
+        fn ape_legacy(path: &Path) -> Vec<String> {
+            let tagged = lofty::read_from_path(path).unwrap();
+            tagged.tag(TagType::Ape).map(|tag| tag.get_strings(ItemKey::Remixer).map(ToOwned::to_owned).collect()).unwrap_or_default()
+        }
+        let cases: [(&str, Seed, Legacy, Writer); 3] = [
+            ("minimal.mp3", mp3_seed, mp3_legacy, write_mp3_atomic),
+            ("minimal.flac", flac_seed, flac_legacy, write_flac_atomic),
+            ("ape-id3v1-fallback.ape", ape_seed, ape_legacy, write_ape_atomic),
+        ];
+        for (name, seed, legacy, write) in cases {
+            let (root, path) = copy_to_temp(&media_fixture(name), name);
+            seed(&path);
+            assert_eq!(read_track_metadata(&path).unwrap().remixers, ["Old Remixer"], "{name}: seeded");
+            let patch = |value| serde_json::from_value::<TrackPatch>(value).unwrap();
+
+            write(&path, &patch(serde_json::json!({"remixers": ["New Remixer"]}))).expect(name);
+            assert_eq!(read_track_metadata(&path).unwrap().remixers, ["New Remixer"], "{name}");
+            assert!(legacy(&path).is_empty(), "{name}: legacy key must not keep crediting the old remixer");
+
+            write(&path, &patch(serde_json::json!({"remixers": null}))).unwrap();
+            assert!(read_track_metadata(&path).unwrap().remixers.is_empty(), "{name}: cleared");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn mixed_case_txxx_list_is_not_duplicated_by_unrelated_edits() {
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.insert_user_text("Remixer".into(), "X".into());
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        let title = |value: &str| serde_json::from_value::<TrackPatch>(serde_json::json!({"title": value})).unwrap();
+        write_mp3_atomic(&path, &title("One")).unwrap();
+        write_mp3_atomic(&path, &title("Two")).unwrap();
+        assert_eq!(read_track_metadata(&path).unwrap().remixers, ["X"]);
         fs::remove_dir_all(root).unwrap();
     }
 }

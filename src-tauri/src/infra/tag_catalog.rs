@@ -63,6 +63,12 @@ const TAGS: &[TagDefinition] = &[
         aliases: &["albumartists", "txxx:albumartists"],
     },
     TagDefinition {
+        id: "remixers",
+        label: "Remixers",
+        frame: "TXXX:REMIXER",
+        aliases: &["remixers", "remixer", "txxx:remixer", "tpe4", "mixartist"],
+    },
+    TagDefinition {
         id: "year",
         label: "Year / recording date",
         frame: "TDRC / TYER",
@@ -253,6 +259,8 @@ mod tests {
         assert_eq!(canonical_tag_id("COMM"), Some("comment"));
         assert_eq!(canonical_tag_id("Description"), Some("description"));
         assert_eq!(canonical_tag_id("track number"), Some("trackNumber"));
+        assert_eq!(canonical_tag_id("REMIXER"), Some("remixers"));
+        assert_eq!(canonical_tag_id("TPE4"), Some("remixers"));
     }
 
     #[test]

@@ -3046,6 +3046,11 @@ function SearchIcon() {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>;
 }
 
+type SnapshotField = Exclude<
+  keyof TrackData,
+  "path" | "lyrics" | "hasCover" | "sizeBytes" | "bitrate" | "sampleRate" | "codec" | "duration"
+>;
+
 /** Build an undo snapshot from a track's current field values. */
 function createTrackSnapshot(track: TrackData): TrackSnapshot {
   return {
@@ -3057,6 +3062,7 @@ function createTrackSnapshot(track: TrackData): TrackSnapshot {
       album: track.album,
       albumArtist: track.albumArtist,
       albumArtists: [...track.albumArtists],
+      remixers: [...track.remixers],
       year: track.year,
       trackNumber: track.trackNumber,
       trackTotal: track.trackTotal,
@@ -3072,7 +3078,7 @@ function createTrackSnapshot(track: TrackData): TrackSnapshot {
       musicbrainzArtistId: track.musicbrainzArtistId,
       discogsArtistId: track.discogsArtistId,
       discogsReleaseId: track.discogsReleaseId,
-    },
+    } satisfies Record<SnapshotField, unknown>,
   };
 }
 

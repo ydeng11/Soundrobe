@@ -31,6 +31,7 @@ export const STANDARD_FIELDS: readonly MetadataField[] = [
   { key: "album", label: "Album", read: (t) => text(t.album) },
   { key: "albumArtist", label: "Album Artist", read: (t) => text(t.albumArtist) },
   { key: "albumArtists", label: "Album Artists", read: (t) => t.albumArtists.join(", ") },
+  { key: "remixers", label: "Remixers", read: (t) => t.remixers.join(", ") },
   { key: "trackNumber", label: "Track No.", read: (t) => num(t.trackNumber) },
   { key: "trackTotal", label: "Total Tracks", read: (t) => num(t.trackTotal) },
   { key: "discNumber", label: "Disc Number", read: (t) => num(t.discNumber) },

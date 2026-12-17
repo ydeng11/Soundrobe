@@ -8017,6 +8017,7 @@ fn apply_clear_tag_fields(
             | "album"
             | "albumArtist"
             | "albumArtists"
+            | "remixers"
             | "year"
             | "genre"
             | "composer"

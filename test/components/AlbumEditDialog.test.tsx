@@ -26,6 +26,7 @@ function track(path: string, overrides: Partial<TrackData> = {}): TrackData {
     album: "Album",
     albumArtist: "Artist",
     albumArtists: ["Artist"],
+    remixers: [],
     trackNumber: path.endsWith("a.flac") ? 1 : 2,
     trackTotal: 2,
     discNumber: 1,

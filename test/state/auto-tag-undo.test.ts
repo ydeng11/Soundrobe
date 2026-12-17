@@ -11,6 +11,7 @@ function makeTrack(path: string, title: string): TrackData {
     album: null,
     albumArtist: null,
     albumArtists: [],
+    remixers: [],
     trackNumber: null,
     trackTotal: null,
     discNumber: null,
@@ -35,6 +36,20 @@ function makeTrack(path: string, title: string): TrackData {
 }
 
 describe("buildAutoTagUndoSnapshots", () => {
+  it("captures remixers so undoing an auto-tag restores the remixer credits", async () => {
+    const track = { ...makeTrack("/music/Lead/Remixes/01.flac", "Song (Remix)"), remixers: ["DJ One", "DJ Two"] };
+    const readAlbum = vi.fn(async (albumPath: string): Promise<AlbumDetail> => ({
+      path: albumPath,
+      name: "Remixes",
+      tracks: [track],
+    }));
+
+    const [snapshot] = await buildAutoTagUndoSnapshots(["/music/Lead/Remixes"], [track], readAlbum);
+    track.remixers.push("Mutated later");
+
+    expect(snapshot.fields.remixers).toEqual(["DJ One", "DJ Two"]);
+  });
+
   it("reads every targeted album so batch auto-tag can undo unloaded albums", async () => {
     const loadedTrack = makeTrack("/music/邓丽君/假如我是真的/01.flac", "old loaded title");
     const unloadedTrack = makeTrack("/music/邓丽君/香港之恋/01.flac", "old unloaded title");

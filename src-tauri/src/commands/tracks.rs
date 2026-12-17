@@ -46,6 +46,7 @@ pub struct TrackData {
     pub album_artist: Option<String>,
     #[serde(rename = "albumArtists")]
     pub album_artists: Vec<String>,
+    pub remixers: Vec<String>,
     #[serde(rename = "trackNumber")]
     pub track_number: Option<u32>,
     #[serde(rename = "trackTotal")]
@@ -100,6 +101,7 @@ impl TrackData {
             album: None,
             album_artist: None,
             album_artists: Vec::new(),
+            remixers: Vec::new(),
             track_number: None,
             track_total: None,
             disc_number: None,
@@ -713,6 +715,10 @@ pub(crate) fn read_track_metadata_without_lyrics(path: &Path) -> Result<TrackDat
 }
 
 fn apply_mp3_native_fields(path: &Path, id3v2: &Id3v2Tag, track: &mut TrackData) {
+    let remixers = id3_user_text_values(path, "REMIXER");
+    if !remixers.is_empty() {
+        track.remixers = remixers;
+    }
     let album_artists = id3_user_text_values(path, "ALBUMARTISTS");
     if !album_artists.is_empty() {
         track.album_artists = album_artists;
@@ -802,6 +808,11 @@ fn apply_wav_native_fields(
     });
     if !album_artists.is_empty() {
         track.album_artists = album_artists;
+    }
+    let remixers =
+        id3_data.map_or_else(Vec::new, |data| id3_user_text_values_at(data, 0, "REMIXER"));
+    if !remixers.is_empty() {
+        track.remixers = remixers;
     }
     track.discogs_artist_id = id3v2
         .get_user_text("Discogs Artist Id")
@@ -1058,6 +1069,10 @@ fn apply_mp4_native_fields(path: &Path, track: &mut TrackData) {
     if !album_artists.is_empty() {
         track.album_artists = album_artists;
     }
+    let remixers = values(freeform("REMIXER"));
+    if !remixers.is_empty() {
+        track.remixers = remixers;
+    }
     track.discogs_artist_id = text(freeform("Discogs Artist Id"));
     track.discogs_release_id = text(freeform("Discogs Release Id"));
 }
@@ -1155,6 +1170,7 @@ fn from_tags(
         album: first_string(tags, ItemKey::AlbumTitle),
         album_artist,
         album_artists,
+        remixers: all_strings(tags, ItemKey::Remixer),
         track_number: first_number(tags, ItemKey::TrackNumber),
         track_total: first_number(tags, ItemKey::TrackTotal),
         disc_number: first_number(tags, ItemKey::DiscNumber),
@@ -1489,6 +1505,11 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
         album: first_comment(&comments, "ALBUM"),
         album_artist: album_artist.clone(),
         album_artists: album_artist.into_iter().collect(),
+        remixers: comments
+            .get("REMIXER")
+            .or_else(|| comments.get("MIXARTIST"))
+            .cloned()
+            .unwrap_or_default(),
         track_number: parse_number_pair(
             first_comment(&comments, "TRACKNUMBER").unwrap_or_default(),
         )
@@ -2058,6 +2079,11 @@ fn read_flac_fallback(path: &Path, size_bytes: u64) -> Result<Option<TrackData>,
             .or_else(|| comments.get("ALBUM ARTISTS"))
             .cloned()
             .unwrap_or_else(|| album_artist.into_iter().collect()),
+        remixers: comments
+            .get("REMIXER")
+            .or_else(|| comments.get("MIXARTIST"))
+            .cloned()
+            .unwrap_or_default(),
         track_number: track.0,
         track_total: track.1,
         disc_number: disc.0,
@@ -2323,6 +2349,11 @@ fn ape_track_from_parts(
         album: first_tag(&tags, "ALBUM"),
         album_artist: album_artist.clone(),
         album_artists: album_artist.into_iter().collect(),
+        remixers: tags
+            .get("REMIXER")
+            .or_else(|| tags.get("MIXARTIST"))
+            .cloned()
+            .unwrap_or_default(),
         track_number: track.0,
         track_total: track.1,
         disc_number: disc.0,
