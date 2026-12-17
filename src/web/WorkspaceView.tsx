@@ -914,7 +914,7 @@ export function WorkspaceView({
             hidden={!detailsVisible}
             aria-label="Track editor"
           >
-            <h2 className="sr-inspector__label">Track editor</h2>
+            <h2 className="sr-sr-only">Track editor</h2>
             <TagEditor
               tracks={editorTracks}
               suggestionTracks={directoryTracks}
