@@ -1211,6 +1211,30 @@ impl WorkerStore {
             .transpose()
     }
 
+    /// The evidence of the album's latest run, with that run's id. The run the
+    /// scheduling row names wins; a re-queued album has none, so then the newest
+    /// evidence row stands in.
+    pub fn latest_evidence(&self, path: &Path) -> Result<Option<(String, serde_json::Value)>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let row: Option<(String, String)> = connection
+            .query_row(
+                "SELECT run_id, evidence FROM worker_evidence WHERE path = ?1
+                 ORDER BY run_id = (SELECT run_id FROM worker_items WHERE path = ?1) DESC, rowid DESC
+                 LIMIT 1",
+                [storage_key(path)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        row.map(|(run_id, value)| {
+            serde_json::from_str(&value)
+                .map(|value| (run_id, value))
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+    }
+
     pub fn record_review_flag(
         &self,
         path: &Path,

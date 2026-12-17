@@ -658,6 +658,27 @@ export function applyMonitoringAiProposal(
   return requestCommand(fetchImpl, baseUrl, "monitoring:apply-ai-proposal", { albumPath, runId });
 }
 
+/**
+ * Queue one album for the next background pass and close its open review.
+ * The run raises the review again if the problem is still there.
+ */
+export function retryMonitoringRelease(
+  albumPath: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; status: ReleaseHealthStatus }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:retry-release", { albumPath });
+}
+
+/** The evidence of an album's latest run; `evidence` is null when none was kept. */
+export function loadMonitoringReleaseEvidence(
+  albumPath: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string; runId: string | null; evidence: AutoTagEvidence | null }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:release-evidence", { albumPath });
+}
+
 /** The folders that fixing an album's layout finding would move. Moves nothing. */
 export function planMonitoringFolders(
   albumPath: string,

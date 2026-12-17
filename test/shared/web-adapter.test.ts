@@ -4,7 +4,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   createWebDesktopApi,
   listWebTasks,
+  loadMonitoringReleaseEvidence,
   markMonitoringReleaseReviewed,
+  retryMonitoringRelease,
   uploadWebCover,
   type WebEventSource,
 } from "../../src/shared/web-adapter";
@@ -104,6 +106,31 @@ describe("web-adapter command transport", () => {
         method: "POST",
         body: JSON.stringify({ albumPath: "/album" }),
       }),
+    );
+  });
+
+  it("sends a per-album retry and an evidence lookup to their own commands", async () => {
+    const options = { fetch: fetchMock, baseUrl: "https://soundrobe.test" };
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ path: "/album", status: "needs_tagging" }), { status: 200 })),
+    );
+    await retryMonitoringRelease("/album", options);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "https://soundrobe.test/api/v1/commands/monitoring%3Aretry-release",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ albumPath: "/album" }) }),
+    );
+
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ path: "/album", runId: "run-1", evidence: { written: 2 } }), { status: 200 })),
+    );
+    await expect(loadMonitoringReleaseEvidence("/album", options)).resolves.toEqual({
+      path: "/album",
+      runId: "run-1",
+      evidence: { written: 2 },
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "https://soundrobe.test/api/v1/commands/monitoring%3Arelease-evidence",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ albumPath: "/album" }) }),
     );
   });
 

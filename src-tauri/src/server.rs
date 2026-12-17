@@ -2411,6 +2411,30 @@ async fn apply_held_ai_proposal(state: &ServerState, album: &Path, run_id: &str)
     Json(serde_json::json!({ "path": album, "tracksWritten": written })).into_response()
 }
 
+/// Queue one album for the next background pass. Its open review is closed
+/// first, because a flag outlives the requeue and would keep the album listed;
+/// the run raises it again if the problem is still there.
+async fn retry_release_at_next_pass(state: &ServerState, album: &Path) -> Response {
+    match state.worker.release_marks() {
+        Ok(marks) if marks.contains_key(album) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "this album is marked; remove the mark to retry it",
+            );
+        }
+        Ok(_) => {}
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    }
+    if let Err(error) = state.worker.requeue(&[album.to_path_buf()], "retry") {
+        return error_response(StatusCode::CONFLICT, &error);
+    }
+    if let Err(error) = state.worker.mark_reviewed(album) {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
+    let status = refresh_release_health(state, album).await;
+    Json(serde_json::json!({ "path": album, "status": status })).into_response()
+}
+
 /// What a held AI proposal would write, file by file, for the operator to
 /// approve; `runId` names the run the approval must still match.
 fn proposal_entry(album: &Path, held: &crate::state::worker::HeldAiProposal) -> serde_json::Value {
@@ -2515,6 +2539,8 @@ fn supported_web_command(command: &str) -> bool {
             | "monitoring:mark-release"
             | "monitoring:set-album-artist"
             | "monitoring:apply-ai-proposal"
+            | "monitoring:retry-release"
+            | "monitoring:release-evidence"
             | "monitoring:folder-plan"
             | "monitoring:move-folders"
             | "monitoring:logs"
@@ -3935,6 +3961,39 @@ async fn command(
             };
             apply_held_ai_proposal(&state, &album, &request.run_id).await
         }
+        "monitoring:retry-release" => {
+            let request = match decode_command_payload::<MonitoringReviewRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            retry_release_at_next_pass(&state, &album).await
+        }
+        "monitoring:release-evidence" => {
+            let request = match decode_command_payload::<MonitoringReviewRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            let album = match resolve_album_folder(&state, &request.album_path) {
+                Ok(album) => album,
+                Err(response) => return *response,
+            };
+            match state.worker.latest_evidence(&album) {
+                Ok(latest) => {
+                    let (run_id, evidence) = latest.unzip();
+                    Json(serde_json::json!({ "path": album, "runId": run_id, "evidence": evidence }))
+                        .into_response()
+                }
+                Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            }
+        }
         "monitoring:folder-plan" => {
             let request = match decode_command_payload::<FolderPlanRequest>(payload) {
                 Ok(request) => request,
@@ -4466,6 +4525,7 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "album:search-apply-candidate"
         | "monitoring:set-album-artist"
         | "monitoring:apply-ai-proposal"
+        | "monitoring:retry-release"
         | "monitoring:move-folders" => Some(OperationKind::Mutation),
         _ => None,
     }
@@ -8789,6 +8849,78 @@ mod tests {
         let track = read_track_metadata(&album.join("01.mp3")).unwrap();
         assert_eq!(track.title.as_deref(), Some("Song"));
         assert_eq!(worker.held_ai_proposals().unwrap().len(), 1);
+    }
+
+    // Retry hands the album to the next background pass. Its open review must
+    // close at once, or the row would keep saying "needs review" for a run that
+    // has not happened yet; the run raises it again if the problem is still there.
+    #[tokio::test]
+    async fn retrying_a_release_queues_it_for_the_next_pass_and_closes_its_review() {
+        let config = library_config("retry-release");
+        let (worker, album) = held_ai_release(&config).await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let request = json!({"albumPath": album});
+        let (status, value) = post_command(app.clone(), cookie.clone(), "monitoring:retry-release", request).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(worker.pending_result().unwrap(), vec![album.clone()]);
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        let (_, value) = post_command(app, cookie, "monitoring:releases", json!({})).await;
+        assert_ne!(value["releases"][0]["status"], json!("needs_review"));
+    }
+
+    // A mark is the operator's last word: a retry must not queue past it.
+    #[tokio::test]
+    async fn retrying_a_marked_release_is_refused() {
+        let config = library_config("retry-release-marked");
+        let (worker, album) = held_ai_release(&config).await;
+        worker.mark_release(&album, ReleaseMark::Unofficial).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let request = json!({"albumPath": album});
+        let (status, _) = post_command(app, cookie, "monitoring:retry-release", request).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(worker.pending_result().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retrying_a_missing_release_is_refused() {
+        let config = library_config("retry-release-missing");
+        let library = misfiled_album(&config.library_root_dir).await;
+        let missing = library.parent().unwrap().parent().unwrap().join("Nobody").join("Nothing");
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let request = json!({"albumPath": missing});
+        let (status, _) = post_command(app, cookie, "monitoring:retry-release", request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // The tooltip shows what the last run found. A retry clears the scheduling
+    // row's run id, so the evidence has to be found without it.
+    #[tokio::test]
+    async fn release_evidence_is_the_latest_runs_and_null_when_there_is_none() {
+        let config = library_config("release-evidence");
+        let (worker, album) = held_ai_release(&config).await;
+        let app = quiet_router(config.clone());
+        let cookie = signed_in(app.clone()).await;
+        let request = json!({"albumPath": album});
+        let (status, value) =
+            post_command(app.clone(), cookie.clone(), "monitoring:release-evidence", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["runId"], "run");
+        assert_eq!(value["evidence"]["aiStatus"], "review_pending");
+
+        worker.requeue(std::slice::from_ref(&album), "retry").unwrap();
+        let (_, value) =
+            post_command(app.clone(), cookie.clone(), "monitoring:release-evidence", request).await;
+        assert_eq!(value["runId"], "run", "a queued album still shows its last run");
+
+        let untouched = album.parent().unwrap().parent().unwrap().join("Fresh").join("Album");
+        fs::create_dir_all(&untouched).unwrap();
+        let request = json!({"albumPath": untouched});
+        let (status, value) = post_command(app, cookie, "monitoring:release-evidence", request).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert!(value["runId"].is_null() && value["evidence"].is_null(), "{value}");
     }
 
     /// `misfiled_release`, waiting because its artist folder is misspelt.
