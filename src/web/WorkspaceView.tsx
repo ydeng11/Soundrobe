@@ -12,12 +12,48 @@ import {
   type MonitoredRelease,
 } from "../shared/web-adapter";
 import { DirectoryTree } from "./DirectoryTree";
-import { TrackDetailEditor } from "./TrackDetailEditor";
+import { MoreTagsDialog } from "./MoreTagsDialog";
+import { RowMenu, type RowMenuItem } from "./RowMenu";
+import { TagEditor } from "./TagEditor";
 import { TrackTable, type WebTableSort, type TrackStatus } from "./TrackTable";
 import { TrackTools } from "./TrackTools";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
 import { WEB_TABLE_COLUMNS, fileNameOf, type WebTableColumnKey } from "./columns";
 import { albumNameOf, needsReviewPaths } from "./review";
+import { readKeyField, REQUIRED_FIELDS, SHARED_FIELDS, type KeyField } from "./tags";
+import { useTagDrafts } from "./useTagDrafts";
+
+/** From this pane width the editor sits beside the table instead of under it. */
+const SIDE_EDITOR_FROM = 1100;
+const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
+  title: "title", artists: "artist", album: "album", year: "year", genre: "genre",
+};
+
+/** Width of an element attached through the returned callback ref. */
+function useWidth(): [number, (element: HTMLElement | null) => void] {
+  const [element, setElement] = React.useState<HTMLElement | null>(null);
+  const [width, setWidth] = React.useState(0);
+  React.useLayoutEffect(() => {
+    if (!element) return undefined;
+    setWidth(element.clientWidth);
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return [width, setElement];
+}
+
+type FocusTarget = { kind: "row"; path: string } | { kind: "field"; field?: KeyField };
+
+interface RowMenuState {
+  x: number;
+  y: number;
+  /** The row the menu opened on; Escape returns focus there. */
+  path: string;
+  /** The tracks the menu acts on: the selection, or just this row. */
+  paths: string[];
+}
 
 /** Keys of the browser-side presentation preferences. */
 const DETAILS_KEY = "soundrobe.web.workspace.details";
@@ -142,11 +178,23 @@ export function WorkspaceView({
   const [filterText, setFilterText] = React.useState("");
   const [sort, setSort] = React.useState<WebTableSort>({ key: "fileName", ascending: true });
   const [loading, setLoading] = React.useState(true);
-  const [savingPath, setSavingPath] = React.useState<string | null>(null);
-  const writeInFlight = React.useRef(false);
-  const [saveResults, setSaveResults] = React.useState<
-    Record<string, NonNullable<React.ComponentProps<typeof TrackDetailEditor>["saveResult"]>>
-  >({});
+  const [menu, setMenu] = React.useState<RowMenuState | null>(null);
+  const [moreTags, setMoreTags] = React.useState<{ paths: string[]; focusField?: string } | null>(null);
+  /** Bumped to ask TrackTools to open its release search. */
+  const [searchRequest, setSearchRequest] = React.useState(0);
+  const [workWidth, workRef] = useWidth();
+  const workElement = React.useRef<HTMLDivElement | null>(null);
+  const attachWork = React.useCallback((element: HTMLDivElement | null) => {
+    workElement.current = element;
+    workRef(element);
+  }, [workRef]);
+  const pendingFocus = React.useRef<FocusTarget | null>(null);
+  /** Re-renders so a queued focus target is applied even when nothing else changed. */
+  const [, setFocusTick] = React.useState(0);
+  const focusLater = (target: FocusTarget) => {
+    pendingFocus.current = target;
+    setFocusTick((tick) => tick + 1);
+  };
   const [attentionOnly, setAttentionOnly] = React.useState(false);
   const [folderFilter, setFolderFilter] = React.useState("");
   const [loadingPath, setLoadingPath] = React.useState<string | null>(null);
@@ -352,6 +400,17 @@ export function WorkspaceView({
   const selectedTrack =
     directory?.tracks.find((track) => track.path === selectedTrackPath) ?? null;
   const directoryTracks = directory?.tracks ?? [];
+  const mergeWritten = React.useCallback((updated: TrackData[]) => {
+    if (updated.length === 0) return;
+    const written = new Map(updated.map((track) => [track.path, track]));
+    setDirectory((current) =>
+      current ? { ...current, tracks: current.tracks.map((track) => written.get(track.path) ?? track) } : current,
+    );
+  }, []);
+  const drafts = useTagDrafts({ api, tracks: directoryTracks, onWritten: mergeWritten });
+  const editorTracks = selectedPaths
+    .map((path) => directoryTracks.find((track) => track.path === path))
+    .filter((track): track is TrackData => Boolean(track));
   const isLibraryRoot = Boolean(root && directory?.path === root.path);
   const albumArtist = commonTrackValue(
     directoryTracks,
@@ -440,29 +499,28 @@ export function WorkspaceView({
       return value(a).localeCompare(value(b), undefined, { numeric: true }) * direction;
     });
   }, [directory, filterText, sort]);
-  const selectedTrackPosition = selectedTrack
-    ? directoryTracks.findIndex((track) => track.path === selectedTrack.path)
-    : -1;
 
   const trackStatus = new Map<string, TrackStatus>();
   const attentionPaths = new Set<string>();
   for (const track of directoryTracks) {
-    const missingFields = [
-      !track.title?.trim() && "title",
-      !(track.artists.some((name) => name.trim()) || track.artist?.trim()) && "artist",
-      !track.album?.trim() && "album",
-      !track.year?.trim() && "year",
-      !track.genre?.trim() && "genre",
-    ].filter(Boolean);
-    const result = saveResults[track.path];
+    const missingFields = REQUIRED_FIELDS
+      .filter((key) => !readKeyField(track, key).trim())
+      .map((key) => REQUIRED_NAME[key] ?? key);
+    const result = drafts.results[track.path];
     if (result?.state === "failed" || missingFields.length) attentionPaths.add(track.path);
-    let status: TrackStatus = result?.state === "saved" ? { label: "Saved", tone: "success" } : { label: "Tagged" };
+    const missingDetail = `Missing ${missingFields.join(", ")}`;
+    let status: TrackStatus = { label: "Tagged" };
+    if (result?.state === "saved") status = { label: "Saved", tone: "success" };
     if (missingFields.length) {
-      const detail = `Missing ${missingFields.join(", ")}`;
-      status = { label: missingFields.length === 1 ? detail : `${missingFields.length} tags missing`, detail, tone: "warning" };
+      status = {
+        label: missingFields.length === 1 ? missingDetail : `${missingFields.length} tags missing`,
+        detail: missingDetail,
+        tone: "warning",
+      };
     }
+    if (drafts.drafts[track.path]) status = { label: "Edited, not saved", tone: "notice" };
     if (result?.state === "failed") status = { label: "Save failed", detail: result.reason, tone: "error" };
-    if (track.path === savingPath) status = { label: "Saving…", tone: "notice" };
+    if (drafts.saving && drafts.drafts[track.path]) status = { label: "Saving…", tone: "notice" };
     trackStatus.set(track.path, status);
   }
   const displayedTracks = attentionOnly ? visibleTracks.filter((track) => attentionPaths.has(track.path)) : visibleTracks;
@@ -493,31 +551,79 @@ export function WorkspaceView({
     inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [selectedPaths]);
 
-  const applyFields = async (fields: Record<string, unknown>) => {
-    if (!selectedTrackPath || !directory || writeInFlight.current) return false;
-    const path = selectedTrackPath;
-    const directoryPath = directory.path;
-    writeInFlight.current = true;
-    setSavingPath(path);
-    try {
-      const written = await api.writeTrack(path, fields);
-      setDirectory((current) => current?.path === directoryPath ? {
-        ...current,
-        tracks: current.tracks.map((track) => track.path === path ? written : track),
-      } : current);
-      setSaveResults((current) => ({ ...current, [path]: { state: "saved" } }));
-      return true;
-    } catch (reason) {
-      setSaveResults((current) => ({
-        ...current,
-        [path]: { state: "failed", reason: reason instanceof Error ? reason.message : String(reason) },
-      }));
-      return false;
-    } finally {
-      writeInFlight.current = false;
-      setSavingPath(null);
+  // ---------- Row menu, editor focus and stepping ----------
+
+  React.useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = null;
+    let element: HTMLElement | null | undefined;
+    if (target.kind === "row") {
+      element = [...(workElement.current?.querySelectorAll<HTMLElement>("tr[data-row-path]") ?? [])]
+        .find((row) => row.dataset.rowPath === target.path);
+    } else {
+      const field = target.field ?? (editorTracks.length > 1 ? SHARED_FIELDS[0] : "title");
+      element = workElement.current?.querySelector<HTMLElement>(`.sr-tags [data-field="${field}"]`);
+      if (element instanceof HTMLInputElement) element.select();
     }
+    element?.focus();
+  });
+
+  const openMenu = (path: string, x: number, y: number) => {
+    const inSelection = selectedPaths.includes(path);
+    if (!inSelection) setSelectedPaths([path]);
+    setMenu({ path, paths: inSelection ? selectedPaths : [path], x, y });
   };
+  const closeMenu = (returnFocus: boolean) => {
+    if (returnFocus && menu) focusLater({ kind: "row", path: menu.path });
+    setMenu(null);
+  };
+  const openMoreTags = (paths: string[], focusField?: string) => {
+    setMenu(null);
+    setMoreTags({ paths, focusField });
+  };
+  const closeMoreTags = () => {
+    setMoreTags(null);
+    if (selectedTrackPath) focusLater({ kind: "row", path: selectedTrackPath });
+  };
+  const step = (delta: 1 | -1) => {
+    const index = displayedTracks.findIndex((track) => track.path === selectedTrackPath);
+    const next = displayedTracks[index + delta];
+    if (index >= 0 && next) selectTracks([next.path]);
+  };
+  const stepIndex = displayedTracks.findIndex((track) => track.path === selectedTrackPath);
+
+  const menuTrack = menu ? directoryTracks.find((track) => track.path === menu.path) : undefined;
+  const menuItems: RowMenuItem[] = [];
+  if (menu && menuTrack) {
+    const count = menu.paths.length;
+    menuItems.push({
+      label: "More tags…",
+      hint: `${count} track${count === 1 ? "" : "s"}`,
+      onSelect: () => openMoreTags(menu.paths),
+    });
+    if (isAlbumFolder) {
+      menuItems.push({
+        label: "Find album metadata…",
+        onSelect: () => {
+          closeMenu(true);
+          setSearchRequest((request) => request + 1);
+        },
+      });
+    }
+    const disc = menuTrack.discNumber ?? 1;
+    const discPaths = displayedTracks
+      .filter((track) => track.album === menuTrack.album && (track.discNumber ?? 1) === disc)
+      .map((track) => track.path);
+    menuItems.push({
+      label: (menuTrack.discTotal ?? 1) > 1 ? `Select all of disc ${disc}` : "Select all tracks",
+      hint: String(discPaths.length),
+      onSelect: () => {
+        setSelectedPaths(discPaths);
+        closeMenu(true);
+      },
+    });
+  }
 
   if (loading && !root) {
     return (
@@ -542,7 +648,7 @@ export function WorkspaceView({
   }
 
   return (
-    <div className={`sr-workspace${detailsVisible ? " sr-workspace--with-inspector" : ""}`} data-testid="workspace">
+    <div className="sr-workspace" data-testid="workspace">
       <aside className="sr-side">
         <details
           className="sr-folder-disclosure"
@@ -655,7 +761,7 @@ export function WorkspaceView({
           <button
             type="button"
             className="sr-btn"
-            disabled={loading || savingPath !== null}
+            disabled={loading || drafts.saving}
             onClick={() => {
               const path = (error ? loadingPath : null) ?? directory?.path ?? root.path;
               void loadDirectory(path, path === root.path);
@@ -743,9 +849,10 @@ export function WorkspaceView({
             <div className="sr-album-hero__actions">
               <TrackTools
                 albumPath={isLibraryRoot ? null : directory?.path ?? null}
-                disabled={loading || savingPath !== null}
+                disabled={loading || drafts.saving}
                 tracks={directoryTracks}
                 selectedPaths={selectedPaths}
+                searchRequest={searchRequest}
                 api={api}
                 onApplied={async () => {
                   if (directory) await loadDirectory(directory.path, directory.path === root.path);
@@ -767,61 +874,89 @@ export function WorkspaceView({
             </button>
           </div>}
         </div>
-        {!loading && directory && displayedTracks.length === 0 ? (
-          <div className="sr-empty" data-testid="workspace-empty">
-            <h3 className="sr-empty__title">
-              {directoryTracks.length === 0
-                ? isLibraryRoot ? "This library has no music" : "This folder has no music"
-                : filterText ? "No matching tracks" : "No files need attention"}
-            </h3>
-            {directoryTracks.length === 0 ? (
-              <p className="sr-empty__body">Add audio files to this folder and select Refresh, or choose another folder.</p>
-            ) : filterText ? (
-              <button type="button" className="sr-btn" onClick={() => setFilterText("")}>Clear track filter</button>
+        <div className={`sr-work${detailsVisible && workWidth >= SIDE_EDITOR_FROM ? " sr-work--side" : ""}`} ref={attachWork}>
+          <div className="sr-work__table">
+            {!loading && directory && displayedTracks.length === 0 ? (
+              <div className="sr-empty" data-testid="workspace-empty">
+                <h3 className="sr-empty__title">
+                  {directoryTracks.length === 0
+                    ? isLibraryRoot ? "This library has no music" : "This folder has no music"
+                    : filterText ? "No matching tracks" : "No files need attention"}
+                </h3>
+                {directoryTracks.length === 0 ? (
+                  <p className="sr-empty__body">Add audio files to this folder and select Refresh, or choose another folder.</p>
+                ) : filterText ? (
+                  <button type="button" className="sr-btn" onClick={() => setFilterText("")}>Clear track filter</button>
+                ) : (
+                  <button type="button" className="sr-btn" onClick={() => setAttentionOnly(false)}>Show all files</button>
+                )}
+              </div>
             ) : (
-              <button type="button" className="sr-btn" onClick={() => setAttentionOnly(false)}>Show all files</button>
+              <TrackTable
+                tracks={displayedTracks}
+                trackStatus={trackStatus}
+                selectedPaths={selectedPaths}
+                directoryNames={directory?.names}
+                coverDataUrl={directory?.coverDataUrl ?? null}
+                sort={sort}
+                onSortChange={setSort}
+                onSelectTrack={(path) => selectTracks([path])}
+                onSelectionChange={selectTracks}
+                visibleColumns={visibleColumns}
+                onOpenMenu={openMenu}
+                onEdit={(field) => focusLater({ kind: "field", field })}
+              />
             )}
           </div>
-        ) : (
-          <TrackTable
-            tracks={displayedTracks}
-            trackStatus={trackStatus}
-            selectedPaths={selectedPaths}
-            directoryNames={directory?.names}
-            coverDataUrl={directory?.coverDataUrl ?? null}
-            sort={sort}
-            onSortChange={setSort}
-            onSelectTrack={(path) => selectTracks([path])}
-            onSelectionChange={selectTracks}
-            visibleColumns={visibleColumns}
-          />
-        )}
+          <aside
+            className="sr-pane sr-inspector"
+            ref={inspectorRef}
+            hidden={!detailsVisible}
+            aria-label="Track editor"
+          >
+            <h2 className="sr-inspector__label">Track editor</h2>
+            <TagEditor
+              tracks={editorTracks}
+              suggestionTracks={directoryTracks}
+              drafts={drafts}
+              hasLrc={editorTracks.length === 1 ? directory?.names.has(
+                `${fileNameOf(editorTracks[0].path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase(),
+              ) : undefined}
+              onMoreTags={(focusField) => openMoreTags(editorTracks.map((track) => track.path), focusField)}
+              onStep={step}
+              canStep={{ prev: stepIndex > 0, next: stepIndex >= 0 && stepIndex < displayedTracks.length - 1 }}
+              onReturnToTable={() => selectedTrackPath && focusLater({ kind: "row", path: selectedTrackPath })}
+            />
+          </aside>
+        </div>
 
       </section>
-      <aside
-        className="sr-pane sr-inspector"
-        ref={inspectorRef}
-        hidden={!detailsVisible}
-        aria-label="Track editor"
-      >
-        <h2 className="sr-inspector__label">Track editor</h2>
-        <TrackDetailEditor
-          tracks={selectedTrack ? [selectedTrack] : []}
-          coverDataUrl={directory?.coverDataUrl ?? null}
-          hasLrc={selectedTrack ? directory?.names.has(
-            `${fileNameOf(selectedTrack.path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase(),
-          ) : false}
-          saving={selectedTrackPath !== null && savingPath === selectedTrackPath}
-          anotherFileSaving={savingPath !== null && savingPath !== selectedTrackPath}
-          saveResult={selectedTrackPath ? saveResults[selectedTrackPath] : undefined}
-          inspector
-          trackPosition={selectedTrackPosition >= 0 && isAlbumFolder
-            ? selectedTrackPosition + 1
-            : selectedTrack?.trackNumber ?? undefined}
-          albumTrackCount={isAlbumFolder ? directoryTracks.length : undefined}
-          onApply={applyFields}
+
+      {menu && menuTrack && (
+        <RowMenu
+          x={menu.x}
+          y={menu.y}
+          label={`Actions for ${menu.paths.length} track${menu.paths.length === 1 ? "" : "s"}`}
+          items={menuItems}
+          onClose={closeMenu}
         />
-      </aside>
+      )}
+      {moreTags && (
+        <MoreTagsDialog
+          api={api}
+          tracks={moreTags.paths
+            .map((path) => directoryTracks.find((track) => track.path === path))
+            .filter((track): track is TrackData => Boolean(track))}
+          focusField={moreTags.focusField}
+          onClose={closeMoreTags}
+          onWritten={mergeWritten}
+          onApplied={(updated) => {
+            mergeWritten(updated);
+            drafts.noteSaved([...new Set(updated.map((track) => track.path))]);
+            closeMoreTags();
+          }}
+        />
+      )}
 
       {settingsOpen && (
         <WorkspaceSettingsDrawer

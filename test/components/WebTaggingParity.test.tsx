@@ -20,11 +20,6 @@ import {
   hasSidecarLrc,
 } from "../../src/web/columns";
 import { TrackTable } from "../../src/web/TrackTable";
-import {
-  buildTrackPatch,
-  parseArtistList,
-  TrackDetailEditor,
-} from "../../src/web/TrackDetailEditor";
 import { formatBitrate, formatBytes, formatDuration } from "../../src/web/format";
 import { WebShell } from "../../src/web/WebShell";
 import { WorkspaceView } from "../../src/web/WorkspaceView";
@@ -128,7 +123,9 @@ describe("workspace table parity contract", () => {
     const cells = within(row).getAllByRole("cell");
     expect(cells[1].textContent).toBe("01 - Opening Track.flac");
     expect(cells[2].textContent).toBe("Opening Track");
-    expect(cells[3].textContent).toBe("Artist Alpha, Artist Beta");
+    // The lead name, then a pill counting the other credits; the full list is in More tags.
+    expect(cells[3].textContent).toBe("Artist Alpha +1");
+    expect(within(cells[3] as HTMLElement).getByText("+1").getAttribute("title")).toBe("Artist Beta");
     expect(cells[4].textContent).toBe("Reference Album One");
     expect(cells[5].textContent).toBe("Artist Alpha");
     expect(cells[6].textContent).toBe("No");
@@ -245,85 +242,7 @@ describe("workspace selection", () => {
   });
 });
 
-describe("detail editor patch semantics", () => {
-  it("splits a disc value into discNumber and discTotal", () => {
-    const patch = buildTrackPatch({
-      title: "T",
-      artistsText: "A",
-      album: "AL",
-      albumArtist: "AA",
-      year: "2019",
-      genre: "G",
-      composer: "",
-      comment: "",
-      description: "",
-      lyrics: "",
-      discNumber: "1",
-      discTotal: "2",
-      trackNumber: "3",
-      trackTotal: "4",
-    });
-
-    expect(patch.discNumber).toBe(1);
-    expect(patch.discTotal).toBe(2);
-    expect(patch.trackNumber).toBe(3);
-    expect(patch.trackTotal).toBe(4);
-  });
-
-  it("clears optional fields instead of sending empty strings", () => {
-    const patch = buildTrackPatch({
-      title: "T",
-      artistsText: "",
-      album: "",
-      albumArtist: "",
-      year: "",
-      genre: "",
-      composer: "",
-      comment: "",
-      description: "",
-      lyrics: "",
-      discNumber: "",
-      discTotal: "",
-      trackNumber: "",
-      trackTotal: "",
-    });
-
-    expect(patch.title).toBe("T");
-    expect(patch.album).toBeNull();
-    expect(patch.genre).toBeNull();
-    expect(patch.comment).toBeNull();
-    expect(patch.description).toBeNull();
-    expect(patch.trackNumber).toBeNull();
-    expect(patch.lyrics).toBeNull();
-    expect(patch.artists).toEqual([]);
-    expect(patch.discNumber).toBeNull();
-  });
-
-  it("turns lyrics text into a lyrics document", () => {
-    const patch = buildTrackPatch({
-      title: "",
-      artistsText: "",
-      album: "",
-      albumArtist: "",
-      year: "",
-      genre: "",
-      composer: "",
-      comment: "",
-      description: "",
-      lyrics: "line one",
-      discNumber: "",
-      discTotal: "",
-      trackNumber: "",
-      trackTotal: "",
-    });
-    expect(patch.lyrics).toEqual({ plainLyrics: "line one", syncedLyrics: null });
-  });
-
-  it("splits comma and semicolon separated artist credits", () => {
-    expect(parseArtistList("Alpha, Beta; Gamma")).toEqual(["Alpha", "Beta", "Gamma"]);
-    expect(parseArtistList("  ")).toEqual([]);
-  });
-
+describe("detail editor readouts", () => {
   it("formats technical readouts and degrades to an em dash", () => {
     expect(formatDuration(12)).toBe("0:12");
     expect(formatDuration(125)).toBe("2:05");
@@ -332,109 +251,6 @@ describe("detail editor patch semantics", () => {
     expect(formatBitrate(0)).toBe("—");
     expect(formatBytes(157286)).toBe("154 KB");
     expect(formatBytes(null)).toBe("—");
-  });
-
-  it("renders the reference's editor sections", () => {
-    render(<TrackDetailEditor tracks={[track()]} onApply={vi.fn()} />);
-
-    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual([
-      "Basic Information",
-      "Media Information",
-      "Lyric Information",
-      "Category Information",
-      "Metadata Information",
-      "Technical Information",
-    ]);
-  });
-
-  it("asks for a selection instead of rendering a half-empty editor", () => {
-    render(<TrackDetailEditor tracks={[]} onApply={vi.fn()} />);
-    expect(screen.getByTestId("editor-empty")).toBeTruthy();
-    expect(screen.queryByTestId("track-editor")).toBeNull();
-  });
-
-  it("leaves the file name out of the file details", () => {
-    render(<TrackDetailEditor tracks={[track()]} onApply={vi.fn()} />);
-
-    // The file name is not an editable tag, and the file table already carries
-    // it as its own column, so repeating it in the details pane only crowded
-    // out the fields the user can actually change.
-    expect(screen.queryByTestId("editor-file-name")).toBeNull();
-    expect(screen.queryByText("File Name")).toBeNull();
-    expect(screen.getByLabelText("Title")).toBeTruthy();
-  });
-
-  it("disables Apply until a field changes, so Cancel can never write", () => {
-    render(<TrackDetailEditor tracks={[track()]} onApply={vi.fn()} />);
-    const apply = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
-    expect(apply.disabled).toBe(true);
-
-    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Changed" } });
-    expect((screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect((screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Opening Track");
-  });
-
-  it("submits the staged patch through onApply", () => {
-    const onApply = vi.fn();
-    render(<TrackDetailEditor tracks={[track()]} onApply={onApply} />);
-
-    fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-
-    expect(onApply).toHaveBeenCalledTimes(1);
-    expect(onApply.mock.calls[0][0].genre).toBe("Jazz");
-  });
-
-  describe("with several tracks selected", () => {
-    const pair = () => [
-      track({ path: "/m/a.flac", album: "First Album", year: "2019", title: "A" }),
-      track({ path: "/m/b.flac", album: "Second Album", year: "2019", title: "B" }),
-    ];
-
-    // A field the selection disagrees on has no honest value to show; showing
-    // one track's would invite saving it over the others.
-    it("leaves a disagreeing field empty as Mixed values and shows an agreed one", () => {
-      render(<TrackDetailEditor tracks={pair()} onApply={vi.fn()} />);
-      const album = screen.getByLabelText("Albums") as HTMLInputElement;
-      expect(album.value).toBe("");
-      expect(album.placeholder).toBe("Mixed values");
-      expect((screen.getByLabelText("Year") as HTMLInputElement).value).toBe("2019");
-    });
-
-    it("disables the fields that identify one recording", () => {
-      render(<TrackDetailEditor tracks={pair()} onApply={vi.fn()} />);
-      expect((screen.getByLabelText("Title") as HTMLInputElement).disabled).toBe(true);
-      expect((screen.getByLabelText("Track No.") as HTMLInputElement).disabled).toBe(true);
-      expect((screen.getByLabelText("Lyrics") as HTMLTextAreaElement).disabled).toBe(true);
-      expect((screen.getByLabelText("Genres") as HTMLInputElement).disabled).toBe(false);
-    });
-
-    it("never writes an untouched mixed field", () => {
-      const onApply = vi.fn();
-      render(<TrackDetailEditor tracks={pair()} onApply={onApply} />);
-      fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
-      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-      expect(onApply).toHaveBeenCalledTimes(1);
-      expect(onApply.mock.calls[0][0]).toEqual({ genre: "Jazz" });
-    });
-
-    it("hides the per-file technical readout", () => {
-      render(<TrackDetailEditor tracks={pair()} onApply={vi.fn()} />);
-      expect(screen.queryByTestId("editor-technical")).toBeNull();
-    });
-  });
-
-  it("reports LRC sidecar state", () => {
-    const { rerender } = render(
-      <TrackDetailEditor tracks={[track()]} hasLrc onApply={vi.fn()} />,
-    );
-    expect(screen.getByTestId("editor-lrc-status").textContent).toBe("Present");
-    rerender(<TrackDetailEditor tracks={[track()]} hasLrc={false} onApply={vi.fn()} />);
-    expect(screen.getByTestId("editor-lrc-status").textContent).toBe("None");
   });
 });
 
@@ -505,7 +321,10 @@ describe("workspace data flow", () => {
       })),
       listDirectory: vi.fn(async () => options.entries ?? []),
       getCoverDataUrl: vi.fn(async () => options.cover ?? null),
-      writeTrack: vi.fn(async (_path: string, _fields: Record<string, unknown>) => track()),
+      writeTracks: vi.fn(async (updates: Array<{ path: string; fields: Record<string, unknown> }>) => ({
+        tracks: updates.map(() => track()),
+        failures: [],
+      })),
     };
   }
 
@@ -535,31 +354,30 @@ describe("workspace data flow", () => {
 
   it("updates the selected row from writer readback", async () => {
     const api = fakeApi();
-    api.writeTrack.mockResolvedValueOnce(track({ title: "Readback title" }));
+    api.writeTracks.mockResolvedValueOnce({ tracks: [track({ title: "Readback title" })], failures: [] });
     render(<WorkspaceView api={api as unknown as Window["api"]} />);
     await waitFor(() => expect(screen.getByTestId("workspace-table")).toBeTruthy());
 
     fireEvent.click(within(screen.getByTestId("workspace-row")).getByRole("button"));
     fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Renamed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(api.writeTrack).toHaveBeenCalledTimes(1));
-    expect(api.writeTrack.mock.calls[0][0]).toBe(track().path);
-    expect(api.writeTrack.mock.calls[0][1].title).toBe("Renamed");
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
+    expect(api.writeTracks.mock.calls[0][0]).toEqual([{ path: track().path, fields: { title: "Renamed" } }]);
     expect(api.readDirectory).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText("Readback title")).toBeTruthy();
+    expect(await within(screen.getByTestId("workspace-row")).findByText("Readback title")).toBeTruthy();
     expect(screen.getByLabelText("Title")).toHaveProperty("value", "Readback title");
   });
 
   it("surfaces a write failure instead of silently dropping it", async () => {
     const api = fakeApi();
-    api.writeTrack.mockRejectedValueOnce(new Error("readback mismatch"));
+    api.writeTracks.mockRejectedValueOnce(new Error("readback mismatch"));
     render(<WorkspaceView api={api as unknown as Window["api"]} />);
     await waitFor(() => expect(screen.getByTestId("workspace-table")).toBeTruthy());
 
     fireEvent.click(within(screen.getByTestId("workspace-row")).getByRole("button"));
     fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Renamed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("readback mismatch");
