@@ -33,6 +33,7 @@ function track(path: string, overrides: Partial<TrackData> = {}): TrackData {
     year: "2019",
     genre: "Ambient",
     composer: null,
+    remixers: [],
     comment: null,
     description: null,
     lyrics: null,
@@ -129,6 +130,23 @@ describe("planWrites", () => {
       { key: "ARTISTS", value: "Lead" }, { key: "ARTISTS", value: "Guest" }, { key: "MOOD", value: "tense" },
     ]));
     expect(write.extras).toHaveLength(3);
+  });
+
+  it("credits remixers as their own list, apart from artists, without listing the raw REMIXER tag", () => {
+    // Navidrome reads the remixer role from REMIXER; folding remixers into Artists credits them as performers.
+    const a = fileTagsOf(track("/r1.flac", { remixers: ["Kova", "Mira"] }), [extra("REMIXER", "Kova"), extra("REMIXER", "Mira")]);
+    const b = fileTagsOf(track("/r2.flac", { remixers: ["Kova"] }), [extra("REMIXER", "Kova"), extra("TPE4", "Kova")]);
+    const rows = rowsOf([a, b]);
+    expect(rows.filter((row) => row.field === "remixers").map((row) => [row.from, row.carriers.length])).toEqual([["Kova", 2], ["Mira", 1]]);
+    expect(rows.some((row) => ["REMIXER", "TPE4", "MIXARTIST"].includes(row.field))).toBe(false);
+
+    const renamed = rows.map((row) => (row.field === "remixers" && row.from === "Mira" ? { ...row, value: "Mira Vale" } : row));
+    expect(planWrites([a, b], renamed)).toEqual([{ path: "/r1.flac", fields: { remixers: ["Kova", "Mira Vale"] }, extras: null }]);
+  });
+
+  it("offers no empty remixers row on a track that has none", () => {
+    const rows = rowsOf([fileTagsOf(track("/plain.flac"), [])]);
+    expect(rows.some((row) => row.field === "remixers")).toBe(false);
   });
 
   it("renaming a value touches only the files that carry it", () => {

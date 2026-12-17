@@ -20,7 +20,7 @@ function track(path: string, overrides: Partial<TrackData> = {}): TrackData {
   return {
     path, title: path, artist: "Lead", artists: ["Lead"], album: "Album",
     albumArtist: "Lead", albumArtists: ["Lead"], trackNumber: 1, trackTotal: 2,
-    discNumber: 1, discTotal: 1, year: "2019", genre: "Ambient", composer: null,
+    discNumber: 1, discTotal: 1, year: "2019", genre: "Ambient", composer: null, remixers: [],
     comment: null, description: null, lyrics: null, compilation: null,
     musicbrainzTrackId: null, musicbrainzAlbumId: null, musicbrainzArtistId: null,
     discogsArtistId: null, discogsReleaseId: null, hasCover: false, sizeBytes: 1,

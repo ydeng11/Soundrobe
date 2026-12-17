@@ -101,7 +101,7 @@ export function keyFieldPatch(
 export type Section = "Credits" | "Notes" | "Identifiers and other tags";
 
 type StandardId =
-  | "artists" | "albumArtists" | "composer" | "comment" | "description" | "lyrics"
+  | "artists" | "albumArtists" | "remixers" | "composer" | "comment" | "description" | "lyrics"
   | "musicbrainzTrackId" | "musicbrainzAlbumId" | "musicbrainzArtistId"
   | "discogsReleaseId" | "discogsArtistId";
 
@@ -122,6 +122,7 @@ interface FieldSpec {
 export const STANDARD_FIELDS: readonly FieldSpec[] = [
   { id: "artists", label: "Artists", section: "Credits", list: true, always: true },
   { id: "albumArtists", label: "Album artists", section: "Credits", list: true, always: true },
+  { id: "remixers", label: "Remixers", section: "Credits", list: true, always: false },
   { id: "composer", label: "Composer", section: "Credits", list: false, always: true },
   { id: "comment", label: "Comment", section: "Notes", list: false, always: true },
   { id: "description", label: "Description", section: "Notes", list: false, always: true },
@@ -169,7 +170,7 @@ export function isMultiline(field: string): boolean {
  * out, so they still travel in that list unchanged.
  */
 const STANDARD_RAW_KEYS: ReadonlySet<string> = new Set([
-  "ARTISTS", "ALBUMARTISTS", "COMMENT", "DESCRIPTION",
+  "ARTISTS", "ALBUMARTISTS", "REMIXER", "MIXARTIST", "TPE4", "COMMENT", "DESCRIPTION",
   "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_ARTISTID",
   "DISCOGS_ARTIST_ID", "DISCOGS_RELEASE_ID",
 ]);
