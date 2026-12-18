@@ -8,7 +8,7 @@ Install Chromaprint's `fpcalc` on the host running Soundrobe (`brew install chro
 
 Register an application at [AcoustID](https://acoustid.org/webservice) and use its application/client key, rather than a fingerprint-submission user key. In browser Tag sources or desktop AI & Providers, enter the application key and enable AcoustID recognition. Online metadata lookup must remain enabled.
 
-Alternatively, put `AUTO_TAG_ACOUSTID_ENABLED=true` and `AUTO_TAG_ACOUSTID_API_KEY=your-application-key` in `.env.local` for commands launched through `just`, or the service's environment. Saved settings use `acoustid_enabled` and `acoustid_api_key` in the existing config.yaml. Keys remain native and are masked in renderer responses. Blank or masked values preserve a saved key.
+Alternatively, put `AUTO_TAG_ACOUSTID_ENABLED=true` and `AUTO_TAG_ACOUSTID_API_KEY=your-application-key` in `.env.local` for commands launched through `just`, or the service's environment. `just dev`, `just web-local` and `just web-library` enable recognition by default; set `AUTO_TAG_ACOUSTID_ENABLED=false` in `.env.local` to opt out. Elsewhere the default stays off. Saved settings use `acoustid_enabled` and `acoustid_api_key` in the existing config.yaml. Keys remain native and are masked in renderer responses. Blank or masked values preserve a saved key.
 
 ## Behavior
 

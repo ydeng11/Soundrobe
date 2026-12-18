@@ -60,6 +60,7 @@ dev: _deps-check
     exec env \
         SOUNDROBE_LOG="${SOUNDROBE_LOG:-trace}" \
         AUTO_TAG_CHINESE_SCRIPT="${AUTO_TAG_CHINESE_SCRIPT:-simplified}" \
+        AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
         npm run dev
 
 # `library_root` must contain one directory per browser-visible library, matching
@@ -80,6 +81,7 @@ web-local library_root: _deps-check
         SOUNDROBE_PUBLIC_URL="${SOUNDROBE_PUBLIC_URL:-http://127.0.0.1:8080}" \
         SOUNDROBE_ADDITIONAL_ORIGINS="${SOUNDROBE_ADDITIONAL_ORIGINS:-http://localhost:8080}" \
         SOUNDROBE_LIBRARY_ROOT_DIR="$library_root" \
+        AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
         SOUNDROBE_WEB_ROOT="$PWD/dist" \
         SOUNDROBE_DATA_DIR="$data_dir" \
         cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server
@@ -103,6 +105,7 @@ web-library library: _deps-check
         SOUNDROBE_PUBLIC_URL="${SOUNDROBE_PUBLIC_URL:-http://127.0.0.1:8080}" \
         SOUNDROBE_ADDITIONAL_ORIGINS="${SOUNDROBE_ADDITIONAL_ORIGINS:-http://localhost:8080}" \
         SOUNDROBE_LIBRARY_DIR="$(cd "$library" && pwd)" \
+        AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
         SOUNDROBE_WEB_ROOT="$PWD/dist" \
         SOUNDROBE_DATA_DIR="$data_dir" \
         cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server

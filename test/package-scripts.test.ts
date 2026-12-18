@@ -278,6 +278,28 @@ describe("package scripts", () => {
     expect(justfile).toContain("live-cover-picker.spec.ts");
   });
 
+  // Intent: development runs exercise AcoustID recognition by default, while
+  // the shipped config default stays off and .env.local can still opt out.
+  it("enables AcoustID by default for local dev runs without forcing it", () => {
+    const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
+    for (const header of [
+      /^dev: _deps-check$/m,
+      /^web-local library_root: _deps-check$/m,
+      /^web-library library: _deps-check$/m,
+    ]) {
+      const start = justfile.search(header);
+      expect(start, String(header)).toBeGreaterThanOrEqual(0);
+      const recipe = justfile.slice(start, justfile.indexOf("\n\n", start));
+      expect(recipe, String(header)).toContain(
+        'AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}"',
+      );
+    }
+
+    // A template that copies into .env.local must not silently disable it.
+    const envExample = readFileSync(resolve(__dirname, "../.env.example"), "utf8");
+    expect(envExample).not.toMatch(/^AUTO_TAG_ACOUSTID_ENABLED=false$/m);
+  });
+
   it("declares every required unsigned Tauri bundle target", () => {
     const { scripts } = readPackageJson();
     const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
