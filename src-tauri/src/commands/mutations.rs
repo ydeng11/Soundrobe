@@ -1650,6 +1650,10 @@ fn is_reserved_extra_key(key: &str) -> bool {
 }
 
 fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
+    let stored_lists: Vec<(&str, String)> = PLURAL_TAGS
+        .iter()
+        .filter_map(|row| sole_user_text(tag, row.txxx).map(|content| (row.txxx, content.to_owned())))
+        .collect();
     let descriptions = (&*tag)
         .into_iter()
         .filter_map(|frame| match frame {
@@ -1687,12 +1691,15 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         }
     }
     for (description, values) in groups {
-        let separator = if plural_tags::canonical_txxx(&description).is_some() {
-            LIST_SEPARATOR
+        let content = if plural_tags::canonical_txxx(&description).is_some() {
+            stored_lists
+                .iter()
+                .find(|(txxx, content)| *txxx == description && split_list(content) == values)
+                .map_or_else(|| values.join(LIST_SEPARATOR), |(_, content)| content.clone())
         } else {
-            "\0"
+            values.join("\0")
         };
-        tag.insert_user_text(description, values.join(separator));
+        tag.insert_user_text(description, content);
     }
 }
 
@@ -8739,6 +8746,15 @@ mod tests {
             write_track_dispatch(&path, &title).unwrap();
             assert_eq!(stored_remixer().as_deref(), Some("DJ One\0DJ Two"), "{name}: an unrelated edit keeps the list frame as written");
             assert_eq!(read_track_metadata(&path).unwrap().remixers, ["DJ One", "DJ Two"], "{name}: unrelated edit");
+
+            let mut rows: Vec<ExtraTagUpdate> = crate::commands::tracks::read_extra_tags(&path)
+                .into_iter()
+                .map(|tag| ExtraTagUpdate { key: tag.key, value: tag.value })
+                .collect();
+            rows.push(ExtraTagUpdate { key: "LABEL".into(), value: "New Label".into() });
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(stored_remixer().as_deref(), Some("DJ One\0DJ Two"), "{name}: a More tags save that leaves the list alone keeps it as written");
+            assert_eq!(stored_tag().get_user_text("LABEL"), Some("New Label"), "{name}");
             fs::remove_dir_all(root).unwrap();
         }
     }
