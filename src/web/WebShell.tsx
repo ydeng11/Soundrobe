@@ -14,7 +14,7 @@ import "./tokens.css";
 import "./web.css";
 
 /** In-scope browser destinations. Library/player surfaces are out of scope. */
-export type WebView = "workspace" | "sources" | "monitoring" | "staging" | "settings";
+export type WebView = "workspace" | "monitoring" | "staging" | "settings";
 
 export interface WebShellProps {
   activeView?: WebView;
@@ -26,7 +26,6 @@ const NAVIGATION: Array<{ view: WebView; label: string; icon: React.ReactNode }>
   { view: "workspace", label: "Workspace", icon: <WorkspaceIcon /> },
   { view: "monitoring", label: "Monitoring", icon: <MonitoringIcon /> },
   { view: "staging", label: "Staging", icon: <StagingIcon /> },
-  { view: "sources", label: "Tag sources", icon: <SourcesIcon /> },
   { view: "settings", label: "Settings", icon: <SettingsIcon /> },
 ];
 
@@ -74,15 +73,6 @@ function WorkspaceIcon() {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <path d="M3 9h18M9 9v11" />
-    </svg>
-  );
-}
-
-function SourcesIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-      <path d="M12 3v4M12 17v4M3 12h4M17 12h4" />
-      <circle cx="12" cy="12" r="3.5" />
     </svg>
   );
 }

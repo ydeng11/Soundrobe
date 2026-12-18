@@ -136,9 +136,6 @@ describe("browser workspace state-token contract", () => {
   });
 
   it("keeps page actions and section navigation reachable while long pages scroll", () => {
-    expect(web).toMatch(
-      /\.sr-main--sources \.sr-page-header\s*\{[^}]*position:\s*sticky/s,
-    );
     expect(web).toMatch(/\.sr-tabs--settings\s*\{[^}]*position:\s*sticky/s);
     expect(web).toMatch(
       /@media \(max-width: 900px\) \{[\s\S]*?\.sr-summary\s*\{[^}]*grid-template-columns:\s*repeat\(2,/s,

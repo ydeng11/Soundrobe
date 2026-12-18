@@ -11,15 +11,16 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { SettingsView } from "../../src/web/SettingsView";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   EMPTY_TAG_SOURCES,
-  TagSourcesView,
+  TagSourcesSection,
   buildTagSourceWrites,
   connectionTestKey,
   isRedacted,
   type TagSourceSettings,
-} from "../../src/web/TagSourcesView";
+} from "../../src/web/TagSourcesSection";
 
 afterEach(cleanup);
 
@@ -90,11 +91,10 @@ describe("tag sources view", () => {
   }
 
   it("lists the metadata sources and the AI fallback", async () => {
-    render(<TagSourcesView api={fakeApi() as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={fakeApi() as unknown as Window["api"]} />);
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Tag sources" })).toBeTruthy();
-    expect(screen.getByText(/Manage metadata and artwork providers/i)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Save" }).closest(".sr-toolbar")).toBeTruthy();
+    expect(await screen.findByText("MusicBrainz")).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
     expect(await screen.findByText("MusicBrainz")).toBeTruthy();
     expect(screen.getByText("Discogs")).toBeTruthy();
     expect(screen.getByText("TheAudioDB")).toBeTruthy();
@@ -106,7 +106,7 @@ describe("tag sources view", () => {
 
   it("reports which sources are already configured", async () => {
     render(
-      <TagSourcesView
+      <TagSourcesSection
         api={fakeApi({ discogsToken: REDACTED, theAudioDbApiKey: "" }) as unknown as Window["api"]}
       />,
     );
@@ -116,7 +116,7 @@ describe("tag sources view", () => {
   });
 
   it("loads redacted credentials without exposing a usable value", async () => {
-    render(<TagSourcesView api={fakeApi({ llmApiKey: REDACTED }) as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={fakeApi({ llmApiKey: REDACTED }) as unknown as Window["api"]} />);
 
     const key = (await screen.findByLabelText("AI API key")) as HTMLInputElement;
     expect(key.value).toBe(REDACTED);
@@ -124,7 +124,7 @@ describe("tag sources view", () => {
 
   it("saves only the changed fields, keeping the stored secrets intact", async () => {
     const api = fakeApi({ discogsToken: REDACTED, llmProvider: "openai", llmModel: "gpt-4o" });
-    render(<TagSourcesView api={api as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
 
     const model = (await screen.findByLabelText("AI model")) as HTMLInputElement;
     fireEvent.change(model, { target: { value: "gpt-4o-mini" } });
@@ -140,7 +140,7 @@ describe("tag sources view", () => {
   it("retries a failed save with the draft and skips fields already written", async () => {
     const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org" });
     api.setConfig.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("config write failed"));
-    render(<TagSourcesView api={api as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
 
     const model = await screen.findByLabelText("AI model");
     fireEvent.change(model, { target: { value: "gpt-4o-mini" } });
@@ -162,7 +162,7 @@ describe("tag sources view", () => {
   it("exposes a load failure with a retry before credentials can be changed", async () => {
     const api = fakeApi({ llmModel: "gpt-4o" });
     api.getConfig.mockRejectedValueOnce(new Error("config unavailable"));
-    render(<TagSourcesView api={api as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
     expect((await screen.findByRole("alert")).textContent).toContain("config unavailable");
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
 
@@ -172,7 +172,7 @@ describe("tag sources view", () => {
 
   it("tests the connection with a blank key when the key is redacted", async () => {
     const api = fakeApi({ llmApiKey: REDACTED, llmModel: "gpt-4o", llmProvider: "openai" });
-    render(<TagSourcesView api={api as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
 
     await screen.findByLabelText("AI model");
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
@@ -182,7 +182,7 @@ describe("tag sources view", () => {
   });
 
   it("disables the connection test until a model is chosen", async () => {
-    render(<TagSourcesView api={fakeApi() as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={fakeApi() as unknown as Window["api"]} />);
 
     const button = (await screen.findByRole("button", {
       name: "Test connection",
@@ -193,7 +193,7 @@ describe("tag sources view", () => {
   it("reports a connection failure with the service message", async () => {
     const api = fakeApi({ llmModel: "gpt-4o" });
     api.testLlmConnection.mockRejectedValueOnce(new Error("401 unauthorized"));
-    render(<TagSourcesView api={api as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
 
     await screen.findByLabelText("AI model");
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
@@ -206,7 +206,7 @@ describe("tag sources view", () => {
 describe("AcoustID settings", () => {
   it("preserves masked keys while saving opt-in and accepts a replacement key", async () => {
     const api = { getConfig: vi.fn(async () => ({ acoustidApiKey: "****abcd", acoustidEnabled: false })), setConfig: vi.fn(async () => undefined) };
-    render(<TagSourcesView api={api as unknown as Window["api"]} />);
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
     const key = await screen.findByLabelText("AcoustID application key");
     fireEvent.click(screen.getByLabelText("Enable AcoustID recognition"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -215,5 +215,64 @@ describe("AcoustID settings", () => {
     fireEvent.change(key, { target: { value: "new-application-key" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.setConfig).toHaveBeenCalledWith("acoustidApiKey", "new-application-key"));
+  });
+});
+
+describe("tag sources inside Settings", () => {
+  function settingsApi(config: Record<string, unknown> = {}) {
+    return {
+      getConfig: vi.fn(async () => config),
+      setConfig: vi.fn(async () => undefined),
+      testLlmConnection: vi.fn(async () => undefined),
+    };
+  }
+  const noop = {
+    loadBackground: async () => ({ enabled: false, schedule: "0 0 * * *", directories: [] }) as never,
+    loadAppInfo: async () => ({}) as never,
+    loadRoots: async () => [],
+  };
+
+  it("shows the providers and AI fallback under one Tag sources group", async () => {
+    const api = settingsApi();
+    render(<SettingsView {...noop} loadConfig={async () => ({})} api={api as unknown as Window["api"]} />);
+
+    const group = await screen.findByTestId("settings-sources");
+    expect(within(group).getByRole("heading", { name: "Tag sources" })).toBeTruthy();
+    expect(within(group).getByLabelText("Allow online metadata lookups")).toBeTruthy();
+    expect(await within(group).findByText("MusicBrainz")).toBeTruthy();
+    expect(within(group).getByText("AI fallback")).toBeTruthy();
+    expect(screen.queryByText("Metadata sources")).toBeNull();
+  });
+
+  it("marks the nav Unsaved while provider fields have a draft, and clears it after Save", async () => {
+    const api = settingsApi({ llmModel: "gpt-4o" });
+    render(<SettingsView {...noop} loadConfig={async () => ({})} api={api as unknown as Window["api"]} />);
+
+    fireEvent.change(await screen.findByLabelText("AI model"), { target: { value: "gpt-4o-mini" } });
+    expect(within(screen.getByTestId("settings-nav-sources")).getByText("Unsaved")).toBeTruthy();
+    expect(screen.getByTestId("settings-dirty")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.setConfig).toHaveBeenCalledWith("llmModel", "gpt-4o-mini"));
+    await waitFor(() => expect(screen.queryByTestId("settings-dirty")).toBeNull());
+  });
+
+  it("keeps provider fields usable when the general settings fail to load", async () => {
+    const api = settingsApi({ llmModel: "gpt-4o" });
+    render(
+      <SettingsView
+        {...noop}
+        loadConfig={async () => {
+          throw new Error("settings down");
+        }}
+        api={api as unknown as Window["api"]}
+      />,
+    );
+
+    await screen.findByTestId("settings-load-error");
+    const model = (await screen.findByLabelText("AI model")) as HTMLInputElement;
+    await waitFor(() => expect(model.value).toBe("gpt-4o"));
+    expect(model.disabled).toBe(false);
+    expect((screen.getByLabelText("Use Discogs") as HTMLInputElement).disabled).toBe(true);
   });
 });

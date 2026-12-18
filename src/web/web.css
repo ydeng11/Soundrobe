@@ -1853,17 +1853,16 @@
   gap: var(--sr-header-inset);
 }
 /* Document pages scroll under the fixed header; Workspace keeps its table pane. */
-.sr-main--sources, .sr-main--monitoring, .sr-main--staging, .sr-main--settings {
+.sr-main--monitoring, .sr-main--staging, .sr-main--settings {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.sr-main--sources > .sr-pane, .sr-main--monitoring > .sr-pane, .sr-main--staging > .sr-pane {
+.sr-main--monitoring > .sr-pane, .sr-main--staging > .sr-pane {
   height: auto;
   min-height: 100%;
   overflow: visible;
 }
-.sr-main--sources > .sr-pane,
 .sr-main--monitoring > .sr-pane,
 .sr-main--staging > .sr-pane {
   width: 100%;
@@ -1968,13 +1967,6 @@
   }
 }
 
-.sr-main--sources .sr-page-header {
-  width: 100%;
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  background: var(--sr-surface);
-}
 .sr-sources {
   width: 100%;
   align-content: start;
@@ -2389,10 +2381,6 @@
   .sr-pane--workspace .sr-table-wrap { max-height: min(38dvh, calc(var(--sr-album-row-h) * 5)); }
   .sr-inspector { min-height: 0; overflow: visible; scroll-margin-block: var(--sr-gutter); }
   .sr-main--workspace { scroll-padding-bottom: var(--sr-control-h); }
-
-  .sr-main--sources .sr-toolbar {
-    flex-wrap: wrap;
-  }
 
   .sr-sources {
     grid-template-columns: minmax(0, 1fr);

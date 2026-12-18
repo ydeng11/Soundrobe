@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Tag sources** is no longer a separate page. Its providers (MusicBrainz, AcoustID, Discogs, TheAudioDB) and AI fallback now sit in the **Tag sources** category of Settings, under the online-lookup and Discogs toggles, with their own Save button. The category shows **Unsaved** while credentials are being edited.
 - On Monitoring, the **Next run** tile (and other text tiles such as Background tagging) now uses a smaller font and stays on one line instead of wrapping at the large count size.
 - Selecting an artist in the workspace now lists all of that artist's tracks, album by album and in track order, including tracks in disc folders such as `CD2`. It used to show "0 tracks".
 - The workspace folder sidebar is now **Artists**. It lists only artists and their albums: the library row and folders inside an album, such as `Covers`, no longer appear. The breadcrumb above the track list is gone, because the tree already shows where you are.

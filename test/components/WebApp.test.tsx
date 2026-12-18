@@ -65,6 +65,10 @@ describe("WebApp", () => {
   });
 
   it("keeps the selected folder, filter, and track when the reader visits another page", async () => {
+    // Settings loads background-tagging settings over HTTP when it opens.
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response(JSON.stringify({}), { status: 200 }),
+    );
     const rootPath = "/music/Library";
     const artistPath = `${rootPath}/Artist`;
     const albumPath = `${artistPath}/Album`;
@@ -92,8 +96,8 @@ describe("WebApp", () => {
     fireEvent.change(screen.getByLabelText("Filter tracks"), { target: { value: "Needle" } });
     const loadsBeforeNavigation = readDirectory.mock.calls.length;
 
-    fireEvent.click(screen.getByRole("button", { name: "Tag sources" }));
-    await screen.findByTestId("tag-sources");
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByTestId("settings");
     const workspaceHost = screen.getByTestId("workspace-host");
     expect(workspaceHost.hasAttribute("hidden")).toBe(true);
     expect(workspaceHost.hasAttribute("inert")).toBe(true);
@@ -104,6 +108,7 @@ describe("WebApp", () => {
     expect(screen.getByLabelText("Filter tracks")).toHaveProperty("value", "Needle");
     expect(screen.getByTestId("workspace-row").getAttribute("aria-selected")).toBe("true");
     expect(readDirectory).toHaveBeenCalledTimes(loadsBeforeNavigation);
+    fetchMock.mockRestore();
   });
 });
 

@@ -275,6 +275,11 @@ describe("browser shell", () => {
     expect(screen.queryByRole("button", { name: "Log" })).toBeNull();
   });
 
+  it("has no separate Tag sources destination: it lives in Settings", () => {
+    render(<WebShell><p>body</p></WebShell>);
+    expect(screen.queryByRole("button", { name: "Tag sources" })).toBeNull();
+  });
+
   it("offers no library or player destinations", () => {
     render(<WebShell><p>body</p></WebShell>);
     // Browsing and streaming surfaces stay out of scope: this UI is
@@ -287,7 +292,6 @@ describe("browser shell", () => {
     for (const label of [
       "Workspace",
       "Monitoring",
-      "Tag sources",
       "Settings",
     ]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
