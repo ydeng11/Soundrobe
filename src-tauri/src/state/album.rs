@@ -487,7 +487,9 @@ fn track_from_lofty(path: &Path, size_bytes: u64, tagged: &lofty::file::TaggedFi
         year: first_string(tags, ItemKey::RecordingDate)
             .or_else(|| first_string(tags, ItemKey::Year))
             .map(|value| value.chars().take(4).collect()),
-        genre: first_string(tags, ItemKey::Genre),
+        genre: tags.iter().find_map(|tag| {
+            crate::commands::plural_tags::join_genres(tag.get_strings(ItemKey::Genre))
+        }),
         composer: first_string(tags, ItemKey::Composer),
         comment: first_string(tags, ItemKey::Comment),
         description: first_string(tags, ItemKey::Description),

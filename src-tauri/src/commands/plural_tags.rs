@@ -53,6 +53,26 @@ pub(crate) const PLURAL_TAGS: [PluralTag; 3] = [ARTISTS, ALBUM_ARTISTS, REMIXERS
 /// ARTISTS or ALBUMARTISTS value as one artist. `split_list` still reads ";".
 pub(crate) const LIST_SEPARATOR: &str = "\0";
 
+/// The app carries a track's genres as one string joined by this separator;
+/// file writers split it back into one value per genre. Commas, slashes and
+/// backslashes stay inside a value ("Folk, World, & Country", "Funk / Soul").
+pub(crate) const GENRE_SEPARATOR: &str = "; ";
+
+/// Join the genre values a file holds into the app's one-string form.
+pub(crate) fn join_genres<I, S>(values: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let joined = values
+        .into_iter()
+        .map(|value| value.as_ref().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(GENRE_SEPARATOR);
+    (!joined.is_empty()).then_some(joined)
+}
+
 pub(crate) fn split_list(text: &str) -> Vec<String> {
     text.split([';', '\0'])
         .map(str::trim)

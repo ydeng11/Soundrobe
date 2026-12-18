@@ -787,7 +787,7 @@ fn apply_wav_native_fields(
         track.year = Some(year.chars().take(4).collect());
     }
     if let Some(genre) = id3v2.get_text(&fid("TCON")) {
-        track.genre = Some(genre.to_owned());
+        track.genre = plural_tags::join_genres(genre.split('\0'));
     }
     if let Some(mbid) = id3v2
         .get_user_text("MusicBrainz Release Id")
@@ -1059,6 +1059,10 @@ fn apply_mp4_native_fields(path: &Path, track: &mut TrackData) {
             *(row.track)(track) = found;
         }
     }
+    // Lofty's generic tag keeps only the first ©gen value.
+    if let Some(genre) = plural_tags::join_genres(values(AtomIdent::Fourcc(*b"\xa9gen"))) {
+        track.genre = Some(genre);
+    }
     track.discogs_artist_id = text(freeform("Discogs Artist Id"));
     track.discogs_release_id = text(freeform("Discogs Release Id"));
 }
@@ -1164,7 +1168,7 @@ fn from_tags(
         year: first_string(tags, ItemKey::RecordingDate)
             .or_else(|| first_string(tags, ItemKey::Year))
             .map(|date| date.chars().take(4).collect()),
-        genre: first_string(tags, ItemKey::Genre),
+        genre: genres(tags),
         composer: first_string(tags, ItemKey::Composer),
         comment: first_string(tags, ItemKey::Comment),
         description: first_string(tags, ItemKey::Description),
@@ -1187,6 +1191,17 @@ fn from_tags(
 fn first_string(tags: &[Tag], key: ItemKey) -> Option<String> {
     tags.iter()
         .find_map(|tag| tag.get_string(key).map(ToOwned::to_owned))
+}
+
+/// Every genre the first tag holding any, joined in the app's one-string form.
+fn genres(tags: &[Tag]) -> Option<String> {
+    tags.iter()
+        .find_map(|tag| plural_tags::join_genres(tag.get_strings(ItemKey::Genre)))
+}
+
+fn all_values(tags: &HashMap<String, Vec<String>>, key: &str) -> Option<String> {
+    tags.get(key)
+        .and_then(|values| plural_tags::join_genres(values.iter().flat_map(|v| v.split('\0'))))
 }
 
 fn all_strings(tags: &[Tag], key: ItemKey) -> Vec<String> {
@@ -1505,7 +1520,7 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
         year: first_comment(&comments, "DATE")
             .or_else(|| first_comment(&comments, "YEAR"))
             .map(|value| value.chars().take(4).collect()),
-        genre: first_comment(&comments, "GENRE"),
+        genre: all_values(&comments, "GENRE"),
         composer: first_comment(&comments, "COMPOSER"),
         comment: first_comment(&comments, "COMMENT"),
         description: first_comment(&comments, "DESCRIPTION"),
@@ -2070,7 +2085,7 @@ fn read_flac_fallback(path: &Path, size_bytes: u64) -> Result<Option<TrackData>,
         disc_number: disc.0,
         disc_total: disc.1,
         year: date.map(|value| value.chars().take(4).collect()),
-        genre: first_comment(&comments, "GENRE"),
+        genre: all_values(&comments, "GENRE"),
         composer: first_comment(&comments, "COMPOSER"),
         comment: first_comment(&comments, "COMMENT"),
         description: first_comment(&comments, "DESCRIPTION"),
@@ -2339,7 +2354,7 @@ fn ape_track_from_parts(
         disc_number: disc.0,
         disc_total: disc.1,
         year: date.map(|value| value.chars().take(4).collect()),
-        genre: first_tag(&tags, "GENRE"),
+        genre: all_values(&tags, "GENRE"),
         composer: first_tag(&tags, "COMPOSER"),
         comment: first_tag(&tags, "COMMENT"),
         description: first_tag(&tags, "DESCRIPTION"),
