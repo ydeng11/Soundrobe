@@ -5896,7 +5896,7 @@ mod tests {
         let patch = serde_json::from_value(serde_json::json!({"artists": ["New", "Guest"], "albumArtists": null})).unwrap();
         write_track_with_readback(&queue, path.clone(), patch).await.unwrap();
         let changed = read_id3v2(&path).unwrap();
-        assert_eq!(changed.get_user_text("ARTISTS"), Some("New;Guest"));
+        assert_eq!(changed.get_user_text("ARTISTS"), Some("New\0Guest"), "Navidrome keeps a \";\"-joined ARTISTS frame as one artist");
         assert!(changed.get_user_text("ALBUMARTISTS").is_none(), "raw preservation must not resurrect an explicit removal");
         assert_eq!(changed.get_user_text("EXTRA_A"), Some("keep"));
         let explicit = fs::read(&path).unwrap();
@@ -8627,6 +8627,44 @@ mod tests {
         }
     }
 
+    /// Intent: Navidrome (TagLib) takes TXXX:ARTISTS / TXXX:ALBUMARTISTS values
+    /// as given, so a ";"-joined frame shows as one artist named "A;B". Lists
+    /// must be NUL multi-strings, including on the ID3v2.3 path lyrics select.
+    #[test]
+    fn edited_lists_are_nul_separated_on_id3v23() {
+        let (root, path) = copy_fixture();
+        let patch = serde_json::from_value(serde_json::json!({
+            "lyrics": "la la",
+            "artists": ["One", "Two"],
+            "albumArtists": ["AA One", "AA Two"],
+            "remixers": ["DJ One", "DJ Two"],
+        }))
+        .unwrap();
+        write_mp3_atomic(&path, &patch).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[3], 3, "lyrics select the ID3v2.3 writer");
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(tag.get_user_text("ARTISTS"), Some("One\0Two"));
+        assert_eq!(tag.get_user_text("ALBUMARTISTS"), Some("AA One\0AA Two"));
+        assert_eq!(tag.get_user_text("REMIXER"), Some("DJ One\0DJ Two"));
+        assert_eq!(read_track_metadata(&path).unwrap().artists, ["One", "Two"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Intent: files already written with ";" are left as they are until the
+    /// list itself is edited; an unrelated save must not rewrite them.
+    #[test]
+    fn legacy_semicolon_list_survives_unrelated_edit_and_reads_as_names() {
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.insert_user_text("ALBUMARTISTS".into(), "AA One;AA Two".into());
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        let title = serde_json::from_value::<TrackPatch>(serde_json::json!({"title": "Changed"})).unwrap();
+        write_mp3_atomic(&path, &title).unwrap();
+        assert_eq!(read_id3v2(&path).unwrap().get_user_text("ALBUMARTISTS"), Some("AA One;AA Two"));
+        assert_eq!(read_track_metadata(&path).unwrap().album_artists, ["AA One", "AA Two"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn mixed_case_txxx_list_is_not_duplicated_by_unrelated_edits() {
         let (root, path) = copy_fixture();
@@ -8663,8 +8701,8 @@ mod tests {
         write_extra_tags_dispatch(&path, &rows).unwrap();
         assert_eq!(plural_rows(), expected, "saving the editor unchanged keeps one row per name");
         let tag = read_id3v2(&path).unwrap();
-        assert_eq!(tag.get_user_text("ALBUMARTISTS"), Some("AA One;AA Two"));
-        assert_eq!(tag.get_user_text("REMIXER"), Some("DJ One;DJ Two"));
+        assert_eq!(tag.get_user_text("ALBUMARTISTS"), Some("AA One\0AA Two"), "Navidrome splits plural lists only on NUL");
+        assert_eq!(tag.get_user_text("REMIXER"), Some("DJ One\0DJ Two"));
         let track = read_track_metadata(&path).unwrap();
         assert_eq!(track.album_artists, ["AA One", "AA Two"]);
         assert_eq!(track.remixers, ["DJ One", "DJ Two"]);

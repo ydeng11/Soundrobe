@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Artist, album artist and remixer lists that Soundrobe saves in MP3 and WAV files now show as separate names in Navidrome. They used to be stored as one text such as "A;B", which Navidrome lists as one artist named "A;B". Files saved before this change keep that one-name form until their list is edited again; Soundrobe still reads them as separate names.
 - Artist, album artist and remixer lists that another tagger stored as UTF-16 in an MP3 or WAV file now read as the names written, instead of garbled characters or a name with a hidden mark in front. Saving an unrelated change, such as a new title, no longer writes the garbled text back into the file.
 - The extra tags editor for MP3 and WAV files shows each album artist and remixer as its own row, as it already did for artists, instead of one row such as "A;B". Saving rows that changed stores them the way the main tag editor does; rows left as they were keep the tag stored as it was.
 - MP3 and WAV list tags that another tagger stored the ID3v2.4 way, with several values in one tag, now read as separate names instead of one run-together name, and an unrelated edit, such as a new title or a change to another tag in More tags, leaves them stored as they were.

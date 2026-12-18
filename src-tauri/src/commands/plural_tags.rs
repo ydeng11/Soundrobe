@@ -49,7 +49,9 @@ pub(crate) const REMIXERS: PluralTag = PluralTag {
 
 pub(crate) const PLURAL_TAGS: [PluralTag; 3] = [ARTISTS, ALBUM_ARTISTS, REMIXERS];
 
-pub(crate) const LIST_SEPARATOR: &str = ";";
+/// ID3 TXXX lists are NUL multi-strings: Navidrome keeps a ";"-joined
+/// ARTISTS or ALBUMARTISTS value as one artist. `split_list` still reads ";".
+pub(crate) const LIST_SEPARATOR: &str = "\0";
 
 pub(crate) fn split_list(text: &str) -> Vec<String> {
     text.split([';', '\0'])
