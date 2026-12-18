@@ -25,10 +25,13 @@ import {
   setBackgroundSettings,
   type BackgroundTaggingSettings,
 } from "../shared/web-adapter";
+import { TagSourcesSection } from "./TagSourcesSection";
 import { TechnicalRow } from "./TechnicalRow";
 import { describeCron } from "./monitoring";
 
 export interface SettingsViewProps {
+  /** Used by the tag sources section; defaults to the installed `window.api` facade. */
+  api?: Window["api"];
   /** Injected for tests; defaults to the installed `window.api` facade. */
   loadBackground?: () => Promise<BackgroundTaggingSettings>;
   saveBackground?: (
@@ -65,7 +68,7 @@ const CHINESE_SCRIPT_OPTIONS = [
 
 /** One group per question a reader arrives with, so the page can be navigated. */
 const GROUPS: Array<{ id: string; label: string }> = [
-  { id: "sources", label: "Metadata sources" },
+  { id: "sources", label: "Tag sources" },
   { id: "writing", label: "Tag writing" },
   { id: "lyrics", label: "Lyrics" },
   { id: "automation", label: "Automation" },
@@ -126,6 +129,7 @@ const defaultLoadRoots = () => window.api.listLibraryRoots();
 const defaultCheckDirectory = (path: string) => window.api.listDirectory(path);
 
 export function SettingsView({
+  api = window.api,
   loadBackground = defaultLoadBackground,
   saveBackground = defaultSaveBackground,
   loadConfig = defaultLoadConfig,
@@ -158,6 +162,7 @@ export function SettingsView({
   const [saved, setSaved] = React.useState<Record<string, string>>({});
   /** Per-field pending state, so saving one field does not lock the page. */
   const [pending, setPending] = React.useState<Record<string, boolean>>({});
+  const [tagSourcesDirty, setTagSourcesDirty] = React.useState(false);
   const [activeGroup, setActiveGroup] = React.useState(GROUPS[0].id);
   const pageRef = React.useRef<HTMLDivElement>(null);
 
@@ -494,11 +499,12 @@ export function SettingsView({
     if (!ok) crontabRef.current?.focus();
   }, [crontabRef, persist, scheduleDraft]);
 
+  const loadBlocked = loading || error !== null;
   const scheduleWords = describeCron(scheduleDraft);
   const lyricsUrlDirty = lyricsUrlDraft.trim() !== storedLyricsUrl;
   const customScheduleDirty =
     preset === "custom" && background !== null && scheduleDraft !== background.schedule;
-  const dirty = lyricsUrlDirty || customScheduleDirty;
+  const dirty = lyricsUrlDirty || customScheduleDirty || tagSourcesDirty;
 
   /**
    * Warn before a half-typed value is lost to a page reload. In-page navigation
@@ -550,7 +556,7 @@ export function SettingsView({
           <h1 className="sr-section__title">Settings</h1>
           <p className="sr-page-subtitle">
             Most toggles and preset choices save when changed. Lyrics URL and a custom schedule
-            keep a draft until you save.
+            keep a draft until you save, as do the tag source credentials.
           </p>
         </div>
         <div className="sr-page-actions">
@@ -574,7 +580,9 @@ export function SettingsView({
             onClick={() => setActiveGroup(group.id)}
           >
             {group.label}
-            {((group.id === "lyrics" && lyricsUrlDirty) || (group.id === "automation" && customScheduleDirty)) && (
+            {((group.id === "lyrics" && lyricsUrlDirty) ||
+              (group.id === "automation" && customScheduleDirty) ||
+              (group.id === "sources" && tagSourcesDirty)) && (
               <span className="sr-settings-draft">Unsaved</span>
             )}
           </button>
@@ -593,7 +601,14 @@ export function SettingsView({
         )}
       </div>
 
-      <fieldset className="sr-settings-content" disabled={loading || error !== null}>
+      {/*
+        The tag sources section loads its own config, so a failed settings load must not lock
+        it. While that group is showing, its two toggles carry the load state themselves.
+      */}
+      <fieldset
+        className="sr-settings-content"
+        disabled={(loading || error !== null) && activeGroup !== "sources"}
+      >
         <section
           className="sr-section"
           id="settings-group-sources"
@@ -602,7 +617,7 @@ export function SettingsView({
           data-testid="settings-sources"
         >
           <h3 id="settings-heading-sources" className="sr-section__title" tabIndex={-1}>
-            Metadata sources
+            Tag sources
           </h3>
           <p className="sr-field__static">Where Soundrobe may look for metadata it cannot read from the files.</p>
 
@@ -612,7 +627,7 @@ export function SettingsView({
                 id="setting-remote-lookup"
                 type="checkbox"
                 checked={configBool(config, "remoteLookupEnabled")}
-                disabled={pending.remoteLookupEnabled}
+                disabled={loadBlocked || pending.remoteLookupEnabled}
                 aria-describedby="setting-remote-lookup-hint"
                 onChange={(event) =>
                   void persistConfig(
@@ -638,7 +653,7 @@ export function SettingsView({
                 id="setting-discogs"
                 type="checkbox"
                 checked={configBool(config, "discogsEnabled")}
-                disabled={pending.discogsEnabled}
+                disabled={loadBlocked || pending.discogsEnabled}
                 aria-describedby="setting-discogs-hint"
                 onChange={(event) =>
                   void persistConfig("discogsEnabled", event.target.checked, "Discogs updated")
@@ -653,6 +668,8 @@ export function SettingsView({
             {fieldSaved("discogsEnabled")}
             {fieldError("discogsEnabled")}
           </div>
+
+          <TagSourcesSection api={api} onDirtyChange={setTagSourcesDirty} />
         </section>
 
         <section

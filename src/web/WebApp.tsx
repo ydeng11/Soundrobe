@@ -11,7 +11,6 @@ import React from "react";
 import { MonitoringView } from "./MonitoringView";
 import { SettingsView } from "./SettingsView";
 import { StagingView } from "./StagingView";
-import { TagSourcesView } from "./TagSourcesView";
 import { WebShell, type WebView } from "./WebShell";
 import { WorkspaceView } from "./WorkspaceView";
 import "./tokens.css";
@@ -47,7 +46,6 @@ export function WebApp({ api = window.api }: WebAppProps) {
           onAlbumOpened={() => setPendingAlbum(null)}
         />
       </div>
-      {view === "sources" && <TagSourcesView api={api} />}
       {view === "monitoring" && (
         <MonitoringView
           api={api}
@@ -61,7 +59,7 @@ export function WebApp({ api = window.api }: WebAppProps) {
         />
       )}
       {view === "staging" && <StagingView />}
-      {view === "settings" && <SettingsView />}
+      {view === "settings" && <SettingsView api={api} />}
     </WebShell>
   );
 }

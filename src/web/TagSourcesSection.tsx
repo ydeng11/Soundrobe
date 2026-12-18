@@ -1,5 +1,5 @@
 /**
- * Tag source configuration for the browser runtime.
+ * Tag source configuration for the browser runtime, shown inside Settings.
  *
  * Music Tag Web exposes a `插件管理` (tag source plugin) page. Soundrobe's
  * equivalent is its metadata source configuration: MusicBrainz needs no
@@ -108,11 +108,13 @@ export function connectionTestKey(llmApiKey: string): string {
   return isRedacted(llmApiKey) ? "" : llmApiKey;
 }
 
-export interface TagSourcesViewProps {
+export interface TagSourcesSectionProps {
   api?: Window["api"];
+  /** Reports unsaved edits so Settings can mark its nav and guard a reload. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
+export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSourcesSectionProps) {
   const [settings, setSettings] = React.useState<TagSourceSettings>(EMPTY_TAG_SOURCES);
   const [savedSettings, setSavedSettings] = React.useState<TagSourceSettings | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -169,6 +171,11 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
   );
   const dirty = loaded && writes.length > 0;
 
+  React.useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
   const save = async () => {
     if (!dirty || pending.current) return;
     pending.current = true;
@@ -214,26 +221,21 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
   const models = AI_PROVIDERS[settings.llmProvider]?.models ?? [];
 
   return (
-    <div className="sr-pane" data-testid="tag-sources">
-      <div className="sr-toolbar sr-page-header">
-        <div className="sr-page-heading">
-          <h1 className="sr-section__title">Tag sources</h1>
-          <p className="sr-page-subtitle">
-            Manage metadata and artwork providers. The optional AI fallback runs only after folder
-            and provider evidence.
-          </p>
-        </div>
-        <div className="sr-page-actions">
-          {dirty && !saving && <span className="sr-freshness">Unsaved changes</span>}
-          <button
-            type="button"
-            className="sr-btn sr-btn--primary"
-            disabled={!dirty || saving || connection === "testing"}
-            onClick={() => void save()}
-          >
-            {saving ? "Saving…" : loaded && error ? "Retry save" : "Save"}
-          </button>
-        </div>
+    <div className="sr-tag-sources" data-testid="tag-sources">
+      <p className="sr-field__static">
+        Provider credentials and the optional AI fallback, which runs only after folder and
+        provider evidence. These keep a draft until you save.
+      </p>
+      <div className="sr-page-actions">
+        {dirty && !saving && <span className="sr-freshness">Unsaved changes</span>}
+        <button
+          type="button"
+          className="sr-btn sr-btn--primary"
+          disabled={!dirty || saving || connection === "testing"}
+          onClick={() => void save()}
+        >
+          {saving ? "Saving…" : loaded && error ? "Retry save" : "Save"}
+        </button>
       </div>
 
       <div className="sr-page-feedback">
@@ -248,12 +250,12 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
       </div>
 
       <fieldset className="sr-sources" disabled={!loaded || saving || connection === "testing"}>
-        <section className="sr-section" aria-labelledby="tag-sources-catalog">
-          <h2 id="tag-sources-catalog" className="sr-section__title">Metadata sources</h2>
+        <div className="sr-section" role="group" aria-labelledby="tag-sources-catalog">
+          <h4 id="tag-sources-catalog" className="sr-section__title">Metadata providers</h4>
 
           <div className="sr-source">
             <div className="sr-source__head">
-              <h3 className="sr-source__name">MusicBrainz</h3>
+              <h5 className="sr-source__name">MusicBrainz</h5>
               <span className="sr-badge sr-badge--success">Always on</span>
             </div>
             <p className="sr-source__note">
@@ -262,7 +264,7 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
           </div>
 
           <div className="sr-source">
-            <div className="sr-source__head"><h3 className="sr-source__name">AcoustID</h3></div>
+            <div className="sr-source__head"><h5 className="sr-source__name">AcoustID</h5></div>
             <p className="sr-source__note">Recognize complete albums from audio when other providers cannot identify them. Requires a registered application key and fpcalc on the service host. Ambiguous matches need review.</p>
             <label className="sr-field sr-field--stacked">
               <span className="sr-field__label"><input type="checkbox" checked={settings.acoustidEnabled} disabled={!loaded || saving} onChange={(event) => update("acoustidEnabled", event.target.checked)} /> Enable AcoustID recognition</span>
@@ -275,7 +277,7 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
 
           <div className="sr-source">
             <div className="sr-source__head">
-              <h3 className="sr-source__name">Discogs</h3>
+              <h5 className="sr-source__name">Discogs</h5>
               <span
                 className={`sr-badge ${savedSettings?.discogsToken ? "sr-badge--success" : "sr-badge--muted"}`}
               >
@@ -299,7 +301,7 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
 
           <div className="sr-source">
             <div className="sr-source__head">
-              <h3 className="sr-source__name">TheAudioDB</h3>
+              <h5 className="sr-source__name">TheAudioDB</h5>
               <span
                 className={`sr-badge ${savedSettings?.theAudioDbApiKey ? "sr-badge--success" : "sr-badge--muted"}`}
               >
@@ -320,10 +322,10 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
               />
             </label>
           </div>
-        </section>
+        </div>
 
-        <section className="sr-section" aria-labelledby="tag-sources-ai">
-          <h2 id="tag-sources-ai" className="sr-section__title">AI fallback</h2>
+        <div className="sr-section" role="group" aria-labelledby="tag-sources-ai">
+          <h4 id="tag-sources-ai" className="sr-section__title">AI fallback</h4>
           <p className="sr-source__note">
             Used only for the bounded fallback after folder evidence, exact
             provider IDs, MusicBrainz and Discogs.
@@ -412,7 +414,7 @@ export function TagSourcesView({ api = window.api }: TagSourcesViewProps) {
               </span>
             )}
           </div>
-        </section>
+        </div>
       </fieldset>
     </div>
   );
