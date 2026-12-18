@@ -12,46 +12,14 @@ import {
   type MonitoredRelease,
 } from "../shared/web-adapter";
 import { DirectoryTree } from "./DirectoryTree";
-import { MoreTagsDialog } from "./MoreTagsDialog";
-import { RowMenu, type RowMenuItem } from "./RowMenu";
-import { TagEditor } from "./TagEditor";
-import { TrackTable } from "./TrackTable";
-import type { WebTableSort } from "./trackTableView";
+import type { RowMenuItem } from "./RowMenu";
 import { TrackTools } from "./TrackTools";
+import { TrackWorkbench } from "./TrackWorkbench";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
 import { WEB_TABLE_COLUMNS, fileNameOf, type WebTableColumnKey } from "./columns";
 import { albumNameOf, needsReviewPaths } from "./review";
-import { readKeyField, REQUIRED_FIELDS, SHARED_FIELDS, type KeyField } from "./tags";
+import { readKeyField, REQUIRED_FIELDS } from "./tags";
 import { useTagDrafts } from "./useTagDrafts";
-
-/** From this pane width the editor sits beside the table instead of under it. */
-const SIDE_EDITOR_FROM = 1100;
-
-/** Width of an element attached through the returned callback ref. */
-function useWidth(): [number, (element: HTMLElement | null) => void] {
-  const [element, setElement] = React.useState<HTMLElement | null>(null);
-  const [width, setWidth] = React.useState(0);
-  React.useLayoutEffect(() => {
-    if (!element) return undefined;
-    setWidth(element.clientWidth);
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return [width, setElement];
-}
-
-type FocusTarget = { kind: "row"; path: string } | { kind: "field"; field?: KeyField };
-
-interface RowMenuState {
-  x: number;
-  y: number;
-  /** The row the menu opened on; Escape returns focus there. */
-  path: string;
-  /** The tracks the menu acts on: the selection, or just this row. */
-  paths: string[];
-}
 
 /** Keys of the browser-side presentation preferences. */
 const DETAILS_KEY = "soundrobe.web.workspace.details";
@@ -176,25 +144,9 @@ export function WorkspaceView({
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
   const [selectedPaths, setSelectedPaths] = React.useState<string[]>([]);
   const [filterText, setFilterText] = React.useState("");
-  const [sort, setSort] = React.useState<WebTableSort>({ key: "trackNumber", ascending: true });
   const [loading, setLoading] = React.useState(true);
-  const [menu, setMenu] = React.useState<RowMenuState | null>(null);
-  const [moreTags, setMoreTags] = React.useState<{ paths: string[]; focusField?: string } | null>(null);
   /** Bumped to ask TrackTools to open its release search. */
   const [searchRequest, setSearchRequest] = React.useState(0);
-  const [workWidth, workRef] = useWidth();
-  const workElement = React.useRef<HTMLDivElement | null>(null);
-  const attachWork = React.useCallback((element: HTMLDivElement | null) => {
-    workElement.current = element;
-    workRef(element);
-  }, [workRef]);
-  const pendingFocus = React.useRef<FocusTarget | null>(null);
-  /** Re-renders so a queued focus target is applied even when nothing else changed. */
-  const [, setFocusTick] = React.useState(0);
-  const focusLater = (target: FocusTarget) => {
-    pendingFocus.current = target;
-    setFocusTick((tick) => tick + 1);
-  };
   const [attentionOnly, setAttentionOnly] = React.useState(false);
   const [folderFilter, setFolderFilter] = React.useState("");
   const [loadingPath, setLoadingPath] = React.useState<string | null>(null);
@@ -202,8 +154,6 @@ export function WorkspaceView({
   const [error, setError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = React.useState(folderBrowserStartsOpen);
-  const inspectorRef = React.useRef<HTMLElement>(null);
-  const revealInspector = React.useRef(false);
   const [detailsVisible, setDetailsVisible] = React.useState(loadDetailsVisible);
   const [visibleColumns, setVisibleColumns] =
     React.useState<WebTableColumnKey[]>(loadVisibleColumns);
@@ -432,7 +382,6 @@ export function WorkspaceView({
     [],
   );
 
-  const selectedTrackPath = selectedPaths.length > 0 ? selectedPaths[selectedPaths.length - 1] : null;
   const directoryTracks = directory?.tracks ?? [];
   const mergeWritten = React.useCallback((updated: TrackData[]) => {
     if (updated.length === 0) return;
@@ -442,9 +391,6 @@ export function WorkspaceView({
     );
   }, []);
   const drafts = useTagDrafts({ api, tracks: directoryTracks, onWritten: mergeWritten });
-  const editorTracks = selectedPaths
-    .map((path) => directoryTracks.find((track) => track.path === path))
-    .filter((track): track is TrackData => Boolean(track));
   const albumArtist = commonTrackValue(
     directoryTracks,
     (track) =>
@@ -464,62 +410,15 @@ export function WorkspaceView({
 
   const visibleTracks = React.useMemo(() => {
     const tracks = directory?.tracks ?? [];
-    const filtered = filterText
-      ? tracks.filter((track) => {
-          const haystack = [
-            fileNameOf(track.path),
-            track.title ?? "",
-            track.artist ?? "",
-            track.album ?? "",
-            track.genre ?? "",
-          ]
-            .join(" ")
-            .toLowerCase();
-          return haystack.includes(filterText.toLowerCase());
-        })
-      : tracks;
-
-    const direction = sort.ascending ? 1 : -1;
-    const parentOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
-    const byTrackNumber = (a: TrackData, b: TrackData) =>
-      // Albums are year-prefixed folders, so the folder path keeps albums in order and discs grouped.
-      parentOf(a.path).localeCompare(parentOf(b.path), undefined, { numeric: true }) ||
-      (a.discNumber ?? 1) - (b.discNumber ?? 1) ||
-      (a.trackNumber ?? 0) - (b.trackNumber ?? 0) ||
-      fileNameOf(a.path).localeCompare(fileNameOf(b.path), undefined, { numeric: true });
-    return [...filtered].sort((a, b) => {
-      if (sort.key === "trackNumber") return byTrackNumber(a, b) * direction;
-      const value = (track: TrackData): string => {
-        switch (sort.key) {
-          case "fileName":
-            return fileNameOf(track.path);
-          case "title":
-            return track.title ?? "";
-          case "artists":
-            return track.artists.join(", ") || track.artist || "";
-          case "albums":
-            return track.album ?? "";
-          case "albumArtist":
-            return track.albumArtist ?? track.albumArtists.join(", ");
-          case "lyrics":
-            return track.lyrics ? "1" : "0";
-          case "lrc":
-            return directory?.names.has(
-              `${fileNameOf(track.path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase(),
-            )
-              ? "1"
-              : "0";
-          case "year":
-            return track.year ?? "";
-          case "genres":
-            return track.genre ?? "";
-          default:
-            return "";
-        }
-      };
-      return value(a).localeCompare(value(b), undefined, { numeric: true }) * direction;
-    });
-  }, [directory, filterText, sort]);
+    if (!filterText) return tracks;
+    const needle = filterText.toLowerCase();
+    return tracks.filter((track) =>
+      [fileNameOf(track.path), track.title ?? "", track.artist ?? "", track.album ?? "", track.genre ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [directory, filterText]);
 
   const attentionPaths = new Set<string>();
   for (const track of directoryTracks) {
@@ -543,94 +442,6 @@ export function WorkspaceView({
     }
   }
 
-  function selectTracks(paths: string[]) {
-    revealInspector.current = paths.length > 0 && detailsVisible && !folderBrowserStartsOpen();
-    setSelectedPaths(paths);
-  }
-
-  React.useEffect(() => {
-    if (!revealInspector.current) return;
-    revealInspector.current = false;
-    inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedPaths]);
-
-  // ---------- Row menu, editor focus and stepping ----------
-
-  React.useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (!target) return;
-    pendingFocus.current = null;
-    let element: HTMLElement | null | undefined;
-    if (target.kind === "row") {
-      element = [...(workElement.current?.querySelectorAll<HTMLElement>("tr[data-row-path]") ?? [])]
-        .find((row) => row.dataset.rowPath === target.path);
-    } else {
-      const field = target.field ?? (editorTracks.length > 1 ? SHARED_FIELDS[0] : "title");
-      element = workElement.current?.querySelector<HTMLElement>(`.sr-tags [data-field="${field}"]`);
-      if (element instanceof HTMLInputElement) element.select();
-    }
-    element?.focus();
-  });
-
-  const openMenu = (path: string, x: number, y: number) => {
-    const inSelection = selectedPaths.includes(path);
-    if (!inSelection) setSelectedPaths([path]);
-    setMenu({ path, paths: inSelection ? selectedPaths : [path], x, y });
-  };
-  const closeMenu = (returnFocus: boolean) => {
-    if (returnFocus && menu) focusLater({ kind: "row", path: menu.path });
-    setMenu(null);
-  };
-  const openMoreTags = (paths: string[], focusField?: string) => {
-    setMenu(null);
-    setMoreTags({ paths, focusField });
-  };
-  const closeMoreTags = () => {
-    setMoreTags(null);
-    if (selectedTrackPath) focusLater({ kind: "row", path: selectedTrackPath });
-  };
-  const step = (delta: 1 | -1) => {
-    const index = displayedTracks.findIndex((track) => track.path === selectedTrackPath);
-    const next = displayedTracks[index + delta];
-    if (index >= 0 && next) selectTracks([next.path]);
-  };
-  const stepIndex = displayedTracks.findIndex((track) => track.path === selectedTrackPath);
-
-  const menuTrack = menu ? directoryTracks.find((track) => track.path === menu.path) : undefined;
-  const menuItems: RowMenuItem[] = [];
-  if (menu && menuTrack) {
-    const count = menu.paths.length;
-    menuItems.push({
-      label: "More tags…",
-      hint: `${count} track${count === 1 ? "" : "s"}`,
-      onSelect: () => openMoreTags(menu.paths),
-    });
-    if (isAlbumFolder) {
-      menuItems.push({
-        label: "Find album metadata…",
-        onSelect: () => {
-          closeMenu(true);
-          setSearchRequest((request) => request + 1);
-        },
-      });
-    }
-    const disc = menuTrack.discNumber ?? 1;
-    const albumTracks = displayedTracks.filter((track) => track.album === menuTrack.album);
-    const discPaths = albumTracks
-      .filter((track) => (track.discNumber ?? 1) === disc)
-      .map((track) => track.path);
-    // Count the discs on screen: many files leave the disc total blank.
-    const discCount = new Set(albumTracks.map((track) => track.discNumber ?? 1)).size;
-    menuItems.push({
-      label: discCount > 1 ? `Select all of disc ${disc}` : "Select all tracks",
-      hint: String(discPaths.length),
-      onSelect: () => {
-        setSelectedPaths(discPaths);
-        closeMenu(true);
-      },
-    });
-  }
-
   if (loading && !root) {
     return (
       <div className="sr-empty" data-testid="workspace-loading">
@@ -649,6 +460,46 @@ export function WorkspaceView({
         <button type="button" className="sr-btn" onClick={() => setLibraryLoadAttempt((attempt) => attempt + 1)}>
           {error ? "Retry loading libraries" : "Check for libraries"}
         </button>
+      </div>
+    );
+  }
+
+  const findAlbumMetadata: RowMenuItem[] = isAlbumFolder
+    ? [{ label: "Find album metadata…", onSelect: () => setSearchRequest((request) => request + 1) }]
+    : [];
+
+  let emptyState: React.ReactNode = null;
+  if (!loading && !directory) {
+    emptyState = (
+      <div className="sr-empty" data-testid="workspace-empty">
+        {!error && (childrenByPath[root.path] ?? []).length === 0 ? (
+          <>
+            <h3 className="sr-empty__title">This library has no artist folders</h3>
+            <p className="sr-empty__body">Add artist folders to the library and select Refresh.</p>
+          </>
+        ) : (
+          <>
+            <h3 className="sr-empty__title">Choose an artist</h3>
+            <p className="sr-empty__body">Select an artist to see all of their tracks, or an album to see its tracks.</p>
+          </>
+        )}
+      </div>
+    );
+  } else if (!loading && directory && displayedTracks.length === 0) {
+    emptyState = (
+      <div className="sr-empty" data-testid="workspace-empty">
+        <h3 className="sr-empty__title">
+          {directoryTracks.length === 0
+            ? "This folder has no music"
+            : filterText ? "No matching tracks" : "No files need attention"}
+        </h3>
+        {directoryTracks.length === 0 ? (
+          <p className="sr-empty__body">Add audio files to this folder and select Refresh, or choose another folder.</p>
+        ) : filterText ? (
+          <button type="button" className="sr-btn" onClick={() => setFilterText("")}>Clear track filter</button>
+        ) : (
+          <button type="button" className="sr-btn" onClick={() => setAttentionOnly(false)}>Show all files</button>
+        )}
       </div>
     );
   }
@@ -863,103 +714,24 @@ export function WorkspaceView({
             </button>
           </div>}
         </div>
-        <div className={`sr-work${detailsVisible && workWidth >= SIDE_EDITOR_FROM ? " sr-work--side" : ""}`} ref={attachWork}>
-          <div className="sr-work__table">
-            {!loading && !directory ? (
-              <div className="sr-empty" data-testid="workspace-empty">
-                {!error && (childrenByPath[root.path] ?? []).length === 0 ? (
-                  <>
-                    <h3 className="sr-empty__title">This library has no artist folders</h3>
-                    <p className="sr-empty__body">Add artist folders to the library and select Refresh.</p>
-                  </>
-                ) : (
-                  <>
-                    <h3 className="sr-empty__title">Choose an artist</h3>
-                    <p className="sr-empty__body">Select an artist to see all of their tracks, or an album to see its tracks.</p>
-                  </>
-                )}
-              </div>
-            ) : !loading && directory && displayedTracks.length === 0 ? (
-              <div className="sr-empty" data-testid="workspace-empty">
-                <h3 className="sr-empty__title">
-                  {directoryTracks.length === 0
-                    ? "This folder has no music"
-                    : filterText ? "No matching tracks" : "No files need attention"}
-                </h3>
-                {directoryTracks.length === 0 ? (
-                  <p className="sr-empty__body">Add audio files to this folder and select Refresh, or choose another folder.</p>
-                ) : filterText ? (
-                  <button type="button" className="sr-btn" onClick={() => setFilterText("")}>Clear track filter</button>
-                ) : (
-                  <button type="button" className="sr-btn" onClick={() => setAttentionOnly(false)}>Show all files</button>
-                )}
-              </div>
-            ) : (
-              <TrackTable
-                tracks={displayedTracks}
-                workspace
-                selectedPaths={selectedPaths}
-                directoryNames={directory?.names}
-                coverDataUrl={directory?.coverDataUrl ?? null}
-                sort={sort}
-                onSortChange={setSort}
-                onSelectTrack={(path) => selectTracks([path])}
-                onSelectionChange={selectTracks}
-                visibleColumns={visibleColumns}
-                onOpenMenu={openMenu}
-                onEdit={(field) => focusLater({ kind: "field", field })}
-              />
-            )}
-          </div>
-          <aside
-            className="sr-pane sr-inspector"
-            ref={inspectorRef}
-            hidden={!detailsVisible}
-            aria-label="Track editor"
-          >
-            <h2 className="sr-sr-only">Track editor</h2>
-            <TagEditor
-              tracks={editorTracks}
-              suggestionTracks={directoryTracks}
-              drafts={drafts}
-              hasLrc={editorTracks.length === 1 ? directory?.names.has(
-                `${fileNameOf(editorTracks[0].path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase(),
-              ) : undefined}
-              onMoreTags={(focusField) => openMoreTags(editorTracks.map((track) => track.path), focusField)}
-              onStep={step}
-              canStep={{ prev: stepIndex > 0, next: stepIndex >= 0 && stepIndex < displayedTracks.length - 1 }}
-              onReturnToTable={() => selectedTrackPath && focusLater({ kind: "row", path: selectedTrackPath })}
-            />
-          </aside>
-        </div>
+        <TrackWorkbench
+          api={api}
+          tracks={displayedTracks}
+          suggestionTracks={directoryTracks}
+          directoryNames={directory?.names}
+          coverDataUrl={directory?.coverDataUrl ?? null}
+          visibleColumns={visibleColumns}
+          selectedPaths={selectedPaths}
+          onSelectionChange={setSelectedPaths}
+          drafts={drafts}
+          onWritten={mergeWritten}
+          menuExtras={findAlbumMetadata}
+          editorVisible={detailsVisible}
+          revealEditorOnSelect={!folderBrowserStartsOpen()}
+          empty={emptyState}
+        />
 
       </section>
-
-      {menu && menuTrack && (
-        <RowMenu
-          x={menu.x}
-          y={menu.y}
-          label={`Actions for ${menu.paths.length} track${menu.paths.length === 1 ? "" : "s"}`}
-          items={menuItems}
-          onClose={closeMenu}
-        />
-      )}
-      {moreTags && (
-        <MoreTagsDialog
-          api={api}
-          tracks={moreTags.paths
-            .map((path) => directoryTracks.find((track) => track.path === path))
-            .filter((track): track is TrackData => Boolean(track))}
-          focusField={moreTags.focusField}
-          onClose={closeMoreTags}
-          onWritten={mergeWritten}
-          onApplied={(updated) => {
-            mergeWritten(updated);
-            drafts.noteSaved([...new Set(updated.map((track) => track.path))]);
-            closeMoreTags();
-          }}
-        />
-      )}
 
       {settingsOpen && (
         <WorkspaceSettingsDrawer

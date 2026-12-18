@@ -76,6 +76,11 @@ describe("arrangeTracks", () => {
     expect(arrangeTracks([a, b], view({ filters: { title: "a", genres: "jazz" } }), undefined)).toEqual([b]);
   });
 
+  it("lets the Track filter match the title the cell shows when the Title column is hidden", () => {
+    expect(arrangeTracks([a, b], view({ filters: { fileName: "alpha" } }), undefined)).toEqual([]);
+    expect(arrangeTracks([a, b], view({ filters: { fileName: "alpha" } }), undefined, { titleInFileName: true })).toEqual([a]);
+  });
+
   it("ignores a blank filter", () => {
     expect(arrangeTracks([a, b], view({ filters: { title: "  " } }), undefined)).toHaveLength(2);
   });

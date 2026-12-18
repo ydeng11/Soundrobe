@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { WorkspaceView } from "../../src/web/WorkspaceView";
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import { installDialogPolyfill } from "../helpers/dialog";
+import { installMemoryStorage } from "../helpers/storage";
 
 beforeAll(installDialogPolyfill);
 
@@ -713,5 +714,71 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     expect(screen.getByText(/Unsaved changes in 1 other file/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { genre: "Jazz" } }]));
+  });
+
+  describe("selecting from any cell and the table header", () => {
+    const three = () => [
+      { ...makeTrack(`${ALBUM}/01.mp3`, "One"), genre: "Rock" },
+      { ...makeTrack(`${ALBUM}/02.mp3`, "Two"), genre: "Jazz", trackNumber: 2 },
+      { ...makeTrack(`${ALBUM}/03.mp3`, "Three"), genre: "Pop", trackNumber: 3 },
+    ];
+    const genreCell = (name: string) => rowOf(name).querySelector<HTMLElement>('td[data-column="genres"]')!;
+    const order = () => screen.getAllByTestId("workspace-row").map((row) => row.dataset.rowPath!.split("/").pop());
+
+    it("selects several tracks by Cmd-clicking cells other than the file name, and a double-click keeps them", async () => {
+      await setup(three());
+      fireEvent.click(genreCell("01.mp3"));
+      fireEvent.click(genreCell("03.mp3"), { metaKey: true });
+      expect(await screen.findByRole("heading", { name: "2 tracks selected" })).toBeTruthy();
+
+      fireEvent.doubleClick(genreCell("03.mp3"));
+      expect(screen.getByRole("heading", { name: "2 tracks selected" })).toBeTruthy();
+      expect(rowOf("01.mp3").getAttribute("aria-selected")).toBe("true");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Genre")));
+    });
+
+    it("narrows the rows to a column filter and offers to clear it when nothing matches", async () => {
+      await setup(three());
+      fireEvent.click(screen.getByRole("button", { name: "Filter Genres" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter Genres" }), { target: { value: "jaz" } });
+      expect(order()).toEqual(["02.mp3"]);
+
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter Genres" }), { target: { value: "zzz" } });
+      expect(await screen.findByRole("heading", { name: "No tracks match the column filters" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+      expect(order()).toEqual(["01.mp3", "02.mp3", "03.mp3"]);
+    });
+
+    it("finds a track by its title in the Track filter, since the Track cell shows it", async () => {
+      await setup(three());
+      fireEvent.click(screen.getByRole("button", { name: "Filter Track" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter Track" }), { target: { value: "three" } });
+      expect(order()).toEqual(["03.mp3"]);
+    });
+
+    it("sorts by a column and reverses on a second click", async () => {
+      await setup(three());
+      fireEvent.click(screen.getByRole("button", { name: /^Genres/ }));
+      expect(order()).toEqual(["02.mp3", "03.mp3", "01.mp3"]);
+      fireEvent.click(screen.getByRole("button", { name: /^Genres/ }));
+      expect(order()).toEqual(["01.mp3", "03.mp3", "02.mp3"]);
+    });
+
+    it("keeps a width set with the keyboard for the next time the table opens", async () => {
+      const restore = installMemoryStorage();
+      try {
+        await setup(three());
+        const header = screen.getByRole("columnheader", { name: /Genres/ });
+        header.getBoundingClientRect = () => ({ width: 100 }) as DOMRect;
+        fireEvent.keyDown(screen.getByRole("separator", { name: "Resize Genres column" }), { key: "ArrowRight", shiftKey: true });
+        expect((screen.getByTestId("workspace-col-genres") as HTMLTableColElement).style.width).toBe("150px");
+
+        cleanup();
+        await setup(three());
+        expect((screen.getByTestId("workspace-col-genres") as HTMLTableColElement).style.width).toBe("150px");
+      } finally {
+        restore();
+      }
+    });
   });
 });

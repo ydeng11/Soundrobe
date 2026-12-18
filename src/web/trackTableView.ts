@@ -83,19 +83,29 @@ const byTrackNumber = (a: TrackData, b: TrackData) =>
   (a.trackNumber ?? 0) - (b.trackNumber ?? 0) ||
   fileNameOf(a.path).localeCompare(fileNameOf(b.path), undefined, { numeric: true });
 
-/** The rows that pass every column filter, in the view's order. */
+/**
+ * The rows that pass every column filter, in the view's order.
+ *
+ * `titleInFileName` is for a table whose file-name cell also shows the title
+ * (the workspace without a Title column), so that filtering it matches both.
+ */
 export function arrangeTracks(
   tracks: readonly TrackData[],
   { sort, filters }: Pick<TableView, "sort" | "filters">,
   names: ReadonlySet<string> | undefined,
+  { titleInFileName = false }: { titleInFileName?: boolean } = {},
 ): TrackData[] {
+  const shownText = (key: WebTableColumnKey, track: TrackData) =>
+    key === "fileName" && titleInFileName
+      ? `${columnText(key, track, names)} ${track.title ?? ""}`
+      : columnText(key, track, names);
   const active = Object.entries(filters)
     .map(([key, text]) => [key as WebTableColumnKey, (text ?? "").trim().toLowerCase()] as const)
     .filter(([, text]) => text.length > 0);
   const kept = active.length === 0
     ? [...tracks]
     : tracks.filter((track) =>
-        active.every(([key, text]) => columnText(key, track, names).toLowerCase().includes(text)),
+        active.every(([key, text]) => shownText(key, track).toLowerCase().includes(text)),
       );
 
   const direction = sort.ascending ? 1 : -1;
