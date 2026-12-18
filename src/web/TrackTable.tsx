@@ -2,15 +2,18 @@
  * Workspace file table.
  *
  * Renders the reference's exact ten columns in the reference's order with the
- * reference's measured widths. Rows are selected by clicking the file-name
- * cell; the reference offers no checkbox column, so additive selection uses
- * Ctrl/Cmd-click and Shift-click (range) — see `selectionModel` on the parent.
+ * reference's measured widths, unless the person has set a column's width.
+ * A click on any cell selects its row; the reference offers no checkbox
+ * column, so additive selection uses Ctrl/Cmd-click and Shift-click (range).
+ * The header sorts, filters and resizes columns; the parent owns that state.
  */
 
 import React from "react";
 import { formatDuration } from "./format";
 import type { TrackData } from "../shared/desktop-api";
 import type { KeyField } from "./tags";
+import { ColumnHeaderCell } from "./ColumnHeader";
+import type { ColumnFilters, ColumnWidths, ResizableColumnKey, WebTableSort, WebTableSortKey } from "./trackTableView";
 import {
   WEB_TABLE_COLUMNS,
   WORKSPACE_TRACK_NUMBER_COLUMN,
@@ -19,14 +22,6 @@ import {
   hasSidecarLrc,
   type WebTableColumnKey,
 } from "./columns";
-
-/** A column key, or the workspace's leading track-number column. */
-export type WebTableSortKey = WebTableColumnKey | "trackNumber";
-
-export interface WebTableSort {
-  key: WebTableSortKey;
-  ascending: boolean;
-}
 
 export interface TrackTableProps {
   tracks: TrackData[];
@@ -37,6 +32,12 @@ export interface TrackTableProps {
   coverDataUrl?: string | null;
   sort?: WebTableSort;
   onSortChange?: (sort: WebTableSort) => void;
+  /** Text each column must contain. Omit the handler to hide the header's filter buttons. */
+  filters?: ColumnFilters;
+  onFiltersChange?: (filters: ColumnFilters) => void;
+  /** Pixel widths that replace a column's reference share. Omit the handler to fix the widths. */
+  widths?: ColumnWidths;
+  onWidthsChange?: (widths: ColumnWidths) => void;
   onSelectTrack: (path: string) => void;
   onSelectionChange?: (paths: string[]) => void;
   /**
@@ -57,7 +58,7 @@ export interface TrackTableProps {
   /**
    * Asks to edit the selection: Enter or F2 on a row, or a double-click on a
    * cell, whose column names the field. The row is selected first unless it is
-   * already part of a larger selection.
+   * already part of the selection, which stays as it is.
    */
   onEdit?: (field?: KeyField) => void;
 }
@@ -83,6 +84,10 @@ export function TrackTable({
   coverDataUrl,
   sort,
   onSortChange,
+  filters = {},
+  onFiltersChange,
+  widths = {},
+  onWidthsChange,
   onSelectTrack,
   onSelectionChange,
   visibleColumns,
@@ -101,14 +106,32 @@ export function TrackTable({
         : WEB_TABLE_COLUMNS,
     [visibleColumns],
   );
-  const referenceWidth = React.useMemo(
-    () => columns.reduce((total, column) => total + column.width, 0),
-    [columns],
-  );
 
-  const utilityWidth = workspace
-    ? WORKSPACE_TRACK_NUMBER_COLUMN.width + WORKSPACE_TRACK_TIME_COLUMN.width
-    : 0;
+  const widthOf = (key: ResizableColumnKey, reference: number) => widths[key] ?? reference;
+  const numberWidth = widthOf("trackNumber", WORKSPACE_TRACK_NUMBER_COLUMN.width);
+  const timeWidth = widthOf("time", WORKSPACE_TRACK_TIME_COLUMN.width);
+  const utilityWidth = workspace ? numberWidth + timeWidth : 0;
+  // Overridden columns are fixed; the rest share what is left in their reference proportions.
+  const overriddenWidth = columns.reduce((total, column) => total + (widths[column.key] ?? 0), 0);
+  const sharedReferenceWidth = columns.reduce(
+    (total, column) => total + (widths[column.key] === undefined ? column.width : 0),
+    0,
+  );
+  const minWidth = utilityWidth + overriddenWidth + sharedReferenceWidth;
+
+  const colWidth = (column: (typeof columns)[number]) => {
+    const own = widths[column.key];
+    if (own !== undefined) return `${own}px`;
+    const share = column.width / sharedReferenceWidth;
+    return utilityWidth + overriddenWidth > 0
+      ? `calc((100% - ${utilityWidth + overriddenWidth}px) * ${share})`
+      : `${(share * 100).toFixed(4)}%`;
+  };
+
+  const resizeColumn = (key: ResizableColumnKey) => (width: number | null) => {
+    const { [key]: _dropped, ...rest } = widths;
+    onWidthsChange?.(width === null ? rest : { ...rest, [key]: width });
+  };
 
   const stackTitle = Boolean(workspace) && !columns.some(({ key }) => key === "title");
 
@@ -180,11 +203,11 @@ export function TrackTable({
     onSelectTrack(path);
   };
 
-  const toggleSort = (key: WebTableSortKey) => {
-    if (!onSortChange) return;
-    const ascending = sort?.key === key ? !sort.ascending : true;
-    onSortChange({ key, ascending });
-  };
+  const sortOf = (key: WebTableSortKey) => ({
+    active: sort?.key === key,
+    ascending: sort?.ascending ?? true,
+    onToggle: () => onSortChange?.({ key, ascending: sort?.key === key ? !sort.ascending : true }),
+  });
 
   return (
     <div className="sr-table-wrap">
@@ -195,57 +218,53 @@ export function TrackTable({
       <table
         className={workspace ? "sr-table sr-table--workspace" : "sr-table"}
         data-testid="workspace-table"
-        style={{ minWidth: referenceWidth + utilityWidth }}
+        style={{ minWidth }}
       >
         <colgroup>
-          {workspace && <col style={{ width: WORKSPACE_TRACK_NUMBER_COLUMN.width }} />}
+          {workspace && <col style={{ width: numberWidth }} />}
           {columns.map((column) => (
-            <col
-              key={column.key}
-              data-testid={`workspace-col-${column.key}`}
-              style={{ width: utilityWidth
-                ? `calc((100% - ${utilityWidth}px) * ${column.width / referenceWidth})`
-                : `${((column.width / referenceWidth) * 100).toFixed(4)}%` }}
-            />
+            <col key={column.key} data-testid={`workspace-col-${column.key}`} style={{ width: colWidth(column) }} />
           ))}
-          {workspace && <col style={{ width: WORKSPACE_TRACK_TIME_COLUMN.width }} />}
+          {workspace && <col style={{ width: timeWidth }} />}
         </colgroup>
         <thead>
           <tr>
             {workspace && (
-              <th
-                scope="col"
-                aria-sort={sort?.key === "trackNumber" ? (sort.ascending ? "ascending" : "descending") : undefined}
-              >
-                {onSortChange ? (
-                  <button type="button" aria-label="Track number" onClick={() => toggleSort("trackNumber")}>
-                    {WORKSPACE_TRACK_NUMBER_COLUMN.label}
-                    {sort?.key === "trackNumber" ? (sort.ascending ? " ▲" : " ▼") : ""}
-                  </button>
-                ) : WORKSPACE_TRACK_NUMBER_COLUMN.label}
-              </th>
+              <ColumnHeaderCell
+                label={WORKSPACE_TRACK_NUMBER_COLUMN.label}
+                sortName="Track number"
+                sort={onSortChange ? sortOf("trackNumber") : undefined}
+                width={widths.trackNumber}
+                onResize={onWidthsChange && resizeColumn("trackNumber")}
+              />
             )}
             {columns.map((column) => {
-              const sortable = column.key !== "cover" && Boolean(onSortChange);
-              const active = sort?.key === column.key;
+              const label = workspace && column.key === "fileName" ? "Track" : column.label;
+              const filterable = column.key !== "cover" && Boolean(onFiltersChange);
               return (
-                <th
+                <ColumnHeaderCell
                   key={column.key}
-                  scope="col"
-                  aria-sort={active ? (sort!.ascending ? "ascending" : "descending") : undefined}
-                >
-                  {sortable ? (
-                    <button type="button" onClick={() => toggleSort(column.key)}>
-                      {workspace && column.key === "fileName" ? "Track" : column.label}
-                      {active ? (sort!.ascending ? " ▲" : " ▼") : ""}
-                    </button>
-                  ) : (
-                    column.label
-                  )}
-                </th>
+                  label={label}
+                  sort={column.key !== "cover" && onSortChange ? sortOf(column.key) : undefined}
+                  filter={filterable ? {
+                    value: filters[column.key] ?? "",
+                    onChange: (value) => {
+                      const { [column.key]: _dropped, ...rest } = filters;
+                      onFiltersChange?.(value ? { ...rest, [column.key]: value } : rest);
+                    },
+                  } : undefined}
+                  width={widths[column.key]}
+                  onResize={onWidthsChange && resizeColumn(column.key)}
+                />
               );
             })}
-            {workspace && <th scope="col">{WORKSPACE_TRACK_TIME_COLUMN.label}</th>}
+            {workspace && (
+              <ColumnHeaderCell
+                label={WORKSPACE_TRACK_TIME_COLUMN.label}
+                width={widths.time}
+                onResize={onWidthsChange && resizeColumn("time")}
+              />
+            )}
           </tr>
         </thead>
         <tbody>
@@ -271,10 +290,19 @@ export function TrackTable({
                   event.preventDefault();
                   onOpenMenu(track.path, event.clientX, event.clientY);
                 } : undefined}
+                onMouseDown={(event) => {
+                  // Shift-click selects a range of rows, not the text between them.
+                  if (event.shiftKey) event.preventDefault();
+                }}
+                onClick={(event) => handleActivate(event, track.path)}
                 onDoubleClick={onEdit ? (event) => {
                   const cell = (event.target as HTMLElement).closest<HTMLElement>("td[data-column]");
-                  anchorRef.current = track.path;
-                  onSelectTrack(track.path);
+                  // The two clicks of a double-click already selected the row; a
+                  // selection that holds it, one row or several, must stay as it is.
+                  if (!selected.has(track.path)) {
+                    anchorRef.current = track.path;
+                    onSelectTrack(track.path);
+                  }
                   onEdit(COLUMN_FIELD[cell?.dataset.column as WebTableColumnKey]);
                 } : undefined}
                 onPointerDown={(event) => startLongPress(event, track.path)}
@@ -302,7 +330,6 @@ export function TrackTable({
                       lrc,
                       artists,
                       albumArtist,
-                      onActivate: (event) => handleActivate(event, track.path),
                       onSelect: () => onSelectTrack(track.path),
                       editable: Boolean(onEdit),
                     })}
@@ -325,7 +352,6 @@ interface CellContext {
   lrc: boolean;
   artists: string;
   albumArtist: string;
-  onActivate: (event: React.MouseEvent) => void;
   onSelect: () => void;
   /** The row turns Enter into "edit this track", so the cell leaves Enter alone. */
   editable: boolean;
@@ -333,7 +359,7 @@ interface CellContext {
 
 /** One cell per column, so hiding a column hides its header and cell together. */
 function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNode {
-  const { stackTitle, track, coverDataUrl, lrc, artists, albumArtist, onActivate, onSelect, editable } = context;
+  const { stackTitle, track, coverDataUrl, lrc, artists, albumArtist, onSelect, editable } = context;
   switch (key) {
     case "cover":
       return coverDataUrl && track.hasCover ? (
@@ -348,7 +374,6 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
           tabIndex={0}
           aria-label={stackTitle ? fileNameOf(track.path) : undefined}
           title={stackTitle ? fileNameOf(track.path) : undefined}
-          onClick={onActivate}
           onKeyDown={(event) => {
             // Enter and F2 belong to the row, which selects and then edits.
             if (event.key === " " || (event.key === "Enter" && !editable)) {

@@ -124,6 +124,7 @@
 .sr-tree__node:focus-visible,
 .sr-table thead th button:focus-visible,
 .sr-table tbody tr:focus-visible,
+.sr-colresize:focus-visible,
 /* The file-name cell is a role="button" span with no class of its own. */
 .sr-cell--name span:focus-visible,
 .sr-web input[type="checkbox"]:focus-visible {
@@ -291,7 +292,7 @@
   white-space: nowrap;
 }
 
-.sr-table thead th button {
+.sr-table thead th .sr-th button {
   border: 0;
   background: transparent;
   color: inherit;
@@ -299,6 +300,115 @@
   font-weight: inherit;
   cursor: pointer;
   padding: 0;
+}
+
+/* Header cell: sort button, filter button and the width handle. The sort
+   button is padded so its hover fill has room, and pulled back by the same
+   amount so the label still lines up with the cells below. */
+.sr-th {
+  display: flex;
+  align-items: center;
+  gap: var(--sr-space-4);
+  min-width: 0;
+}
+
+.sr-th__label,
+.sr-table thead th .sr-th .sr-th__sort {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sr-table thead th .sr-th .sr-th__sort {
+  margin-inline-start: calc(-1 * var(--sr-space-4));
+  padding: var(--sr-space-2) var(--sr-space-4);
+  border-radius: var(--sr-radius-xs);
+}
+
+.sr-table thead th .sr-th .sr-th__sort:hover {
+  background: var(--sr-hover);
+  color: var(--sr-text);
+}
+
+.sr-table thead th .sr-th .sr-th__filter {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--sr-radius-xs);
+  color: var(--sr-text-muted);
+}
+
+.sr-table thead th .sr-th .sr-th__filter:hover {
+  background: var(--sr-hover);
+  color: var(--sr-text);
+}
+
+.sr-table thead th .sr-th .sr-th__filter:disabled {
+  opacity: var(--sr-disabled-opacity);
+  cursor: default;
+}
+
+/* A filtered column keeps its funnel tinted so a hidden row is never a mystery. */
+.sr-table thead th .sr-th .sr-th__filter[data-active="true"] {
+  background: var(--sr-primary-soft);
+  color: var(--sr-primary-text);
+}
+
+/* The filter box is fixed to the viewport so the table wrap cannot clip it; its
+   header cell is raised above the neighbouring ones while it is open. */
+.sr-table thead th.is-filtering {
+  z-index: 3;
+}
+
+.sr-colfilter {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: var(--sr-space-6);
+  padding: var(--sr-space-6);
+  background: var(--sr-surface);
+  border: 1px solid var(--sr-border-strong);
+  border-radius: var(--sr-radius-xs);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.14);
+  color: var(--sr-text);
+  font-weight: var(--sr-fw-normal);
+  white-space: normal;
+}
+
+.sr-colresize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sr-colresize::after {
+  content: "";
+  position: absolute;
+  inset-block: var(--sr-space-6);
+  inset-inline-end: 0;
+  width: 1px;
+  background: var(--sr-border-strong);
+}
+
+.sr-colresize:hover::after,
+.sr-colresize:focus-visible::after {
+  width: 3px;
+  /* The neutral fill, not the primary: primary on the header is 2.60:1, below the 3:1 icon floor. */
+  background: var(--sr-neutral);
+}
+
+@media (pointer: coarse) {
+  .sr-colresize {
+    width: 16px;
+  }
 }
 
 .sr-table tbody tr {
@@ -326,8 +436,12 @@
 }
 
 .sr-table td.sr-cell--name {
-  cursor: pointer;
   font-weight: var(--sr-fw-medium);
+}
+
+/* Any cell selects its row, so the whole row reads as clickable. */
+.sr-table tbody tr[data-row-path] {
+  cursor: pointer;
 }
 
 .sr-cell--muted {

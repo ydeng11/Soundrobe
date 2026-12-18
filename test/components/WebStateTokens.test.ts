@@ -166,6 +166,22 @@ describe("browser workspace state-token contract", () => {
     expect(rule('.sr-rowmenu [role="menuitem"]:focus-visible')).toContain("var(--sr-focus-ring)");
   });
 
+  it("gives the table header's sort, filter and resize controls a hover, a ring and a disabled state", () => {
+    const rule = (selector: string) =>
+      web.match(new RegExp(`${selector.replace(/[.\[\]="(),:>\s*-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
+    expect(rule(".sr-table thead th .sr-th .sr-th__sort:hover")).toContain("var(--sr-hover)");
+    expect(rule(".sr-table thead th .sr-th .sr-th__filter:hover")).toContain("var(--sr-hover)");
+    expect(rule(".sr-table thead th .sr-th .sr-th__filter:disabled")).toContain("var(--sr-disabled-opacity)");
+    // A filtered column is tinted from the palette, and its text role clears the icon floor.
+    expect(rule('.sr-table thead th .sr-th .sr-th__filter[data-active="true"]')).toContain("var(--sr-primary-soft)");
+    expect(rule(".sr-colresize:focus-visible::after")).toContain("var(--sr-neutral)");
+    // The shared focus ring list names every new control.
+    expect(web).toMatch(/\.sr-colresize:focus-visible,[^{]*\{[^}]*outline:\s*2px solid var\(--sr-focus-ring\)/s);
+    // The filter box is fixed to the viewport so the scrolling table wrap cannot clip it.
+    expect(rule(".sr-colfilter")).toContain("position: fixed");
+    expect(rule(".sr-table thead th.is-filtering")).toContain("z-index");
+  });
+
   it("uses no literal colour in the tag editor, row menu or More tags styles beyond the shadow and backdrop alphas", () => {
     const block = web.slice(web.indexOf("/* ---------- Tag editor, row menu and More tags ---------- */"));
     const literals = block
