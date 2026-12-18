@@ -15,7 +15,7 @@ import { DirectoryTree } from "./DirectoryTree";
 import { MoreTagsDialog } from "./MoreTagsDialog";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { TagEditor } from "./TagEditor";
-import { TrackTable, type WebTableSort, type TrackStatus } from "./TrackTable";
+import { TrackTable, type WebTableSort } from "./TrackTable";
 import { TrackTools } from "./TrackTools";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
 import { WEB_TABLE_COLUMNS, fileNameOf, type WebTableColumnKey } from "./columns";
@@ -25,9 +25,6 @@ import { useTagDrafts } from "./useTagDrafts";
 
 /** From this pane width the editor sits beside the table instead of under it. */
 const SIDE_EDITOR_FROM = 1100;
-const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
-  title: "title", artists: "artist", album: "album", year: "year", genre: "genre",
-};
 
 /** Width of an element attached through the returned callback ref. */
 function useWidth(): [number, (element: HTMLElement | null) => void] {
@@ -57,23 +54,25 @@ interface RowMenuState {
 
 /** Keys of the browser-side presentation preferences. */
 const DETAILS_KEY = "soundrobe.web.workspace.details";
-const COLUMNS_KEY = "soundrobe.web.workspace.columns";
+/** v2: the default became the key tag columns, which a v1 choice would otherwise hide. */
+const COLUMNS_KEY = "soundrobe.web.workspace.columns.v2";
+const DEFAULT_COLUMNS: WebTableColumnKey[] = ["fileName", "artists", "albums", "albumArtist", "year", "genres"];
 const ALL_COLUMNS: WebTableColumnKey[] = WEB_TABLE_COLUMNS.map((column) => column.key);
 
 /** Preferences are presentation-only, so they live in this browser, not the service. */
 function loadVisibleColumns(): WebTableColumnKey[] {
   try {
     const raw = window.localStorage.getItem(COLUMNS_KEY);
-    if (!raw) return ["fileName"];
+    if (!raw) return DEFAULT_COLUMNS;
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return ["fileName"];
+    if (!Array.isArray(parsed)) return DEFAULT_COLUMNS;
     const known = parsed.filter(
       (key): key is WebTableColumnKey => ALL_COLUMNS.includes(key as WebTableColumnKey),
     );
     // The file name identifies the row, so it is never dropped.
     return known.includes("fileName") ? known : ["fileName", ...known];
   } catch {
-    return ["fileName"];
+    return DEFAULT_COLUMNS;
   }
 }
 
@@ -176,7 +175,7 @@ export function WorkspaceView({
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
   const [selectedPaths, setSelectedPaths] = React.useState<string[]>([]);
   const [filterText, setFilterText] = React.useState("");
-  const [sort, setSort] = React.useState<WebTableSort>({ key: "fileName", ascending: true });
+  const [sort, setSort] = React.useState<WebTableSort>({ key: "trackNumber", ascending: true });
   const [loading, setLoading] = React.useState(true);
   const [menu, setMenu] = React.useState<RowMenuState | null>(null);
   const [moreTags, setMoreTags] = React.useState<{ paths: string[]; focusField?: string } | null>(null);
@@ -283,8 +282,43 @@ export function WorkspaceView({
     [markReviewed],
   );
 
+  /** Loads the artists of a library and each artist's albums. Reads no tags. */
+  const loadTree = React.useCallback(
+    async (rootPath: string) => {
+      const generation = ++directoryGeneration.current;
+      setLoading(true);
+      setLoadingPath(null);
+      setError(null);
+      setDirectory(null);
+      setSelectedPaths([]);
+      try {
+        const artists = (await api.listDirectory(rootPath)).filter((entry) => entry.isDirectory);
+        const albums = await Promise.all(
+          artists.map(async (artist): Promise<[string, DirEntry[]]> => {
+            try {
+              return [artist.path, (await api.listDirectory(artist.path)).filter((entry) => entry.isDirectory)];
+            } catch {
+              return [artist.path, []];
+            }
+          }),
+        );
+        if (generation !== directoryGeneration.current) return false;
+        setChildrenByPath({ [rootPath]: artists, ...Object.fromEntries(albums) });
+        setExpanded(new Set());
+      } catch (reason) {
+        if (generation === directoryGeneration.current) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+        }
+      } finally {
+        if (generation === directoryGeneration.current) setLoading(false);
+      }
+      return generation === directoryGeneration.current;
+    },
+    [api],
+  );
+
   const loadDirectory = React.useCallback(
-    async (path: string, includeChildTracks = false) => {
+    async (path: string) => {
       const generation = ++directoryGeneration.current;
       setLoading(true);
       setLoadingPath(path);
@@ -294,10 +328,8 @@ export function WorkspaceView({
           api.readDirectory(path),
           api.listDirectory(path),
         ]);
-        // A mounted root is an artist folder; its child folders are albums.
-        const childDirectories = includeChildTracks
-          ? await readDirectoryDescendants(api, data.subdirs ?? [])
-          : [];
+        // An artist lists every album's tracks, including nested disc folders.
+        const childDirectories = await readDirectoryDescendants(api, data.subdirs ?? []);
         const tracks = [
           ...(data.tracks ?? []),
           ...childDirectories.flatMap((child) => child.tracks ?? []),
@@ -343,7 +375,7 @@ export function WorkspaceView({
       try {
         const list = await api.listLibraryRoots();
         if (!active) return;
-        if (list.length > 0) await loadDirectory(list[0].path, true);
+        if (list.length > 0) await loadTree(list[0].path);
         else setLoading(false);
         // Finish the initial tree cache before a pending Monitoring request can supersede it.
         if (active) setRoots(list);
@@ -356,7 +388,7 @@ export function WorkspaceView({
     return () => {
       active = false;
     };
-  }, [api, loadDirectory, libraryLoadAttempt]);
+  }, [api, loadTree, libraryLoadAttempt]);
 
   /**
    * Open the album Monitoring pointed at, once it is known where the album sits.
@@ -378,11 +410,14 @@ export function WorkspaceView({
       const prefix = entry.path.endsWith("/") ? entry.path : `${entry.path}/`;
       return openAlbumPath === entry.path || openAlbumPath.startsWith(prefix);
     });
-    if (match >= 0) setRootIndex(match);
-    void loadDirectory(openAlbumPath).then((current) => {
-      if (current) onAlbumOpened?.();
-    });
-  }, [openAlbumPath, onAlbumOpened, roots, loadDirectory]);
+    void (async () => {
+      if (match >= 0 && match !== rootIndex) {
+        setRootIndex(match);
+        await loadTree(roots[match].path);
+      }
+      if (await loadDirectory(openAlbumPath)) onAlbumOpened?.();
+    })();
+  }, [openAlbumPath, onAlbumOpened, roots, rootIndex, loadDirectory, loadTree]);
 
   const handleToggle = React.useCallback(
     (path: string) => {
@@ -409,7 +444,6 @@ export function WorkspaceView({
   const editorTracks = selectedPaths
     .map((path) => directoryTracks.find((track) => track.path === path))
     .filter((track): track is TrackData => Boolean(track));
-  const isLibraryRoot = Boolean(root && directory?.path === root.path);
   const albumArtist = commonTrackValue(
     directoryTracks,
     (track) =>
@@ -419,33 +453,13 @@ export function WorkspaceView({
       track.artist,
   );
   const albumYear = commonTrackValue(directoryTracks, (track) => track.year);
-  const isAlbumFolder = Boolean(
-    directory && !isLibraryRoot && directoryTracks.length > 0 && directory.subdirs.length === 0,
+  const isArtist = Boolean(
+    root && directory && childrenByPath[root.path]?.some((artist) => artist.path === directory.path),
   );
-  const identityKind = isLibraryRoot ? "library" : isAlbumFolder ? "album" : "folder";
-  const identityTitle = isLibraryRoot
-    ? root?.name ?? "Library"
-    : directory
-      ? albumNameOf(directory.path)
-      : root?.name ?? "Library";
-  const trackCountLabel = isLibraryRoot
-    ? `${directoryTracks.length} tracks across this folder`
-    : `${directoryTracks.length} track${directoryTracks.length === 1 ? "" : "s"}`;
-  const breadcrumbItems = React.useMemo(() => {
-    if (!root || !directory) return [];
-    const relative = directory.path
-      .slice(root.path.length)
-      .replace(/^[/\\]+/, "");
-    const separator = root.path.includes("\\") ? "\\" : "/";
-    let parent = root.path.replace(/[/\\]+$/, "");
-    return [
-      { name: root.name, path: root.path },
-      ...relative.split(/[/\\]+/).filter(Boolean).map((name) => {
-        parent = parent ? `${parent}${separator}${name}` : `${separator}${name}`;
-        return { name, path: parent };
-      }),
-    ];
-  }, [directory, root]);
+  const isAlbumFolder = Boolean(directory && !isArtist);
+  const identityKind = isArtist ? "artist" : "album";
+  const identityTitle = directory ? albumNameOf(directory.path) : "";
+  const trackCountLabel = `${directoryTracks.length} track${directoryTracks.length === 1 ? "" : "s"}`;
 
   const visibleTracks = React.useMemo(() => {
     const tracks = directory?.tracks ?? [];
@@ -465,7 +479,15 @@ export function WorkspaceView({
       : tracks;
 
     const direction = sort.ascending ? 1 : -1;
+    const parentOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
+    const byTrackNumber = (a: TrackData, b: TrackData) =>
+      // Albums are year-prefixed folders, so the folder path keeps albums in order and discs grouped.
+      parentOf(a.path).localeCompare(parentOf(b.path), undefined, { numeric: true }) ||
+      (a.discNumber ?? 1) - (b.discNumber ?? 1) ||
+      (a.trackNumber ?? 0) - (b.trackNumber ?? 0) ||
+      fileNameOf(a.path).localeCompare(fileNameOf(b.path), undefined, { numeric: true });
     return [...filtered].sort((a, b) => {
+      if (sort.key === "trackNumber") return byTrackNumber(a, b) * direction;
       const value = (track: TrackData): string => {
         switch (sort.key) {
           case "fileName":
@@ -498,44 +520,26 @@ export function WorkspaceView({
     });
   }, [directory, filterText, sort]);
 
-  const trackStatus = new Map<string, TrackStatus>();
   const attentionPaths = new Set<string>();
   for (const track of directoryTracks) {
-    const missingFields = REQUIRED_FIELDS
-      .filter((key) => !readKeyField(track, key).trim())
-      .map((key) => REQUIRED_NAME[key] ?? key);
-    const result = drafts.results[track.path];
-    if (result?.state === "failed" || missingFields.length) attentionPaths.add(track.path);
-    const missingDetail = `Missing ${missingFields.join(", ")}`;
-    let status: TrackStatus = { label: "Tagged" };
-    if (result?.state === "saved") status = { label: "Saved", tone: "success" };
-    if (missingFields.length) {
-      status = {
-        label: missingFields.length === 1 ? missingDetail : `${missingFields.length} tags missing`,
-        detail: missingDetail,
-        tone: "warning",
-      };
-    }
-    if (drafts.drafts[track.path]) status = { label: "Edited, not saved", tone: "notice" };
-    if (result?.state === "failed") status = { label: "Save failed", detail: result.reason, tone: "error" };
-    if (drafts.saving && drafts.drafts[track.path]) status = { label: "Saving…", tone: "notice" };
-    trackStatus.set(track.path, status);
+    const missing = REQUIRED_FIELDS.some((key) => !readKeyField(track, key).trim());
+    if (drafts.results[track.path]?.state === "failed" || missing) attentionPaths.add(track.path);
   }
   const displayedTracks = attentionOnly ? visibleTracks.filter((track) => attentionPaths.has(track.path)) : visibleTracks;
   const folderQuery = folderFilter.trim().toLowerCase();
   const matchingFolders = folderQuery && root ? new Set<string>() : undefined;
   if (matchingFolders && root) {
-    const prefix = root.path.replace(/[/\\]+$/, "") + (root.path.includes("\\") ? "\\" : "/");
-    for (const entries of Object.values(childrenByPath)) {
-      for (const entry of entries ?? []) {
-        if (!entry.path.startsWith(prefix)) continue;
-        const relative = entry.path.slice(prefix.length);
-        if (relative.toLowerCase().includes(folderQuery)) {
-          for (const ancestor of folderPathPrefixes(entry.path)) matchingFolders.add(ancestor);
+    for (const artist of childrenByPath[root.path] ?? []) {
+      const artistMatch = artist.name.toLowerCase().includes(folderQuery);
+      let anyAlbum = false;
+      for (const album of childrenByPath[artist.path] ?? []) {
+        if (artistMatch || album.name.toLowerCase().includes(folderQuery)) {
+          matchingFolders.add(album.path);
+          anyAlbum = true;
         }
       }
+      if (artistMatch || anyAlbum) matchingFolders.add(artist.path);
     }
-    if (matchingFolders.size > 0) matchingFolders.add(root.path);
   }
 
   function selectTracks(paths: string[]) {
@@ -658,8 +662,10 @@ export function WorkspaceView({
           onToggle={(event) => setFolderBrowserOpen(event.currentTarget.open)}
         >
           <summary className="sr-folder-disclosure__summary">
-            <span>Folders</span>
-            <span className="sr-folder-disclosure__current">{root.name}</span>
+            <span>Artists</span>
+            <span className="sr-folder-disclosure__current">
+              {directory ? albumNameOf(directory.path) : null}
+            </span>
           </summary>
           <div className="sr-folder-disclosure__content">
             <h2 className="sr-library-title">Your library</h2>
@@ -675,7 +681,7 @@ export function WorkspaceView({
                     setRootIndex(index);
                     setFolderFilter("");
                     const nextRoot = roots[index];
-                    if (nextRoot) void loadDirectory(nextRoot.path, true);
+                    if (nextRoot) void loadTree(nextRoot.path);
                   }}
                 >
                   {roots.map((entry, index) => (
@@ -697,11 +703,10 @@ export function WorkspaceView({
             />
             {matchingFolders?.size === 0 ? (
               <div className="sr-folder-empty">
-                <p>No matching folders</p>
-                <button type="button" className="sr-btn" onClick={() => setFolderFilter("")}>Clear folder filter</button>
+                <p>No matching artists or albums</p>
+                <button type="button" className="sr-btn" onClick={() => setFolderFilter("")}>Clear filter</button>
               </div>
             ) : <DirectoryTree
-              rootLabel={root.name}
               rootPath={root.path}
               activePath={directory?.path ?? null}
               reviewPaths={reviewPaths}
@@ -710,9 +715,7 @@ export function WorkspaceView({
               childrenByPath={childrenByPath}
               onToggle={matchingFolders ? undefined : handleToggle}
               onNavigate={(path) => {
-                if (path !== directory?.path || !childrenByPath[path]) {
-                  void loadDirectory(path, path === root.path);
-                }
+                if (path !== directory?.path) void loadDirectory(path);
               }}
             />}
           </div>
@@ -721,22 +724,6 @@ export function WorkspaceView({
 
       <section className="sr-pane sr-pane--workspace">
         <div className="sr-toolbar">
-          <nav aria-label="Current folder" className="sr-crumbs">
-            {breadcrumbItems.map((item, index) => (
-              <React.Fragment key={item.path}>
-                {index > 0 && <span className="sr-crumbs__sep" aria-hidden="true">/</span>}
-                <button
-                  type="button"
-                  className="sr-crumbs__item"
-                  aria-current={index === breadcrumbItems.length - 1 ? "page" : undefined}
-                  onClick={() => void loadDirectory(item.path, item.path === root.path)}
-                >
-                  {item.name}
-                </button>
-              </React.Fragment>
-            ))}
-          </nav>
-
           <div className="sr-header__spacer" />
 
           <label className="sr-sr-only" htmlFor="sr-filter">
@@ -764,8 +751,8 @@ export function WorkspaceView({
             className="sr-btn"
             disabled={loading || drafts.saving}
             onClick={() => {
-              const path = (error ? loadingPath : null) ?? directory?.path ?? root.path;
-              void loadDirectory(path, path === root.path);
+              const path = (error ? loadingPath : null) ?? directory?.path;
+              void (path ? loadDirectory(path) : loadTree(root.path));
             }}
           >
             Refresh
@@ -773,7 +760,7 @@ export function WorkspaceView({
         </div>
 
         {loading && <p className="sr-banner sr-banner--loading" role="status">
-          Opening {loadingPath === root.path ? root.name : albumNameOf(loadingPath ?? root.path)}…
+          {loadingPath ? `Opening ${albumNameOf(loadingPath)}…` : "Loading artists…"}
         </p>}
         {error && (
           <p className="sr-banner sr-banner--error" role="alert">
@@ -820,26 +807,26 @@ export function WorkspaceView({
           </details>
         )}
 
-        <section
+        {directory && <section
           className="sr-album-hero"
           data-testid="workspace-identity"
           data-kind={identityKind}
           aria-labelledby="workspace-identity-title"
         >
-          {isAlbumFolder && directory?.coverDataUrl ? (
+          {isAlbumFolder && directory.coverDataUrl ? (
             <img className="sr-album-hero__art" src={directory.coverDataUrl} alt={`${identityTitle} cover`} />
           ) : (
             <div
               className={`sr-album-hero__art${isAlbumFolder ? " sr-album-hero__art--empty" : " sr-album-hero__art--folder"}`}
               role="img"
-              aria-label={isAlbumFolder ? "No artwork" : "Library folder"}
+              aria-label={isAlbumFolder ? "No artwork" : "Artist"}
             >
-              {isAlbumFolder ? "No artwork" : "Library folder"}
+              {isAlbumFolder ? "No artwork" : "Artist"}
             </div>
           )}
           <div className="sr-album-hero__details">
             <p className="sr-album-hero__eyebrow">
-              {identityKind === "library" ? "Library folder" : identityKind === "album" ? "Album" : "Folder"}
+              {isAlbumFolder ? "Album" : "Artist"}
             </p>
             <h1 id="workspace-identity-title" className="sr-album-hero__title">{identityTitle}</h1>
             {isAlbumFolder && albumArtist && <p className="sr-album-hero__artist">{albumArtist}</p>}
@@ -849,20 +836,20 @@ export function WorkspaceView({
             </div>
             <div className="sr-album-hero__actions">
               <TrackTools
-                albumPath={isLibraryRoot ? null : directory?.path ?? null}
+                albumPath={isAlbumFolder ? directory.path : null}
                 disabled={loading || drafts.saving}
                 tracks={directoryTracks}
                 selectedPaths={selectedPaths}
                 searchRequest={searchRequest}
                 api={api}
                 onApplied={async () => {
-                  if (directory) await loadDirectory(directory.path, directory.path === root.path);
+                  if (directory) await loadDirectory(directory.path);
                   await refreshReviewPaths();
                 }}
               />
             </div>
           </div>
-        </section>
+        </section>}
 
         <div className="sr-workspace__trackbar">
           <h2>Tracks</h2>
@@ -877,11 +864,25 @@ export function WorkspaceView({
         </div>
         <div className={`sr-work${detailsVisible && workWidth >= SIDE_EDITOR_FROM ? " sr-work--side" : ""}`} ref={attachWork}>
           <div className="sr-work__table">
-            {!loading && directory && displayedTracks.length === 0 ? (
+            {!loading && !directory ? (
+              <div className="sr-empty" data-testid="workspace-empty">
+                {!error && (childrenByPath[root.path] ?? []).length === 0 ? (
+                  <>
+                    <h3 className="sr-empty__title">This library has no artist folders</h3>
+                    <p className="sr-empty__body">Add artist folders to the library and select Refresh.</p>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="sr-empty__title">Choose an artist</h3>
+                    <p className="sr-empty__body">Select an artist to see all of their tracks, or an album to see its tracks.</p>
+                  </>
+                )}
+              </div>
+            ) : !loading && directory && displayedTracks.length === 0 ? (
               <div className="sr-empty" data-testid="workspace-empty">
                 <h3 className="sr-empty__title">
                   {directoryTracks.length === 0
-                    ? isLibraryRoot ? "This library has no music" : "This folder has no music"
+                    ? "This folder has no music"
                     : filterText ? "No matching tracks" : "No files need attention"}
                 </h3>
                 {directoryTracks.length === 0 ? (
@@ -895,7 +896,7 @@ export function WorkspaceView({
             ) : (
               <TrackTable
                 tracks={displayedTracks}
-                trackStatus={trackStatus}
+                workspace
                 selectedPaths={selectedPaths}
                 directoryNames={directory?.names}
                 coverDataUrl={directory?.coverDataUrl ?? null}

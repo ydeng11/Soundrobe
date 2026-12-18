@@ -562,6 +562,14 @@ staged to exercise a real provider match.
 | Actions offered | thirteen batch actions in a drawer | Search, Number, Convert on the open album | requested; desktop parity |
 | Review lifetime | n/a | a flag persists until the service classifies the album again | the browser must not assume a hand repair fixed the match problem |
 
+### Deliberate structural divergences: Artists tree and tracks table
+
+| Behaviour | Reference | Soundrobe | Reason |
+| --- | --- | --- | --- |
+| Breadcrumb | `Root Directory / <Artist> / <Album>` | removed | the Artists tree already shows the open artist or album |
+| Folder tree | folder tree from the root | two levels (artists, albums), no root row, no folders inside an album | only artists and their albums are browsable; `Covers` and disc folders are not albums |
+| Table columns | ten columns | leading `#`, then track (title and file), artists, albums, album artist, year, genres, and trailing time by default | the key tags are visible without opening the editor; save state lives in the editor |
+
 Review state is read from the service's in-memory per-release classification, so
 it is re-derived by the startup survey after a restart rather than persisted
 separately. A failed release is shown in Monitoring but deliberately kept out of

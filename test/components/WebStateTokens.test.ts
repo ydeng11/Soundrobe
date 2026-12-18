@@ -33,7 +33,8 @@ describe("browser workspace state-token contract", () => {
     expect(web).toMatch(/\.sr-textarea:focus-visible/);
     expect(web).toMatch(/\.sr-table thead th button:focus-visible/);
     expect(web).toMatch(/\.sr-cell--name span:focus-visible/);
-    expect(web).toMatch(/\.sr-crumbs__item:focus-visible/);
+    expect(web).toMatch(/\.sr-tree__node:focus-visible/);
+    expect(web).not.toContain("sr-crumbs");
     expect(web).not.toContain("filter: brightness(1.05)");
   });
 

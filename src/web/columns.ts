@@ -30,8 +30,8 @@ export const WEB_TABLE_COLUMNS: readonly WebTableColumn[] = [
   { key: "genres", label: "Genres", width: 78 },
 ] as const;
 
-/** Additional workspace columns for write outcomes and track duration. */
-export const WORKSPACE_TRACK_STATUS_COLUMN = { label: "Tag status", width: 124 };
+/** Additional workspace columns: the leading track number and the trailing duration. */
+export const WORKSPACE_TRACK_NUMBER_COLUMN = { label: "#", width: 44 };
 export const WORKSPACE_TRACK_TIME_COLUMN = { label: "Time", width: 58 };
 
 export type WebTableColumnKey = (typeof WEB_TABLE_COLUMNS)[number]["key"];

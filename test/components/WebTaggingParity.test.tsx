@@ -309,6 +309,7 @@ describe("workspace data flow", () => {
     cover?: string | null;
   } = {}) {
     const roots = options.roots ?? [{ id: "1", name: "Music", path: "/library" }];
+    const artistEntry = { name: "Artist", path: "/library/Artist", isDirectory: true };
     const tracks = (options.directory?.tracks as TrackData[]) ?? [track()];
     return {
       listLibraryRoots: vi.fn(async () => roots),
@@ -319,7 +320,8 @@ describe("workspace data flow", () => {
         tracks,
         audioCount: tracks.length,
       })),
-      listDirectory: vi.fn(async () => options.entries ?? []),
+      listDirectory: vi.fn(async (path: string) =>
+        path === "/library" ? [artistEntry] : options.entries ?? []),
       getCoverDataUrl: vi.fn(async () => options.cover ?? null),
       writeTracks: vi.fn(async (updates: Array<{ path: string; fields: Record<string, unknown> }>) => ({
         tracks: updates.map(() => track()),
@@ -328,13 +330,19 @@ describe("workspace data flow", () => {
     };
   }
 
-  it("loads the first mounted root and lists its files", async () => {
-    const api = fakeApi();
+  /** Renders the workspace and opens the one artist the fake library holds. */
+  async function openArtist(api: ReturnType<typeof fakeApi>) {
     render(<WorkspaceView api={api as unknown as Window["api"]} />);
+    fireEvent.click(await within(await screen.findByTestId("directory-tree")).findByRole("button", { name: "Artist" }));
+  }
+
+  it("loads the first mounted root's artists and lists the chosen artist's files", async () => {
+    const api = fakeApi();
+    await openArtist(api);
 
     await waitFor(() => expect(screen.getByTestId("workspace-table")).toBeTruthy());
     expect(api.listLibraryRoots).toHaveBeenCalled();
-    expect(api.readDirectory).toHaveBeenCalledWith("/library");
+    expect(api.readDirectory).toHaveBeenCalledWith("/library/Artist");
     expect(screen.getAllByTestId("workspace-row")).toHaveLength(1);
   });
 
@@ -347,7 +355,7 @@ describe("workspace data flow", () => {
 
   it("explains an empty folder and keeps the workspace usable", async () => {
     const api = fakeApi({ directory: { tracks: [] } });
-    render(<WorkspaceView api={api as unknown as Window["api"]} />);
+    await openArtist(api);
 
     await waitFor(() => expect(screen.getByTestId("workspace-empty")).toBeTruthy());
   });
@@ -355,7 +363,7 @@ describe("workspace data flow", () => {
   it("updates the selected row from writer readback", async () => {
     const api = fakeApi();
     api.writeTracks.mockResolvedValueOnce({ tracks: [track({ title: "Readback title" })], failures: [] });
-    render(<WorkspaceView api={api as unknown as Window["api"]} />);
+    await openArtist(api);
     await waitFor(() => expect(screen.getByTestId("workspace-table")).toBeTruthy());
 
     fireEvent.click(within(screen.getByTestId("workspace-row")).getByRole("button"));
@@ -372,7 +380,7 @@ describe("workspace data flow", () => {
   it("surfaces a write failure instead of silently dropping it", async () => {
     const api = fakeApi();
     api.writeTracks.mockRejectedValueOnce(new Error("readback mismatch"));
-    render(<WorkspaceView api={api as unknown as Window["api"]} />);
+    await openArtist(api);
     await waitFor(() => expect(screen.getByTestId("workspace-table")).toBeTruthy());
 
     fireEvent.click(within(screen.getByTestId("workspace-row")).getByRole("button"));
@@ -389,7 +397,7 @@ describe("workspace data flow", () => {
         tracks: [track({ path: "/m/keep.flac", title: "Keep" }), track({ path: "/m/drop.flac", title: "Drop" })],
       },
     });
-    render(<WorkspaceView api={api as unknown as Window["api"]} />);
+    await openArtist(api);
     await waitFor(() => expect(screen.getAllByTestId("workspace-row")).toHaveLength(2));
 
     fireEvent.change(screen.getByPlaceholderText("Filter tracks in this folder"), {

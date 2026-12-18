@@ -44,6 +44,32 @@ function makeTrack(path: string, title: string): TrackData {
   };
 }
 
+const LIBRARY = { id: "library", name: "Library", path: "/music/Library" };
+const ARTIST = `${LIBRARY.path}/Artist`;
+const ALBUM = `${ARTIST}/2024 Album`;
+
+/** `tree` maps a folder path to its child folder names; `tracks` maps a folder to the files it holds. */
+function folderApi(
+  tree: Record<string, string[]>,
+  tracks: Record<string, TrackData[]> = {},
+  overrides: Record<string, unknown> = {},
+) {
+  const entries = (path: string) =>
+    (tree[path] ?? []).map((name) => ({ name, path: `${path}/${name}`, isDirectory: true }));
+  return {
+    listLibraryRoots: vi.fn().mockResolvedValue([LIBRARY]),
+    listDirectory: vi.fn(async (path: string) => entries(path)),
+    readDirectory: vi.fn(async (path: string) => directory(path, entries(path), tracks[path] ?? [])),
+    getCoverDataUrl: vi.fn().mockResolvedValue(null),
+    ...overrides,
+  };
+}
+
+const asApi = (api: unknown) => api as Window["api"];
+const noReleases = () => Promise.resolve({ releases: [] });
+const treeOf = () => screen.getByTestId("directory-tree");
+const inTree = (name: string) => within(treeOf()).getByRole("button", { name, exact: true });
+
 function directory(path: string, subdirs: DirectoryData["subdirs"], tracks: TrackData[] = []): DirectoryData {
   return {
     path,
@@ -55,88 +81,225 @@ function directory(path: string, subdirs: DirectoryData["subdirs"], tracks: Trac
 }
 
 describe("WorkspaceView", () => {
-  it("keeps the folder tree populated when arriving directly at an album during startup", async () => {
-    const rootPath = "/music/Artist";
-    const albumPath = `${rootPath}/Album`;
-    const album = directory(albumPath, [], [makeTrack(`${albumPath}/01.mp3`, "Requested track")]);
-    let resolveInitialAlbum!: (value: DirectoryData) => void;
-    const initialAlbumRead = new Promise<DirectoryData>((resolve) => { resolveInitialAlbum = resolve; });
-    let albumReads = 0;
-    const readDirectory = vi.fn(async (path: string) => {
-      if (path === rootPath) return directory(rootPath, [{ name: "Album", path: albumPath, isDirectory: true }]);
-      albumReads += 1;
-      return albumReads === 1 ? initialAlbumRead : album;
+  it("titles the tree Artists and lists artists without a library row or non-album folders", async () => {
+    const api = folderApi({
+      [LIBRARY.path]: ["Artist", "Other Artist"],
+      [ARTIST]: ["2024 Album"],
+      [ALBUM]: ["Covers"],
     });
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-    render(<WorkspaceView api={api} openAlbumPath={albumPath} loadReleases={() => Promise.resolve({ releases: [] })} />);
-    await waitFor(() => expect(readDirectory).toHaveBeenCalledWith(albumPath));
-    await act(async () => { resolveInitialAlbum(album); });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
 
-    await screen.findByRole("heading", { name: "Album", exact: true });
-    expect(within(screen.getByTestId("directory-tree"))
-      .getByRole("button", { name: "Album", exact: true })).toBeTruthy();
+    await screen.findByTestId("directory-tree");
+    expect(within(treeOf()).getByRole("heading", { name: "Artists" })).toBeTruthy();
+    expect(within(treeOf()).queryByRole("button", { name: /Library/ })).toBeNull();
+    expect([...treeOf().querySelectorAll(".sr-tree__label")].map((label) => label.textContent))
+      .toEqual(["Artist", "Other Artist"]);
+
+    fireEvent.click(inTree("Artist"));
+    await screen.findByTestId("workspace-identity");
+    expect(inTree("2024 Album")).toBeTruthy();
+    // The album's own Covers folder is not an album, even once the album is open.
+    fireEvent.click(inTree("2024 Album"));
+    await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
+    expect(within(treeOf()).queryByRole("button", { name: /Covers/ })).toBeNull();
+  });
+
+  it("reads no tags at startup and still finds an album of an artist that was never opened", async () => {
+    const api = folderApi({
+      [LIBRARY.path]: ["Artist", "Other Artist"],
+      [ARTIST]: ["2024 Album"],
+      [`${LIBRARY.path}/Other Artist`]: ["1999 Hidden Gem"],
+    });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+
+    expect(api.readDirectory).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Choose an artist" })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Find artist or album"), { target: { value: "hidden" } });
+    expect(inTree("Other Artist")).toBeTruthy();
+    expect(inTree("1999 Hidden Gem")).toBeTruthy();
+    expect(within(treeOf()).queryByRole("button", { name: "Artist", exact: true })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Find artist or album"), { target: { value: "zzz" } });
+    expect(screen.getByText("No matching artists or albums")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(inTree("Artist")).toBeTruthy();
+  });
+
+  it("says so when the library has no artist folders", async () => {
+    render(<WorkspaceView api={asApi(folderApi({}))} loadReleases={noReleases} />);
+    expect(await screen.findByRole("heading", { name: "This library has no artist folders" })).toBeTruthy();
+  });
+
+  it("has no breadcrumb because the tree already shows where the reader is", async () => {
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, {
+      [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "One")],
+    });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByText("One");
+    expect(screen.queryByRole("navigation", { name: "Current folder" })).toBeNull();
+  });
+
+  it("lists every track of an artist, album by album then by track number, including disc folders", async () => {
+    const first = `${ARTIST}/2001 First`;
+    const second = `${ARTIST}/2005 Second`;
+    const at = (dir: string, file: string, title: string, trackNumber: number, album: string) => ({
+      ...makeTrack(`${dir}/${file}`, title), trackNumber, album,
+    });
+    const api = folderApi(
+      {
+        [LIBRARY.path]: ["Artist"],
+        [ARTIST]: ["2005 Second", "2001 First"],
+        [second]: ["CD2", "CD1"],
+        [first]: ["Covers"],
+      },
+      {
+        [first]: [at(first, "b.mp3", "First 2", 2, "First"), at(first, "a.mp3", "First 1", 1, "First")],
+        [`${second}/CD2`]: [at(`${second}/CD2`, "a.mp3", "Second CD2-1", 1, "Second")],
+        [`${second}/CD1`]: [
+          at(`${second}/CD1`, "b.mp3", "Second CD1-2", 2, "Second"),
+          at(`${second}/CD1`, "a.mp3", "Second CD1-1", 1, "Second"),
+        ],
+      },
+    );
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+
+    await waitFor(() => expect(screen.getAllByTestId("workspace-row")).toHaveLength(5));
+    expect(screen.getAllByTestId("workspace-row").map((row) => row.querySelector("strong")?.textContent)).toEqual([
+      "First 1", "First 2", "Second CD1-1", "Second CD1-2", "Second CD2-1",
+    ]);
+    const identity = screen.getByTestId("workspace-identity");
+    expect(identity.getAttribute("data-kind")).toBe("artist");
+    expect(identity.textContent).toContain("5 tracks");
+    expect((screen.getByTestId("tools-search") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("identifies an album that has an artwork subfolder as an album and keeps its tools on", async () => {
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"], [ALBUM]: ["Covers"] },
+      { [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "Track")] },
+    );
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByText("Track");
+    fireEvent.click(inTree("2024 Album"));
+
+    await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
+    expect((screen.getByTestId("tools-search") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("tools-number") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("tools-convert") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows the key tag columns and no tag status column", async () => {
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, {
+      [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "One")],
+    });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByText("One");
+
+    const headers = within(screen.getByTestId("workspace-table")).getAllByRole("columnheader")
+      .map((header) => header.textContent?.replace(/[▲▼]/g, "").trim());
+    expect(headers).toEqual(["#", "Track", "Artists", "Albums", "Album Artist", "Year", "Genres", "Time"]);
+    expect(screen.queryByText("Tag status")).toBeNull();
+  });
+
+  it("falls back to the key columns when the saved column choice predates them", async () => {
+    const storage = new Map<string, string>([["soundrobe.web.workspace.columns", JSON.stringify(["fileName"])]]);
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    const descriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", { configurable: true, value: localStorage });
+    try {
+      const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, {
+        [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "One")],
+      });
+      render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+      await screen.findByTestId("directory-tree");
+      fireEvent.click(inTree("Artist"));
+      await screen.findByText("One");
+      expect(screen.getByRole("columnheader", { name: /Year/ })).toBeTruthy();
+    } finally {
+      if (descriptor) Object.defineProperty(window, "localStorage", descriptor);
+      else Reflect.deleteProperty(window, "localStorage");
+    }
+  });
+
+  it("keeps the tree populated and opens the album when Monitoring arrives during startup", async () => {
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, {
+      [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "Requested track")],
+    });
+    render(<WorkspaceView api={asApi(api)} openAlbumPath={ALBUM} loadReleases={noReleases} />);
+
+    await screen.findByText("Requested track");
+    expect(screen.getByRole("heading", { name: "2024 Album", exact: true })).toBeTruthy();
+    expect(inTree("Artist")).toBeTruthy();
+    expect(inTree("2024 Album")).toBeTruthy();
+  });
+
+  it("loads the chosen library's artists when the library selector changes", async () => {
+    const second = { id: "second", name: "Second", path: "/music/Second" };
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [second.path]: ["Second Artist"] }, {}, {
+      listLibraryRoots: vi.fn().mockResolvedValue([LIBRARY, second]),
+    });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    fireEvent.change(await screen.findByLabelText("Library"), { target: { value: "1" } });
+
+    expect(await within(treeOf()).findByRole("button", { name: "Second Artist" })).toBeTruthy();
+    expect(within(treeOf()).queryByRole("button", { name: "Artist", exact: true })).toBeNull();
   });
 
   it("returns the retained library selector to the first library on Monitoring drill-in", async () => {
-    const firstRoot = "/music/First";
-    const secondRoot = "/music/Second";
-    const albumPath = `${firstRoot}/Requested Album`;
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([
-        { id: "first", name: "First", path: firstRoot },
-        { id: "second", name: "Second", path: secondRoot },
-      ]),
-      readDirectory: vi.fn(async (path: string) => directory(path, [],
-        path === albumPath ? [makeTrack(`${path}/01.mp3`, "Requested track")] : [],
-      )),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-    const props = { api, loadReleases: () => Promise.resolve({ releases: [] }) };
+    const second = { id: "second", name: "Second", path: "/music/Second" };
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"], [second.path]: ["Second Artist"] },
+      { [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "Requested track")] },
+      { listLibraryRoots: vi.fn().mockResolvedValue([LIBRARY, second]) },
+    );
+    const props = { api: asApi(api), loadReleases: noReleases };
     const view = render(<WorkspaceView {...props} />);
     const picker = await screen.findByLabelText("Library");
     fireEvent.change(picker, { target: { value: "1" } });
-    await screen.findByRole("heading", { name: "Second", exact: true });
+    await within(treeOf()).findByRole("button", { name: "Second Artist" });
 
-    view.rerender(<WorkspaceView {...props} openAlbumPath={albumPath} />);
+    view.rerender(<WorkspaceView {...props} openAlbumPath={ALBUM} />);
 
     await screen.findByText("Requested track");
     expect(picker).toHaveProperty("value", "0");
-    expect(within(screen.getByRole("navigation", { name: "Current folder" }))
-      .getByRole("button", { name: "First", exact: true })).toBeTruthy();
+    expect(inTree("Artist")).toBeTruthy();
+    expect(within(treeOf()).queryByRole("button", { name: "Second Artist" })).toBeNull();
   });
 
   it.each(["success", "failure"] as const)("ignores a stale directory %s after a newer Monitoring request", async (outcome) => {
-    const rootPath = "/music/Artist";
-    const oldPath = `${rootPath}/Old Album`;
-    const newPath = `${rootPath}/Requested Album`;
+    const oldPath = `${ARTIST}/2020 Old Album`;
+    const newPath = `${ARTIST}/2024 Requested Album`;
     let resolveOld!: (value: DirectoryData) => void;
     let rejectOld!: (reason: Error) => void;
     const oldRead = new Promise<DirectoryData>((resolve, reject) => {
       resolveOld = resolve;
       rejectOld = reject;
     });
-    const readDirectory = vi.fn(async (path: string) => {
-      if (path === oldPath) return oldRead;
-      return directory(path, [], path === newPath
-        ? [makeTrack(`${path}/01.mp3`, "Requested track")] : []);
-    });
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-    const props = { api, loadReleases: () => Promise.resolve({ releases: [] }) };
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2020 Old Album", "2024 Requested Album"] },
+      { [newPath]: [makeTrack(`${newPath}/01.mp3`, "Requested track")] },
+    );
+    const baseRead = api.readDirectory;
+    api.readDirectory = vi.fn(async (path: string) => (path === oldPath ? oldRead : baseRead(path)));
+    const props = { api: asApi(api), loadReleases: noReleases };
     const view = render(<WorkspaceView {...props} />);
-    await screen.findByTestId("workspace");
+    await screen.findByTestId("directory-tree");
     view.rerender(<WorkspaceView {...props} openAlbumPath={oldPath} />);
-    await waitFor(() => expect(readDirectory).toHaveBeenCalledWith(oldPath));
+    await waitFor(() => expect(api.readDirectory).toHaveBeenCalledWith(oldPath));
     view.rerender(<WorkspaceView {...props} openAlbumPath={newPath} />);
     await screen.findByText("Requested track");
 
@@ -145,118 +308,36 @@ describe("WorkspaceView", () => {
       else rejectOld(new Error("Stale read failed"));
     });
 
-    expect(screen.getByRole("heading", { name: "Requested Album", exact: true })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "2024 Requested Album", exact: true })).toBeTruthy();
     expect(screen.getByText("Requested track")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps an aggregated root identified as a folder instead of naming one mixed album", async () => {
-    const rootPath = "/music/Artist";
-    const albumEntries = ["Album A", "Album B"].map((name) => ({
-      name,
-      path: `${rootPath}/${name}`,
-      isDirectory: true,
-    }));
-    const root = directory(rootPath, albumEntries);
-    const albumTracks = albumEntries.map((entry, index) =>
-      makeTrack(`${entry.path}/0${index + 1}.mp3`, `Track ${index + 1}`),
-    );
-    albumTracks[0].album = "Album A";
-    albumTracks[1].album = "Album B";
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn(async (path: string) => {
-        if (path === rootPath) return root;
-        const index = albumEntries.findIndex((entry) => entry.path === path);
-        return directory(path, [], [albumTracks[index]]);
-      }),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-
-    render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
-
-    const identity = await screen.findByTestId("workspace-identity");
-    expect(identity.getAttribute("data-kind")).toBe("library");
-    expect(identity.textContent).toContain("Artist");
-    expect(identity.textContent).toContain("2 tracks");
-    expect(identity.textContent).not.toContain("Album A");
-    expect(identity.textContent).not.toContain("Album B");
-    expect((screen.getByTestId("tools-search") as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByTestId("workspace-row")).toHaveLength(2);
-  });
-
-  it("keeps track tools available for a non-root folder with its own tracks and artwork folder", async () => {
-    const rootPath = "/music/Artist";
-    const albumPath = `${rootPath}/Album`;
-    const artworkPath = `${albumPath}/Artwork`;
-    const root = directory(rootPath, [{ name: "Album", path: albumPath, isDirectory: true }]);
-    const album = directory(
-      albumPath,
-      [{ name: "Artwork", path: artworkPath, isDirectory: true }],
-      [makeTrack(`${albumPath}/01.mp3`, "Track")],
-    );
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn(async (path: string) =>
-        path === rootPath ? root : path === albumPath ? album : directory(artworkPath, []),
-      ),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-
-    render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
-    const tree = await screen.findByTestId("directory-tree");
-    fireEvent.click(within(tree).getByRole("button", { name: "Album" }));
-
-    expect((await screen.findByTestId("workspace-identity")).getAttribute("data-kind")).toBe("folder");
-    expect((screen.getByTestId("tools-search") as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByTestId("tools-number") as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByTestId("tools-convert") as HTMLButtonElement).disabled).toBe(false);
-  });
-
   it("reopens an album when Monitoring requests it again after another folder", async () => {
-    const rootPath = "/music/Artist";
-    const albumPath = `${rootPath}/A Gift From A Virgo`;
-    const otherPath = `${rootPath}/Other Album`;
-    const root = directory(rootPath, [
-      { name: "A Gift From A Virgo", path: albumPath, isDirectory: true },
-      { name: "Other Album", path: otherPath, isDirectory: true },
-    ]);
-    const readDirectory = vi.fn(async (path: string) =>
-      path === rootPath
-        ? root
-        : directory(path, [], [makeTrack(`${path}/01.mp3`, "Track")]),
+    const otherPath = `${ARTIST}/2020 Other Album`;
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album", "2020 Other Album"] },
+      {
+        [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "Track")],
+        [otherPath]: [makeTrack(`${otherPath}/01.mp3`, "Track")],
+      },
     );
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-    const props = { api, loadReleases: () => Promise.resolve({ releases: [] }) };
-    const view = render(<WorkspaceView {...props} openAlbumPath={albumPath} />);
+    const props = { api: asApi(api), loadReleases: noReleases };
+    const reads = (path: string) => api.readDirectory.mock.calls.filter(([read]) => read === path).length;
+    const view = render(<WorkspaceView {...props} openAlbumPath={ALBUM} />);
 
-    await waitFor(() => {
-      expect(readDirectory.mock.calls.filter(([path]) => path === albumPath)).toHaveLength(2);
-    });
+    await waitFor(() => expect(reads(ALBUM)).toBe(1));
     view.rerender(<WorkspaceView {...props} openAlbumPath={null} />);
-    const tree = await screen.findByTestId("directory-tree");
-    fireEvent.click(within(tree).getByRole("button", { name: "Other Album" }));
-    await waitFor(() => {
-      expect(readDirectory.mock.calls.filter(([path]) => path === otherPath)).toHaveLength(2);
-    });
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("2020 Other Album"));
+    await waitFor(() => expect(reads(otherPath)).toBe(1));
 
-    view.rerender(<WorkspaceView {...props} openAlbumPath={albumPath} />);
+    view.rerender(<WorkspaceView {...props} openAlbumPath={ALBUM} />);
 
-    await waitFor(() => {
-      expect(readDirectory.mock.calls.filter(([path]) => path === albumPath)).toHaveLength(3);
-    });
+    await waitFor(() => expect(reads(ALBUM)).toBe(2));
   });
 
   it("collapses the folder browser when the viewport becomes mobile", async () => {
-    const rootPath = "/music/Artist";
-    const root = directory(rootPath, []);
     let matches = true;
     const listeners: EventListener[] = [];
     const mediaQuery = {
@@ -272,17 +353,12 @@ describe("WorkspaceView", () => {
       configurable: true,
       value: vi.fn(() => mediaQuery),
     });
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn().mockResolvedValue(root),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
 
     try {
-      render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
+      render(<WorkspaceView api={asApi(folderApi({ [LIBRARY.path]: ["Artist"] }))} loadReleases={noReleases} />);
       const disclosure = await screen.findByTestId("folder-disclosure") as HTMLDetailsElement;
       expect(disclosure.open).toBe(true);
+      expect(within(disclosure).getByText("Artists", { selector: "summary span" })).toBeTruthy();
 
       matches = false;
       act(() => {
@@ -297,34 +373,27 @@ describe("WorkspaceView", () => {
   });
 
   it("shows loaded album details and keeps every selected-track field in the adjacent inspector", async () => {
-    const rootPath = "/music/Artist";
-    const albumPath = `${rootPath}/4 (Deluxe Edition)`;
-    const albumEntry = { name: "4 (Deluxe Edition)", path: albumPath, isDirectory: true };
-    const root = directory(rootPath, [albumEntry]);
+    const albumPath = `${ARTIST}/4 (Deluxe Edition)`;
     const albumTrack = makeTrack(`${albumPath}/01.mp3`, "Track title");
     albumTrack.album = "4";
     albumTrack.year = "2024";
     albumTrack.trackNumber = 17;
     const coverDataUrl = "data:image/png;base64,loaded-cover";
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn(async (path: string) =>
-        path === rootPath ? root : directory(albumPath, [], [albumTrack]),
-      ),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(coverDataUrl),
-    } as unknown as Window["api"];
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["4 (Deluxe Edition)"] },
+      { [albumPath]: [albumTrack] },
+      { getCoverDataUrl: vi.fn().mockResolvedValue(coverDataUrl) },
+    );
 
-    render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
 
-    const tree = await screen.findByTestId("directory-tree");
-    const rootFolder = within(tree).getByRole("button", { name: "Artist" });
-    if (rootFolder.getAttribute("aria-expanded") !== "true") fireEvent.click(rootFolder);
-    fireEvent.click(await within(tree).findByRole("button", { name: "4 (Deluxe Edition)" }));
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    fireEvent.click(await within(treeOf()).findByRole("button", { name: "4 (Deluxe Edition)" }));
+    await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
 
     const identity = await screen.findByTestId("workspace-identity");
-    expect(identity.getAttribute("data-kind")).toBe("album");
     expect(identity.textContent).toContain("4 (Deluxe Edition)");
     expect(identity.textContent).toContain("Artist");
     expect(identity.textContent).toContain("2024");
@@ -340,6 +409,8 @@ describe("WorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear track filter" }));
     expect(identity.querySelector("img")?.getAttribute("src")).toBe(coverDataUrl);
     expect(within(screen.getByTestId("workspace-row")).getByRole("button", { name: "01.mp3" }).textContent).toContain("Track title");
+    // The row leads with the album's own track number.
+    expect(within(screen.getByTestId("workspace-row")).getByText("17", { selector: "td" })).toBeTruthy();
 
     const table = screen.getByTestId("workspace-table");
     const editor = screen.getByTestId("track-editor");
@@ -366,26 +437,14 @@ describe("WorkspaceView", () => {
     const localStorageDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
     Object.defineProperty(window, "localStorage", { configurable: true, value: localStorage });
     localStorage.setItem(detailsKey, "true");
-    const rootPath = "/music/Artist";
-    const albumPath = `${rootPath}/Album`;
-    const root = directory(rootPath, [{ name: "Album", path: albumPath, isDirectory: true }]);
-    const tracks = [
-      makeTrack(`${albumPath}/01.mp3`, "First track"),
-      makeTrack(`${albumPath}/02.mp3`, "Second track"),
-    ];
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn(async (path: string) =>
-        path === rootPath ? root : directory(albumPath, [], tracks),
-      ),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, {
+      [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "First track"), makeTrack(`${ALBUM}/02.mp3`, "Second track")],
+    });
 
     try {
-      render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
-      const tree = await screen.findByTestId("directory-tree");
-      fireEvent.click(within(tree).getByRole("button", { name: "Album" }));
+      render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+      await screen.findByTestId("directory-tree");
+      fireEvent.click(inTree("Artist"));
       fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
       expect(screen.getByTestId("track-editor")).toBeTruthy();
 
@@ -403,31 +462,28 @@ describe("WorkspaceView", () => {
   });
 
   it("retains a failed file's draft and selection, then reports a confirmed write on retry", async () => {
-    const rootPath = "/music/Artist";
-    const first = { ...makeTrack(rootPath + "/01.mp3", "First track"), genre: "Rock", year: "2024" };
-    const second = { ...makeTrack(rootPath + "/02.mp3", "Second track"), genre: null, year: "2024" };
+    const first = { ...makeTrack(`${ALBUM}/01.mp3`, "First track"), genre: "Rock", year: "2024" };
+    const second = { ...makeTrack(`${ALBUM}/02.mp3`, "Second track"), genre: null, year: "2024" };
     const writeTracks = vi.fn()
       .mockRejectedValueOnce(new Error("File is busy"))
       .mockResolvedValueOnce({ tracks: [{ ...first, genre: "Jazz" }], failures: [] });
-    const readDirectory = vi.fn().mockResolvedValue(directory(rootPath, [], [first, second]));
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-      writeTracks,
-    } as unknown as Window["api"];
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] },
+      { [ALBUM]: [first, second] },
+      { writeTracks },
+    );
 
-    render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    const readsBeforeSave = api.readDirectory.mock.calls.length;
     fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
-    expect(screen.getAllByTestId("workspace-row")[0].textContent).toContain("Edited, not saved");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const inspector = screen.getByRole("complementary", { name: "Track editor" });
     expect((await within(inspector).findByRole("alert")).textContent).toContain("File is busy");
     expect(screen.getAllByTestId("workspace-row")[0].getAttribute("aria-selected")).toBe("true");
-    expect(screen.getAllByTestId("workspace-row")[0].textContent).toContain("Save failed");
     fireEvent.click(screen.getByRole("button", { name: "02.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: "01.mp3" }));
     expect(screen.getByLabelText("Genre")).toHaveProperty("value", "Jazz");
@@ -438,117 +494,47 @@ describe("WorkspaceView", () => {
       [[{ path: first.path, fields: { genre: "Jazz" } }]],
       [[{ path: first.path, fields: { genre: "Jazz" } }]],
     ]);
-    expect(readDirectory).toHaveBeenCalledTimes(1);
+    expect(api.readDirectory).toHaveBeenCalledTimes(readsBeforeSave);
     expect(screen.getByLabelText("Genre")).toHaveProperty("value", "Jazz");
-    expect(screen.getAllByTestId("workspace-row")[0].textContent).toContain("Saved");
+    // Row status no longer lives in the table; the filter still counts the file that lacks a genre.
     fireEvent.click(screen.getByRole("button", { name: "Needs attention (1)" }));
     expect(screen.getAllByTestId("workspace-row")).toHaveLength(1);
-    expect(screen.getByText("Missing genre")).toBeTruthy();
   });
 
-  it("keeps tracks visible while sixty review albums stay in a closed queue", async () => {
-    const rootPath = "/music/Artist";
-    const entries = Array.from({ length: 60 }, (_, index) => ({
-      name: `Album ${String(index + 1).padStart(2, "0")}`,
-      path: `${rootPath}/Album ${String(index + 1).padStart(2, "0")}`,
-      isDirectory: true,
-    }));
-    const root = directory(rootPath, entries);
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn(async (path: string) => {
-        if (path === rootPath) return root;
-        const name = path.split("/").pop() ?? "Album";
-        return directory(path, [], [makeTrack(`${path}/01.mp3`, `Track ${name}`)]);
-      }),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-    const releases = entries.map(({ path }) => ({ path, status: "needs_review" as const }));
+  it("keeps the artist prompt visible while sixty review albums stay in a closed queue", async () => {
+    const names = Array.from({ length: 60 }, (_, index) => `Album ${String(index + 1).padStart(2, "0")}`);
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: names });
+    const releases = names.map((name) => ({ path: `${ARTIST}/${name}`, status: "needs_review" as const }));
 
-    render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases })} />);
+    render(<WorkspaceView api={asApi(api)} loadReleases={() => Promise.resolve({ releases })} />);
 
     const queue = await screen.findByTestId("review-queue");
     expect((queue as HTMLDetailsElement).open).toBe(false);
-    expect(screen.getAllByTestId("workspace-row")).toHaveLength(60);
+    expect(screen.getByRole("heading", { name: "Choose an artist" })).toBeTruthy();
     expect(screen.getByTestId("review-queue-summary").textContent).toContain("60 albums need review");
     expect(queue.querySelectorAll('[data-testid^="review-acknowledge-"]')).toHaveLength(60);
   });
 
   it("retries the selected library when its initial load fails", async () => {
-    const rootPath = "/music/Artist";
-    const root = directory(rootPath, [], [makeTrack(`${rootPath}/01.mp3`, "Recovered")]);
-    const readDirectory = vi
+    const api = folderApi({ [LIBRARY.path]: ["Artist"] });
+    const listDirectory = vi
       .fn()
       .mockRejectedValueOnce(new Error("temporary read failure"))
-      .mockResolvedValue(root);
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
+      .mockImplementation(async (path: string) =>
+        path === LIBRARY.path ? [{ name: "Artist", path: ARTIST, isDirectory: true }] : []);
+    api.listDirectory = listDirectory;
 
-    render(
-      <WorkspaceView
-        api={api}
-        loadReleases={() => Promise.resolve({ releases: [] })}
-      />,
-    );
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
 
     expect((await screen.findByRole("alert")).textContent).toContain("temporary read failure");
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
-    expect(await screen.findByText("Recovered")).toBeTruthy();
-    expect(readDirectory).toHaveBeenCalledTimes(2);
-    expect(readDirectory).toHaveBeenLastCalledWith(rootPath);
-  });
-
-  it("shows every loaded album track for an artist root when no album is selected", async () => {
-    const rootPath = "/music/Artist";
-    const groupingPath = `${rootPath}/keep`;
-    const albumAPath = `${groupingPath}/Album A`;
-    const albumBPath = `${groupingPath}/Album B`;
-    const albumSubdirs = [
-      { name: "Album A", path: albumAPath, isDirectory: true },
-      { name: "Album B", path: albumBPath, isDirectory: true },
-    ];
-    const root = directory(rootPath, [{ name: "keep", path: groupingPath, isDirectory: true }]);
-    const grouping = directory(groupingPath, albumSubdirs);
-    const albumA = directory(albumAPath, [], [makeTrack(`${albumAPath}/01.mp3`, "First")]);
-    const albumB = directory(albumBPath, [], [makeTrack(`${albumBPath}/01.mp3`, "Second")]);
-    const readDirectory = vi.fn(async (path: string) => {
-      if (path === rootPath) return root;
-      if (path === groupingPath) return grouping;
-      if (path === albumAPath) return albumA;
-      if (path === albumBPath) return albumB;
-      throw new Error(`Unexpected directory: ${path}`);
-    });
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
-    } as unknown as Window["api"];
-
-    render(
-      <WorkspaceView
-        api={api}
-        loadReleases={() => Promise.resolve({ releases: [] })}
-      />,
-    );
-
-    await waitFor(() => expect(screen.getAllByTestId("workspace-row")).toHaveLength(2));
-    expect(screen.getByText("First")).toBeTruthy();
-    expect(screen.getByText("Second")).toBeTruthy();
-    expect(readDirectory).toHaveBeenCalledWith(groupingPath);
-    expect(readDirectory).toHaveBeenCalledWith(albumAPath);
-    expect(readDirectory).toHaveBeenCalledWith(albumBPath);
+    expect(await within(treeOf()).findByRole("button", { name: "Artist" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 
 describe("WorkspaceView editor, row menu and More tags", () => {
-  const rootPath = "/music/Artist";
   const withDisc = (path: string, title: string, disc: number | null, extra: Partial<TrackData> = {}) => ({
     ...makeTrack(path, title),
     discNumber: disc,
@@ -556,12 +542,9 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     ...extra,
   });
 
-  function setup(tracks: TrackData[], overrides: Record<string, unknown> = {}) {
-    const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
-      readDirectory: vi.fn().mockResolvedValue(directory(rootPath, [], tracks)),
-      listDirectory: vi.fn().mockResolvedValue([]),
-      getCoverDataUrl: vi.fn().mockResolvedValue(null),
+  /** Mounts the library and opens the artist, so the album's tracks are listed. */
+  async function setup(tracks: TrackData[], overrides: Record<string, unknown> = {}) {
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, { [ALBUM]: tracks }, {
       writeTracks: vi.fn(async (updates: Array<{ path: string }>) => ({
         tracks: updates.map((update) => tracks.find((track) => track.path === update.path)!),
         failures: [],
@@ -569,15 +552,19 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       readExtraTags: vi.fn().mockResolvedValue([]),
       writeExtraTagsBatch: vi.fn().mockResolvedValue([]),
       ...overrides,
-    };
-    render(<WorkspaceView api={api as unknown as Window["api"]} loadReleases={() => Promise.resolve({ releases: [] })} />);
+    });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByTestId("workspace-table");
+    await waitFor(() => expect(screen.getAllByTestId("workspace-row").length).toBe(tracks.length));
     return api;
   }
 
   const rowOf = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement;
 
   it("opens the row menu from the keyboard with focus on its first item, and Escape returns to the row", async () => {
-    setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")]);
+    await setup([makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")]);
     const name = await screen.findByRole("button", { name: "02.mp3" });
     fireEvent.keyDown(name, { key: "F10", shiftKey: true });
 
@@ -592,11 +579,11 @@ describe("WorkspaceView editor, row menu and More tags", () => {
   });
 
   it("selects the whole disc a track is on, and every track on a one-disc album", async () => {
-    setup([
-      withDisc(`${rootPath}/101.mp3`, "D1 T1", 1),
-      withDisc(`${rootPath}/102.mp3`, "D1 T2", 1),
-      withDisc(`${rootPath}/201.mp3`, "D2 T1", 2),
-      withDisc(`${rootPath}/202.mp3`, "D2 T2", 2),
+    await setup([
+      withDisc(`${ALBUM}/101.mp3`, "D1 T1", 1),
+      withDisc(`${ALBUM}/102.mp3`, "D1 T2", 1),
+      withDisc(`${ALBUM}/201.mp3`, "D2 T1", 2),
+      withDisc(`${ALBUM}/202.mp3`, "D2 T2", 2),
     ]);
     fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Select all of disc 2/ }));
@@ -608,9 +595,9 @@ describe("WorkspaceView editor, row menu and More tags", () => {
 
   it("names the disc from the album's rows, not the disc total, which files often leave blank", async () => {
     // "Select all tracks" here would select only one disc of a two-disc album.
-    setup([
-      withDisc(`${rootPath}/101.mp3`, "D1 T1", 1, { discTotal: null }),
-      withDisc(`${rootPath}/201.mp3`, "D2 T1", 2, { discTotal: null }),
+    await setup([
+      withDisc(`${ALBUM}/101.mp3`, "D1 T1", 1, { discTotal: null }),
+      withDisc(`${ALBUM}/201.mp3`, "D2 T1", 2, { discTotal: null }),
     ]);
     fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
     expect(await screen.findByRole("menuitem", { name: /Select all of disc 2/ })).toBeTruthy();
@@ -618,14 +605,14 @@ describe("WorkspaceView editor, row menu and More tags", () => {
   });
 
   it("labels the same action Select all tracks when the album has one disc", async () => {
-    setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")]);
+    await setup([makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")]);
     fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Select all tracks/ }));
     expect(screen.getAllByTestId("workspace-row").every((row) => row.getAttribute("aria-selected") === "true")).toBe(true);
   });
 
   it("keeps a multi-selection when the context click lands inside it", async () => {
-    setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two"), makeTrack(`${rootPath}/03.mp3`, "Three")]);
+    await setup([makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two"), makeTrack(`${ALBUM}/03.mp3`, "Three")]);
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
     fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
@@ -635,16 +622,22 @@ describe("WorkspaceView editor, row menu and More tags", () => {
   });
 
   it("offers Find album metadata only inside an album folder", async () => {
-    setup([makeTrack(`${rootPath}/01.mp3`, "One")]);
+    await setup([makeTrack(`${ALBUM}/01.mp3`, "One")]);
     fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).queryByRole("menuitem", { name: /Find album metadata/ })).toBeNull();
+    const artistMenu = await screen.findByRole("menu");
+    expect(within(artistMenu).queryByRole("menuitem", { name: /Find album metadata/ })).toBeNull();
+    fireEvent.keyDown(artistMenu, { key: "Escape" });
+
+    fireEvent.click(inTree("2024 Album"));
+    await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
+    expect(await screen.findByRole("menuitem", { name: /Find album metadata/ })).toBeTruthy();
   });
 
   it("edits several tracks at once and writes them in one call", async () => {
-    const tracks = [makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")];
+    const tracks = [makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")];
     tracks[1].genre = "Pop";
-    const api = setup(tracks);
+    const api = await setup(tracks);
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
 
@@ -661,12 +654,12 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     ]);
   });
 
-  it("renames a guest artist from More tags on the files that carry it and marks them saved", async () => {
+  it("renames a guest artist from More tags on the files that carry it", async () => {
     const tracks = [
-      { ...makeTrack(`${rootPath}/01.mp3`, "One"), artists: ["Artist", "Guest"] },
-      makeTrack(`${rootPath}/02.mp3`, "Two"),
+      { ...makeTrack(`${ALBUM}/01.mp3`, "One"), artists: ["Artist", "Guest"] },
+      makeTrack(`${ALBUM}/02.mp3`, "Two"),
     ];
-    const api = setup(tracks);
+    const api = await setup(tracks);
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
     fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
@@ -677,13 +670,12 @@ describe("WorkspaceView editor, row menu and More tags", () => {
 
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
     expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { artists: ["Artist", "Visitor"] } }]);
-    await waitFor(() => expect(rowOf("01.mp3").textContent).toContain("Saved"));
-    expect(rowOf("02.mp3").textContent).not.toContain("Saved");
+    await waitFor(() => expect(screen.queryByLabelText("Artists: Guest")).toBeNull());
   });
 
   it("opens More tags on Artists from the editor's guest-credit chip", async () => {
-    const guest = { ...makeTrack(`${rootPath}/01.mp3`, "One"), artists: ["Artist", "Guest"] };
-    setup([guest]);
+    const guest = { ...makeTrack(`${ALBUM}/01.mp3`, "One"), artists: ["Artist", "Guest"] };
+    await setup([guest]);
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: /1 more artist/ }));
     expect(await screen.findByLabelText("Artists: Guest")).toBeTruthy();
@@ -695,8 +687,7 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       for (const [width, side] of [[1200, true], [800, false]] as const) {
         cleanup();
         Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
-        setup([makeTrack(`${rootPath}/01.mp3`, "One")]);
-        await screen.findByTestId("workspace-table");
+        await setup([makeTrack(`${ALBUM}/01.mp3`, "One")]);
         expect(document.querySelector(".sr-work")!.classList.contains("sr-work--side")).toBe(side);
       }
     } finally {
@@ -706,14 +697,14 @@ describe("WorkspaceView editor, row menu and More tags", () => {
   });
 
   it("Enter on a row moves focus into the editor's Title field", async () => {
-    setup([makeTrack(`${rootPath}/01.mp3`, "One")]);
+    await setup([makeTrack(`${ALBUM}/01.mp3`, "One")]);
     fireEvent.keyDown(await screen.findByRole("button", { name: "01.mp3" }), { key: "Enter" });
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Title")));
   });
 
   it("steps to the next track from the editor and keeps the draft of the one it left", async () => {
-    const tracks = [makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")];
-    const api = setup(tracks);
+    const tracks = [makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")];
+    const api = await setup(tracks);
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
     fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
     fireEvent.click(screen.getByRole("button", { name: "Next" }));

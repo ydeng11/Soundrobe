@@ -65,16 +65,19 @@ describe("WebApp", () => {
   });
 
   it("keeps the selected folder, filter, and track when the reader visits another page", async () => {
-    const rootPath = "/music/Artist";
-    const albumPath = `${rootPath}/Album`;
+    const rootPath = "/music/Library";
+    const artistPath = `${rootPath}/Artist`;
+    const albumPath = `${artistPath}/Album`;
     const albumTrack = track(`${albumPath}/01 - Needle.mp3`, "Needle");
-    const root = directory(rootPath, [{ name: "Album", path: albumPath, isDirectory: true }]);
-    const album = directory(albumPath, [], [albumTrack]);
-    const readDirectory = vi.fn(async (path: string) => path === rootPath ? root : album);
+    const folders: Record<string, string[]> = { [rootPath]: ["Artist"], [artistPath]: ["Album"] };
+    const listDirectory = vi.fn(async (path: string) =>
+      (folders[path] ?? []).map((name) => ({ name, path: `${path}/${name}`, isDirectory: true })));
+    const readDirectory = vi.fn(async (path: string) =>
+      directory(path, await listDirectory(path), path === albumPath ? [albumTrack] : []));
     const api = {
-      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
+      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "library", name: "Library", path: rootPath }]),
       readDirectory,
-      listDirectory: vi.fn().mockResolvedValue([]),
+      listDirectory,
       getCoverDataUrl: vi.fn().mockResolvedValue(null),
       getConfig: vi.fn().mockResolvedValue({}),
     } as unknown as Window["api"];
@@ -83,8 +86,7 @@ describe("WebApp", () => {
     await screen.findByTestId("workspace");
 
     const tree = screen.getByTestId("directory-tree");
-    const rootFolder = within(tree).getByRole("button", { name: "Artist" });
-    if (rootFolder.getAttribute("aria-expanded") !== "true") fireEvent.click(rootFolder);
+    fireEvent.click(within(tree).getByRole("button", { name: "Artist" }));
     fireEvent.click(await within(tree).findByRole("button", { name: "Album" }));
     fireEvent.click(await screen.findByRole("button", { name: "01 - Needle.mp3" }));
     fireEvent.change(screen.getByLabelText("Filter tracks"), { target: { value: "Needle" } });

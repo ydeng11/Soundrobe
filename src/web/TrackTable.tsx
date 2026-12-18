@@ -13,22 +13,19 @@ import type { TrackData } from "../shared/desktop-api";
 import type { KeyField } from "./tags";
 import {
   WEB_TABLE_COLUMNS,
-  WORKSPACE_TRACK_STATUS_COLUMN,
+  WORKSPACE_TRACK_NUMBER_COLUMN,
   WORKSPACE_TRACK_TIME_COLUMN,
   fileNameOf,
   hasSidecarLrc,
   type WebTableColumnKey,
 } from "./columns";
 
-export interface WebTableSort {
-  key: WebTableColumnKey;
-  ascending: boolean;
-}
+/** A column key, or the workspace's leading track-number column. */
+export type WebTableSortKey = WebTableColumnKey | "trackNumber";
 
-export interface TrackStatus {
-  label: string;
-  detail?: string;
-  tone?: "notice" | "error" | "warning" | "success";
+export interface WebTableSort {
+  key: WebTableSortKey;
+  ascending: boolean;
 }
 
 export interface TrackTableProps {
@@ -50,7 +47,8 @@ export interface TrackTableProps {
    * so the table keeps filling the pane instead of leaving a gap.
    */
   visibleColumns?: readonly WebTableColumnKey[];
-  trackStatus?: ReadonlyMap<string, TrackStatus>;
+  /** Adds the leading `#` and trailing Time columns the workspace table carries. */
+  workspace?: boolean;
   /**
    * Asks for the row menu: right-click, Shift+F10 or ContextMenu on a focused
    * row (positioned from the row), or a long press on touch.
@@ -88,7 +86,7 @@ export function TrackTable({
   onSelectTrack,
   onSelectionChange,
   visibleColumns,
-  trackStatus,
+  workspace,
   onOpenMenu,
   onEdit,
 }: TrackTableProps) {
@@ -108,11 +106,11 @@ export function TrackTable({
     [columns],
   );
 
-  const utilityWidth = trackStatus
-    ? WORKSPACE_TRACK_STATUS_COLUMN.width + WORKSPACE_TRACK_TIME_COLUMN.width
+  const utilityWidth = workspace
+    ? WORKSPACE_TRACK_NUMBER_COLUMN.width + WORKSPACE_TRACK_TIME_COLUMN.width
     : 0;
 
-  const stackTitle = Boolean(trackStatus) && !columns.some(({ key }) => key === "title");
+  const stackTitle = Boolean(workspace) && !columns.some(({ key }) => key === "title");
 
   const startLongPress = (event: React.PointerEvent, path: string) => {
     if (!onOpenMenu || event.pointerType !== "touch") return;
@@ -182,7 +180,7 @@ export function TrackTable({
     onSelectTrack(path);
   };
 
-  const toggleSort = (key: WebTableColumnKey) => {
+  const toggleSort = (key: WebTableSortKey) => {
     if (!onSortChange) return;
     const ascending = sort?.key === key ? !sort.ascending : true;
     onSortChange({ key, ascending });
@@ -195,11 +193,12 @@ export function TrackTable({
           scrolls instead. Each column keeps its share of the reference total,
           so the columns stay in proportion however wide the pane is. */}
       <table
-        className={trackStatus ? "sr-table sr-table--workspace" : "sr-table"}
+        className={workspace ? "sr-table sr-table--workspace" : "sr-table"}
         data-testid="workspace-table"
         style={{ minWidth: referenceWidth + utilityWidth }}
       >
         <colgroup>
+          {workspace && <col style={{ width: WORKSPACE_TRACK_NUMBER_COLUMN.width }} />}
           {columns.map((column) => (
             <col
               key={column.key}
@@ -209,13 +208,23 @@ export function TrackTable({
                 : `${((column.width / referenceWidth) * 100).toFixed(4)}%` }}
             />
           ))}
-          {trackStatus && <>
-            <col style={{ width: WORKSPACE_TRACK_STATUS_COLUMN.width }} />
-            <col style={{ width: WORKSPACE_TRACK_TIME_COLUMN.width }} />
-          </>}
+          {workspace && <col style={{ width: WORKSPACE_TRACK_TIME_COLUMN.width }} />}
         </colgroup>
         <thead>
           <tr>
+            {workspace && (
+              <th
+                scope="col"
+                aria-sort={sort?.key === "trackNumber" ? (sort.ascending ? "ascending" : "descending") : undefined}
+              >
+                {onSortChange ? (
+                  <button type="button" aria-label="Track number" onClick={() => toggleSort("trackNumber")}>
+                    {WORKSPACE_TRACK_NUMBER_COLUMN.label}
+                    {sort?.key === "trackNumber" ? (sort.ascending ? " ▲" : " ▼") : ""}
+                  </button>
+                ) : WORKSPACE_TRACK_NUMBER_COLUMN.label}
+              </th>
+            )}
             {columns.map((column) => {
               const sortable = column.key !== "cover" && Boolean(onSortChange);
               const active = sort?.key === column.key;
@@ -227,7 +236,7 @@ export function TrackTable({
                 >
                   {sortable ? (
                     <button type="button" onClick={() => toggleSort(column.key)}>
-                      {trackStatus && column.key === "fileName" ? "Track" : column.label}
+                      {workspace && column.key === "fileName" ? "Track" : column.label}
                       {active ? (sort!.ascending ? " ▲" : " ▼") : ""}
                     </button>
                   ) : (
@@ -236,10 +245,7 @@ export function TrackTable({
                 </th>
               );
             })}
-            {trackStatus && <>
-              <th scope="col">{WORKSPACE_TRACK_STATUS_COLUMN.label}</th>
-              <th scope="col">{WORKSPACE_TRACK_TIME_COLUMN.label}</th>
-            </>}
+            {workspace && <th scope="col">{WORKSPACE_TRACK_TIME_COLUMN.label}</th>}
           </tr>
         </thead>
         <tbody>
@@ -250,8 +256,6 @@ export function TrackTable({
               track.albumArtist ??
               (track.albumArtists.length > 0 ? track.albumArtists.join(", ") : "");
             const lrc = directoryNames ? hasSidecarLrc(track.path, directoryNames) : false;
-
-            const status = trackStatus?.get(track.path);
 
             return (
               <tr
@@ -278,6 +282,7 @@ export function TrackTable({
                 onPointerCancel={() => cancelLongPress()}
                 onPointerMove={(event) => cancelLongPress(event)}
               >
+                {workspace && <td className="sr-track-number">{track.trackNumber ?? ""}</td>}
                 {columns.map((column) => (
                   <td
                     key={column.key}
@@ -303,12 +308,7 @@ export function TrackTable({
                     })}
                   </td>
                 ))}
-                {trackStatus && <>
-                  <td className="sr-track-status">
-                    {status && <span data-tone={status.tone} title={status.detail}>{status.label}</span>}
-                  </td>
-                  <td className="sr-track-time">{formatDuration(track.duration)}</td>
-                </>}
+                {workspace && <td className="sr-track-time">{formatDuration(track.duration)}</td>}
               </tr>
             );
           })}

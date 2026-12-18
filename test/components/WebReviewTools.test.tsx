@@ -20,7 +20,8 @@ import { WorkspaceView } from "../../src/web/WorkspaceView";
 afterEach(cleanup);
 
 const LIBRARY = "/library";
-const ALBUM = "/library/Artist Alpha/Reference Album One";
+const ARTIST = "/library/Artist Alpha";
+const ALBUM = `${ARTIST}/Reference Album One`;
 
 function track(overrides: Partial<TrackData> = {}): TrackData {
   return {
@@ -103,11 +104,13 @@ function fakeApi(
     readDirectory: vi.fn(async (path: string): Promise<DirectoryData> => ({
       path,
       name: path.split("/").pop() ?? path,
-      subdirs: path === LIBRARY ? [{ name: "Reference Album One", path: ALBUM, isDirectory: true }] : [],
-      tracks: path === LIBRARY ? [] : tracks,
+      subdirs: path === ARTIST ? [{ name: "Reference Album One", path: ALBUM, isDirectory: true }] : [],
+      tracks: path === ALBUM ? tracks : [],
       audioCount: tracks.length,
     }) as DirectoryData),
-    listDirectory: vi.fn(async () => []),
+    listDirectory: vi.fn(async (path: string) => path === LIBRARY
+      ? [{ name: "Artist Alpha", path: ARTIST, isDirectory: true }]
+      : path === ARTIST ? [{ name: "Reference Album One", path: ALBUM, isDirectory: true }] : []),
     getCoverDataUrl: vi.fn(async () => null),
     writeTrack: vi.fn(async () => tracks[0]),
     writeTracks: vi.fn(async (updates: Array<{ path: string }>) => ({
@@ -274,8 +277,7 @@ describe("albums the service left needing review", () => {
 
     // The badge only appears once the tree has rendered that node.
     const tree = within(screen.getByTestId("directory-tree"));
-    const root = tree.getByRole("button", { name: /Music/ });
-    if (root.getAttribute("aria-expanded") !== "true") fireEvent.click(root);
+    fireEvent.click(tree.getByRole("button", { name: "Artist Alpha" }));
     expect(await screen.findByTestId(`tree-review-${ALBUM}`)).toBeTruthy();
   });
 
@@ -287,8 +289,7 @@ describe("albums the service left needing review", () => {
     await screen.findAllByTestId("review-banner");
 
     const tree = within(screen.getByTestId("directory-tree"));
-    const root = tree.getByRole("button", { name: /Music/ });
-    if (root.getAttribute("aria-expanded") !== "true") fireEvent.click(root);
+    fireEvent.click(tree.getByRole("button", { name: "Artist Alpha" }));
     expect(await screen.findByTestId(`tree-review-${ALBUM}`)).toBeTruthy();
   });
 });

@@ -1,17 +1,18 @@
 /**
- * Folder tree for the browser workspace.
+ * Artist tree for the browser workspace.
  *
- * The reference workspace browses folders from a tree and lists the files of the
- * selected album in the file table. An artist root is the no-album view, so its
- * loaded child-album tracks are listed together. Directory metadata remains lazy
- * outside that root-level track aggregation.
+ * A library's folders are artists and an artist's folders are albums, so the
+ * tree has exactly those two levels and no row for the library itself. Folders
+ * inside an album (`Covers`, `CD1`, `Artwork`) are never listed: they are not
+ * albums. Selecting an artist lists all of that artist's tracks; selecting an
+ * album lists the album's.
  */
 
 import type { DirEntry } from "../shared/desktop-api";
 import { isNeedsReview } from "./review";
 
 export interface DirectoryTreeProps {
-  rootLabel: string;
+  /** The mounted library; its child folders are the artists. */
   rootPath: string;
   activePath: string | null;
   expanded: ReadonlySet<string>;
@@ -24,7 +25,6 @@ export interface DirectoryTreeProps {
 }
 
 export function DirectoryTree({
-  rootLabel,
   rootPath,
   activePath,
   expanded,
@@ -34,69 +34,32 @@ export function DirectoryTree({
   onToggle,
   onNavigate,
 }: DirectoryTreeProps) {
-  return (
-    <div className="sr-tree" data-testid="directory-tree">
-      <h2 className="sr-tree__title">Folders</h2>
-      <TreeRow
-        label={rootLabel}
-        path={rootPath}
-        depth={0}
-        activePath={activePath}
-        expanded={expanded}
-        childrenByPath={childrenByPath}
-        reviewPaths={reviewPaths}
-        visiblePaths={visiblePaths}
-        onToggle={onToggle}
-        onNavigate={onNavigate}
-      />
-    </div>
-  );
-}
+  const shown = (entries: DirEntry[] | undefined) =>
+    (entries ?? []).filter((entry) => !visiblePaths || visiblePaths.has(entry.path));
 
-interface TreeRowProps extends Omit<DirectoryTreeProps, "rootLabel" | "rootPath"> {
-  label: string;
-  path: string;
-  depth: number;
-}
-
-function TreeRow({
-  label,
-  path,
-  depth,
-  activePath,
-  expanded,
-  childrenByPath,
-  reviewPaths,
-  visiblePaths,
-  onToggle,
-  onNavigate,
-}: TreeRowProps) {
-  const children = childrenByPath[path]?.filter((child) => !visiblePaths || visiblePaths.has(child.path));
-  const isExpanded = expanded.has(path);
-  const isActive = activePath === path;
-  const needsReview = reviewPaths ? isNeedsReview(reviewPaths, path) : false;
-
-  return (
-    <>
-      <div style={{ paddingLeft: depth * 12 }}>
+  const row = (entry: DirEntry, depth: 0 | 1, hasAlbums: boolean, isExpanded: boolean) => {
+    const isActive = activePath === entry.path;
+    const needsReview = reviewPaths ? isNeedsReview(reviewPaths, entry.path) : false;
+    return (
+      <div key={entry.path} style={{ paddingLeft: depth * 12 }}>
         <button
           type="button"
           className={`sr-tree__node ${isActive ? "is-active" : ""}`}
-          aria-expanded={children?.length && onToggle ? isExpanded : undefined}
+          aria-expanded={hasAlbums && onToggle ? isExpanded : undefined}
           aria-current={isActive ? "true" : undefined}
           onClick={() => {
-            onNavigate(path);
-            onToggle?.(path);
+            onNavigate(entry.path);
+            if (depth === 0) onToggle?.(entry.path);
           }}
         >
           <span aria-hidden="true" className="sr-tree__twisty">
-            {children?.length ? isExpanded ? "▾" : "▸" : "·"}
+            {hasAlbums ? (isExpanded ? "▾" : "▸") : "·"}
           </span>
-          <span className="sr-tree__label">{label}</span>
+          <span className="sr-tree__label">{entry.name}</span>
           {needsReview && (
             <span
               className="sr-badge sr-badge--warning"
-              data-testid={`tree-review-${path}`}
+              data-testid={`tree-review-${entry.path}`}
               title="Background tagging left this album needing review"
             >
               Review
@@ -104,22 +67,22 @@ function TreeRow({
           )}
         </button>
       </div>
+    );
+  };
 
-      {isExpanded &&
-        (children ?? []).map((child) => (
-          <TreeRow
-            key={child.path}
-            label={child.name}
-            path={child.path}
-            depth={depth + 1}
-            activePath={activePath}
-            expanded={expanded}
-            childrenByPath={childrenByPath}
-            reviewPaths={reviewPaths}
-            onToggle={onToggle}
-            onNavigate={onNavigate}
-          />
-        ))}
-    </>
+  return (
+    <div className="sr-tree" data-testid="directory-tree">
+      <h2 className="sr-tree__title">Artists</h2>
+      {shown(childrenByPath[rootPath]).map((artist) => {
+        const albums = shown(childrenByPath[artist.path]);
+        const isExpanded = expanded.has(artist.path);
+        return (
+          <div key={artist.path}>
+            {row(artist, 0, albums.length > 0, isExpanded)}
+            {isExpanded && albums.map((album) => row(album, 1, false, false))}
+          </div>
+        );
+      })}
+    </div>
   );
 }
