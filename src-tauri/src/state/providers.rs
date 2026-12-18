@@ -3417,7 +3417,7 @@ fn merge_genre_style(
             values.push(value);
         }
     }
-    (!values.is_empty()).then(|| values.join(", "))
+    (!values.is_empty()).then(|| values.join(crate::commands::plural_tags::GENRE_SEPARATOR))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7186,7 +7186,7 @@ mod tests {
         assert_eq!(album.title, "Canonical Album");
         assert_eq!(album.artist.as_deref(), Some("Album Artist"));
         assert_eq!(album.year.as_deref(), Some("2004"));
-        assert_eq!(album.genre.as_deref(), Some("Rock, Pop, Indie Rock"));
+        assert_eq!(album.genre.as_deref(), Some("Rock; Pop; Indie Rock"));
         assert_eq!(album.tracks[0].track_number, Some(1));
         assert_eq!(album.tracks[0].disc_number, Some(1));
         assert_eq!(album.tracks[0].track_total, Some(1));
