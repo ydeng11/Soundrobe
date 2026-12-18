@@ -398,7 +398,7 @@ export function relativeTime(value: string | null, now: Date = new Date()): stri
 /**
  * How long a run took, or how long it has been going.
  *
- * Named for the run rather than the duration, because `TrackDetailEditor` also
+ * Named for the run rather than the duration, because `format.ts` also
  * exports a `formatDuration`, which formats an audio length in seconds as
  * `m:ss`. Two functions of one name with different meanings is a mistake waiting
  * to be made.

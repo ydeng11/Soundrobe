@@ -37,6 +37,11 @@ export interface TrackToolsProps {
   /** Reload after a write so the table shows what was actually written. */
   onApplied: () => Promise<void> | void;
   disabled?: boolean;
+  /**
+   * Opens the release search whenever this number rises, so another control
+   * (the row menu) can start the same search the button does.
+   */
+  searchRequest?: number;
   /** Injected for tests; defaults to the installed facade. */
   api?: Window["api"];
 }
@@ -47,9 +52,16 @@ export function TrackTools({
   selectedPaths = [],
   onApplied,
   disabled: disabledByWorkspace = false,
+  searchRequest = 0,
   api = window.api,
 }: TrackToolsProps) {
   const [open, setOpen] = React.useState<null | "search" | "number" | "convert">(null);
+  const handledRequest = React.useRef(searchRequest);
+  React.useEffect(() => {
+    if (searchRequest === handledRequest.current) return;
+    handledRequest.current = searchRequest;
+    if (!disabledByWorkspace && albumPath && tracks.length > 0) setOpen("search");
+  }, [searchRequest, disabledByWorkspace, albumPath, tracks.length]);
   const selected = React.useMemo(() => {
     const wanted = new Set(selectedPaths);
     return tracks.filter((track) => wanted.has(track.path));

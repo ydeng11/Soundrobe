@@ -265,7 +265,7 @@ The browser runtime now mounts its own application (`src/web/`), selected in
 | `src/web/WebShell.tsx` | Floating header, brand, and navigation |
 | `src/web/DirectoryTree.tsx` | Folder tree with on-demand expansion |
 | `src/web/TrackTable.tsx` | Ten-column file table |
-| `src/web/TrackDetailEditor.tsx` | Six-section detail editor with draft + Apply |
+| `src/web/TagEditor.tsx` | Key-tag editor with per-file drafts and Save; More tags, row menu and dialog in `MoreTagsDialog.tsx`, `RowMenu.tsx` |
 | `src/web/OperationLogView.tsx` | Operation log over real server task state |
 | `src/web/WebApp.tsx` | View routing for the open web service |
 | `src/web/WorkspaceView.tsx` | Workspace composition and data flow |

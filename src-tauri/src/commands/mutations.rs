@@ -1691,6 +1691,16 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         }
     }
     for (description, values) in groups {
+        // The reader keys a standard text frame by its frame id; write it back
+        // to that frame, never to a TXXX frame of the same name.
+        if let Some(id) = extra_text_frame_id(&description) {
+            tag.insert(Frame::Text(TextInformationFrame::new(
+                id,
+                TextEncoding::UTF8,
+                values.join("\0"),
+            )));
+            continue;
+        }
         let content = if plural_tags::canonical_txxx(&description).is_some() {
             stored_lists
                 .iter()
@@ -1701,6 +1711,19 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         };
         tag.insert_user_text(description, content);
     }
+}
+
+/// A key that names an ID3v2 text frame (`TPE4`, `TPUB`) other than TXXX and
+/// the frames the track editor owns.
+fn extra_text_frame_id(key: &str) -> Option<FrameId<'static>> {
+    if key.len() != 4
+        || !key.starts_with('T')
+        || key == "TXXX"
+        || crate::commands::tracks::is_metadata_editor_key(key)
+    {
+        return None;
+    }
+    FrameId::new(key.to_string()).ok()
 }
 
 fn id3_extra_description(key: &str) -> String {
@@ -8663,6 +8686,52 @@ mod tests {
         assert_eq!(read_id3v2(&path).unwrap().get_user_text("ALBUMARTISTS"), Some("AA One;AA Two"));
         assert_eq!(read_track_metadata(&path).unwrap().album_artists, ["AA One", "AA Two"]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// More tags reads every extra row, adds the user's edit, and writes the
+    /// whole list back. A text frame such as TPE4 comes back keyed by its frame
+    /// id; writing it as a TXXX frame described "TPE4" would leave a second,
+    /// unknown remixer frame beside the real one after every save.
+    #[test]
+    fn more_tags_round_trip_keeps_text_frames_in_their_own_frame() {
+        fn id3_of(path: &Path) -> Id3v2Tag {
+            let bytes = fs::read(path).unwrap();
+            let options = ParseOptions::new().read_properties(false);
+            match path.extension().and_then(|value| value.to_str()).unwrap() {
+                "wav" => WavFile::read_from(&mut Cursor::new(bytes), options).unwrap().id3v2().cloned(),
+                _ => MpegFile::read_from(&mut Cursor::new(bytes), options).unwrap().id3v2().cloned(),
+            }
+            .unwrap_or_default()
+        }
+        for name in ["minimal.mp3", "minimal.wav"] {
+            let (root, path) = copy_to_temp(&media_fixture(name), name);
+            let mut tag = id3_of(&path);
+            apply_text_frame(&mut tag, "TPE4", &Patch::Value("Old Remixer".into()));
+            apply_text_frame(&mut tag, "TPUB", &Patch::Value("Some Label".into()));
+            tag.save_to_path(&path, WriteOptions::new()).unwrap();
+
+            let mut rows: Vec<ExtraTagUpdate> = crate::commands::tracks::read_extra_tags(&path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+                .collect();
+            rows.push(ExtraTagUpdate { key: "LABEL".into(), value: "New Label".into() });
+            write_extra_tags_dispatch(&path, &rows).expect(name);
+
+            let tag = id3_of(&path);
+            let user_text: Vec<String> = (&tag)
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::UserText(frame) => Some(frame.description.to_ascii_uppercase()),
+                    _ => None,
+                })
+                .collect();
+            assert!(!user_text.iter().any(|key| key == "TPE4" || key == "TPUB"), "{name}: {user_text:?}");
+            assert_eq!(tag.get_text(&frame_id("TPE4")), Some("Old Remixer"), "{name}");
+            assert_eq!(tag.get_text(&frame_id("TPUB")), Some("Some Label"), "{name}");
+            assert_eq!(tag.get_user_text("LABEL"), Some("New Label"), "{name}");
+            assert_eq!(read_track_metadata(&path).unwrap().remixers, ["Old Remixer"], "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

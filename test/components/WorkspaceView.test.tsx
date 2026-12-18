@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkspaceView } from "../../src/web/WorkspaceView";
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
+import { installDialogPolyfill } from "../helpers/dialog";
+
+beforeAll(installDialogPolyfill);
 
 afterEach(cleanup);
 
@@ -326,10 +329,13 @@ describe("WorkspaceView", () => {
     expect(identity.textContent).toContain("Artist");
     expect(identity.textContent).toContain("2024");
     expect(identity.textContent).toContain("1 track");
-    expect(screen.getByRole("heading", { name: "Edit track 1 of 1" })).toBeTruthy();
+    // The editor names the selected track and its position in the album's own numbering.
+    expect(within(screen.getByTestId("track-editor")).getByRole("heading", { name: "Track title" })).toBeTruthy();
+    expect((screen.getByLabelText("Track") as HTMLInputElement).value).toBe("17");
     // Filtering must not turn a display position back into an invalid stored tag number.
     fireEvent.change(screen.getByLabelText("Filter tracks"), { target: { value: "no matching track" } });
-    expect(screen.getByRole("heading", { name: "Edit track 1 of 1" })).toBeTruthy();
+    expect(within(screen.getByTestId("track-editor")).getByRole("heading", { name: "Track title" })).toBeTruthy();
+    expect((screen.getByLabelText("Track") as HTMLInputElement).value).toBe("17");
     expect(screen.getByRole("heading", { name: "No matching tracks" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear track filter" }));
     expect(identity.querySelector("img")?.getAttribute("src")).toBe(coverDataUrl);
@@ -339,19 +345,14 @@ describe("WorkspaceView", () => {
     const editor = screen.getByTestId("track-editor");
     const inspector = screen.getByRole("complementary", { name: "Track editor" });
     expect(inspector.contains(editor)).toBe(true);
-    expect(inspector.parentElement).toBe(table.closest(".sr-pane")?.parentElement);
-    expect(screen.getByLabelText("Genres")).toBeTruthy();
-    fireEvent.click(screen.getByText("More fields"));
-    expect(screen.getByLabelText("Disc Number")).toBeTruthy();
-    expect(screen.getByLabelText("Track No.")).toBeTruthy();
-    expect(screen.getByLabelText("Total Tracks")).toBeTruthy();
-    expect(screen.getByLabelText("Total Discs")).toBeTruthy();
-    expect(screen.getByLabelText("Lyrics")).toBeTruthy();
-    expect(screen.getByLabelText("Genres")).toBeTruthy();
-    expect(screen.getByLabelText("Composer")).toBeTruthy();
-    expect(screen.getByLabelText("Summary")).toBeTruthy();
-    expect(screen.getByLabelText("Description")).toBeTruthy();
-    expect(screen.getByTestId("editor-technical")).toBeTruthy();
+    // Table and editor share one work area, so the editor can sit beside or under the table.
+    expect(inspector.parentElement).toBe(table.closest(".sr-work"));
+    // The editor shows the key tags only; everything else is in More tags.
+    for (const label of ["Title", "Artist", "Album artist", "Album", "Genre", "Year", "Track", "Disc"]) {
+      expect(screen.getByLabelText(label)).toBeTruthy();
+    }
+    expect(screen.queryByLabelText("Composer")).toBeNull();
+    expect(within(inspector).getByRole("button", { name: "More tags…" })).toBeTruthy();
   });
 
   it("keeps the inspector visible by default and honors the saved preference to hide it", async () => {
@@ -405,35 +406,40 @@ describe("WorkspaceView", () => {
     const rootPath = "/music/Artist";
     const first = { ...makeTrack(rootPath + "/01.mp3", "First track"), genre: "Rock", year: "2024" };
     const second = { ...makeTrack(rootPath + "/02.mp3", "Second track"), genre: null, year: "2024" };
-    const writeTrack = vi.fn()
+    const writeTracks = vi.fn()
       .mockRejectedValueOnce(new Error("File is busy"))
-      .mockResolvedValueOnce({ ...first, genre: "Jazz" });
+      .mockResolvedValueOnce({ tracks: [{ ...first, genre: "Jazz" }], failures: [] });
     const readDirectory = vi.fn().mockResolvedValue(directory(rootPath, [], [first, second]));
     const api = {
       listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
       readDirectory,
       listDirectory: vi.fn().mockResolvedValue([]),
       getCoverDataUrl: vi.fn().mockResolvedValue(null),
-      writeTrack,
+      writeTracks,
     } as unknown as Window["api"];
 
     render(<WorkspaceView api={api} loadReleases={() => Promise.resolve({ releases: [] })} />);
     fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
-    fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    expect(screen.getAllByTestId("workspace-row")[0].textContent).toContain("Edited, not saved");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const inspector = screen.getByRole("complementary", { name: "Track editor" });
     expect((await within(inspector).findByRole("alert")).textContent).toContain("File is busy");
     expect(screen.getAllByTestId("workspace-row")[0].getAttribute("aria-selected")).toBe("true");
+    expect(screen.getAllByTestId("workspace-row")[0].textContent).toContain("Save failed");
     fireEvent.click(screen.getByRole("button", { name: "02.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: "01.mp3" }));
-    expect(screen.getByLabelText("Genres")).toHaveProperty("value", "Jazz");
+    expect(screen.getByLabelText("Genre")).toHaveProperty("value", "Jazz");
     fireEvent.click(within(inspector).getByRole("button", { name: "Retry save" }));
 
     expect(await within(inspector).findByText("Tags saved to file")).toBeTruthy();
-    expect(writeTrack.mock.calls).toEqual([[first.path, { genre: "Jazz" }], [first.path, { genre: "Jazz" }]]);
+    expect(writeTracks.mock.calls).toEqual([
+      [[{ path: first.path, fields: { genre: "Jazz" } }]],
+      [[{ path: first.path, fields: { genre: "Jazz" } }]],
+    ]);
     expect(readDirectory).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Genres")).toHaveProperty("value", "Jazz");
+    expect(screen.getByLabelText("Genre")).toHaveProperty("value", "Jazz");
     expect(screen.getAllByTestId("workspace-row")[0].textContent).toContain("Saved");
     fireEvent.click(screen.getByRole("button", { name: "Needs attention (1)" }));
     expect(screen.getAllByTestId("workspace-row")).toHaveLength(1);
@@ -538,5 +544,183 @@ describe("WorkspaceView", () => {
     expect(readDirectory).toHaveBeenCalledWith(groupingPath);
     expect(readDirectory).toHaveBeenCalledWith(albumAPath);
     expect(readDirectory).toHaveBeenCalledWith(albumBPath);
+  });
+});
+
+describe("WorkspaceView editor, row menu and More tags", () => {
+  const rootPath = "/music/Artist";
+  const withDisc = (path: string, title: string, disc: number | null, extra: Partial<TrackData> = {}) => ({
+    ...makeTrack(path, title),
+    discNumber: disc,
+    discTotal: disc === null ? null : 2,
+    ...extra,
+  });
+
+  function setup(tracks: TrackData[], overrides: Record<string, unknown> = {}) {
+    const api = {
+      listLibraryRoots: vi.fn().mockResolvedValue([{ id: "artist", name: "Artist", path: rootPath }]),
+      readDirectory: vi.fn().mockResolvedValue(directory(rootPath, [], tracks)),
+      listDirectory: vi.fn().mockResolvedValue([]),
+      getCoverDataUrl: vi.fn().mockResolvedValue(null),
+      writeTracks: vi.fn(async (updates: Array<{ path: string }>) => ({
+        tracks: updates.map((update) => tracks.find((track) => track.path === update.path)!),
+        failures: [],
+      })),
+      readExtraTags: vi.fn().mockResolvedValue([]),
+      writeExtraTagsBatch: vi.fn().mockResolvedValue([]),
+      ...overrides,
+    };
+    render(<WorkspaceView api={api as unknown as Window["api"]} loadReleases={() => Promise.resolve({ releases: [] })} />);
+    return api;
+  }
+
+  const rowOf = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement;
+
+  it("opens the row menu from the keyboard with focus on its first item, and Escape returns to the row", async () => {
+    setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")]);
+    const name = await screen.findByRole("button", { name: "02.mp3" });
+    fireEvent.keyDown(name, { key: "F10", shiftKey: true });
+
+    const menu = await screen.findByRole("menu");
+    expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[0]);
+    // A press on a row outside the selection acts on that row.
+    expect(rowOf("02.mp3").getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("02.mp3")));
+  });
+
+  it("selects the whole disc a track is on, and every track on a one-disc album", async () => {
+    setup([
+      withDisc(`${rootPath}/101.mp3`, "D1 T1", 1),
+      withDisc(`${rootPath}/102.mp3`, "D1 T2", 1),
+      withDisc(`${rootPath}/201.mp3`, "D2 T1", 2),
+      withDisc(`${rootPath}/202.mp3`, "D2 T2", 2),
+    ]);
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Select all of disc 2/ }));
+
+    const selected = screen.getAllByTestId("workspace-row").map((row) => row.getAttribute("aria-selected"));
+    expect(selected).toEqual(["false", "false", "true", "true"]);
+    expect(screen.getByText("2 tracks selected")).toBeTruthy();
+  });
+
+  it("names the disc from the album's rows, not the disc total, which files often leave blank", async () => {
+    // "Select all tracks" here would select only one disc of a two-disc album.
+    setup([
+      withDisc(`${rootPath}/101.mp3`, "D1 T1", 1, { discTotal: null }),
+      withDisc(`${rootPath}/201.mp3`, "D2 T1", 2, { discTotal: null }),
+    ]);
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
+    expect(await screen.findByRole("menuitem", { name: /Select all of disc 2/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /Select all tracks/ })).toBeNull();
+  });
+
+  it("labels the same action Select all tracks when the album has one disc", async () => {
+    setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")]);
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Select all tracks/ }));
+    expect(screen.getAllByTestId("workspace-row").every((row) => row.getAttribute("aria-selected") === "true")).toBe(true);
+  });
+
+  it("keeps a multi-selection when the context click lands inside it", async () => {
+    setup([makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two"), makeTrack(`${rootPath}/03.mp3`, "Three")]);
+    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
+    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for 2 tracks" });
+    expect(within(menu).getByRole("menuitem", { name: /More tags/ }).textContent).toContain("2 tracks");
+    expect(rowOf("01.mp3").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("offers Find album metadata only inside an album folder", async () => {
+    setup([makeTrack(`${rootPath}/01.mp3`, "One")]);
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: /Find album metadata/ })).toBeNull();
+  });
+
+  it("edits several tracks at once and writes them in one call", async () => {
+    const tracks = [makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")];
+    tracks[1].genre = "Pop";
+    const api = setup(tracks);
+    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
+
+    const genre = screen.getByLabelText("Genre") as HTMLInputElement;
+    expect(genre.placeholder).toBe("Mixed values");
+    fireEvent.change(screen.getByLabelText("Year"), { target: { value: "1999" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
+
+    await screen.findByText("Tags saved to 2 files");
+    expect(api.writeTracks).toHaveBeenCalledTimes(1);
+    expect(api.writeTracks).toHaveBeenCalledWith([
+      { path: tracks[0].path, fields: { year: "1999" } },
+      { path: tracks[1].path, fields: { year: "1999" } },
+    ]);
+  });
+
+  it("renames a guest artist from More tags on the files that carry it and marks them saved", async () => {
+    const tracks = [
+      { ...makeTrack(`${rootPath}/01.mp3`, "One"), artists: ["Artist", "Guest"] },
+      makeTrack(`${rootPath}/02.mp3`, "Two"),
+    ];
+    const api = setup(tracks);
+    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
+    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /More tags/ }));
+
+    fireEvent.change(await screen.findByLabelText("Artists: Guest"), { target: { value: "Visitor" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply to 1 file" }));
+
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
+    expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { artists: ["Artist", "Visitor"] } }]);
+    await waitFor(() => expect(rowOf("01.mp3").textContent).toContain("Saved"));
+    expect(rowOf("02.mp3").textContent).not.toContain("Saved");
+  });
+
+  it("opens More tags on Artists from the editor's guest-credit chip", async () => {
+    const guest = { ...makeTrack(`${rootPath}/01.mp3`, "One"), artists: ["Artist", "Guest"] };
+    setup([guest]);
+    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: /1 more artist/ }));
+    expect(await screen.findByLabelText("Artists: Guest")).toBeTruthy();
+  });
+
+  it("puts the editor beside the table in a wide pane and under it in a narrow one", async () => {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    try {
+      for (const [width, side] of [[1200, true], [800, false]] as const) {
+        cleanup();
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
+        setup([makeTrack(`${rootPath}/01.mp3`, "One")]);
+        await screen.findByTestId("workspace-table");
+        expect(document.querySelector(".sr-work")!.classList.contains("sr-work--side")).toBe(side);
+      }
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "clientWidth", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    }
+  });
+
+  it("Enter on a row moves focus into the editor's Title field", async () => {
+    setup([makeTrack(`${rootPath}/01.mp3`, "One")]);
+    fireEvent.keyDown(await screen.findByRole("button", { name: "01.mp3" }), { key: "Enter" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Title")));
+  });
+
+  it("steps to the next track from the editor and keeps the draft of the one it left", async () => {
+    const tracks = [makeTrack(`${rootPath}/01.mp3`, "One"), makeTrack(`${rootPath}/02.mp3`, "Two")];
+    const api = setup(tracks);
+    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Two");
+    expect(screen.getByText(/Unsaved changes in 1 other file/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { genre: "Jazz" } }]));
   });
 });

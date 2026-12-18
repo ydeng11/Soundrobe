@@ -4,17 +4,19 @@
  * It reuses the workspace track table as its middle pane and the workspace tag
  * editor as its sidebar, so an operator fixes a release without leaving the
  * page that reported the problem. Every track starts selected, so album-level
- * fields edit at once; selecting fewer narrows the edit.
+ * fields edit at once; selecting fewer narrows the edit. Every other tag is in
+ * the More tags dialog, opened from the editor.
  */
 
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
 import { albumNameOf } from "./review";
 import { fileNameOf } from "./columns";
+import { MoreTagsDialog } from "./MoreTagsDialog";
+import { TagEditor } from "./TagEditor";
 import { ToolDrawer } from "./ToolDrawer";
-import { TrackDetailEditor } from "./TrackDetailEditor";
-import { TrackMetadataGrid } from "./TrackMetadataGrid";
 import { TrackTable } from "./TrackTable";
+import { useTagDrafts } from "./useTagDrafts";
 import type { WebTableColumnKey } from "./columns";
 
 export interface AlbumEditDialogProps {
@@ -22,7 +24,12 @@ export interface AlbumEditDialogProps {
   /** Must be referentially stable: a new object re-reads the album. */
   api: Pick<
     Window["api"],
-    "readDirectory" | "listDirectory" | "getCoverDataUrl" | "writeTracks" | "readExtraTags"
+    | "readDirectory"
+    | "listDirectory"
+    | "getCoverDataUrl"
+    | "writeTracks"
+    | "readExtraTags"
+    | "writeExtraTagsBatch"
   >;
   onClose: () => void;
 }
@@ -32,12 +39,6 @@ type AlbumLoad =
   | { kind: "failed"; reason: string }
   | { kind: "ready"; tracks: TrackData[]; names: ReadonlySet<string>; coverDataUrl: string | null };
 
-type SaveState =
-  | { kind: "idle" }
-  | { kind: "saving" }
-  | { kind: "saved" }
-  | { kind: "failed"; reason: string };
-
 const COLUMNS: readonly WebTableColumnKey[] = ["fileName", "title", "artists", "albums", "year", "genres"];
 
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
@@ -45,9 +46,7 @@ const errorText = (reason: unknown) => (reason instanceof Error ? reason.message
 export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProps) {
   const [load, setLoad] = React.useState<AlbumLoad>({ kind: "loading" });
   const [selected, setSelected] = React.useState<string[]>([]);
-  const [save, setSave] = React.useState<SaveState>({ kind: "idle" });
-  const [metadataOpened, setMetadataOpened] = React.useState(false);
-  const writeInFlight = React.useRef(false);
+  const [moreTags, setMoreTags] = React.useState<{ paths: string[]; focusField?: string } | null>(null);
 
   React.useEffect(() => {
     let active = true;
@@ -77,52 +76,29 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
     };
   }, [albumPath, api]);
 
-  const tracks = load.kind === "ready" ? load.tracks : [];
+  const tracks = React.useMemo(() => (load.kind === "ready" ? load.tracks : []), [load]);
   const selectedTracks = tracks.filter((track) => selected.includes(track.path));
 
-  const select = (paths: string[]) => {
-    setSelected(paths);
-    setSave({ kind: "idle" });
-  };
-
-  const apply = async (fields: Record<string, unknown>): Promise<boolean> => {
-    if (writeInFlight.current || selectedTracks.length === 0) return false;
-    writeInFlight.current = true;
-    setSave({ kind: "saving" });
-    try {
-      const result = await api.writeTracks(selectedTracks.map((track) => ({ path: track.path, fields })));
-      const written = new Map(result.tracks.map((track) => [track.path, track]));
-      setLoad((current) =>
-        current.kind === "ready"
-          ? { ...current, tracks: current.tracks.map((track) => written.get(track.path) ?? track) }
-          : current,
-      );
-      if (result.failures.length > 0) {
-        setSave({
-          kind: "failed",
-          reason: result.failures.map((failure) => `${fileNameOf(failure.path)}: ${failure.error}`).join("; "),
-        });
-        return false;
-      }
-      setSave({ kind: "saved" });
-      return true;
-    } catch (reason) {
-      setSave({ kind: "failed", reason: errorText(reason) });
-      return false;
-    } finally {
-      writeInFlight.current = false;
-    }
-  };
+  const mergeWritten = React.useCallback((updated: TrackData[]) => {
+    if (updated.length === 0) return;
+    const written = new Map(updated.map((track) => [track.path, track]));
+    setLoad((current) =>
+      current.kind === "ready"
+        ? { ...current, tracks: current.tracks.map((track) => written.get(track.path) ?? track) }
+        : current,
+    );
+  }, []);
+  const drafts = useTagDrafts({ api, tracks, onWritten: mergeWritten });
 
   const hasLrc =
     load.kind === "ready" && selectedTracks.length === 1
       ? load.names.has(`${fileNameOf(selectedTracks[0].path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase())
-      : false;
+      : undefined;
 
   return (
     <ToolDrawer
       title={`Edit tags — ${albumNameOf(albumPath)}`}
-      busy={load.kind === "loading" || save.kind === "saving"}
+      busy={load.kind === "loading" || drafts.saving}
       error={load.kind === "failed" ? load.reason : null}
       onClose={onClose}
       testId="album-edit-dialog"
@@ -135,10 +111,10 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
         <div className="sr-album-edit">
           <div className="sr-album-edit__main">
             <div className="sr-toolbar">
-              <button type="button" className="sr-btn" onClick={() => select(tracks.map((track) => track.path))}>
+              <button type="button" className="sr-btn" onClick={() => setSelected(tracks.map((track) => track.path))}>
                 Select all
               </button>
-              <button type="button" className="sr-btn" onClick={() => select([])}>
+              <button type="button" className="sr-btn" onClick={() => setSelected([])}>
                 Select none
               </button>
               <span className="sr-field__static">
@@ -151,44 +127,38 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
                 selectedPaths={selected}
                 directoryNames={load.names}
                 coverDataUrl={load.coverDataUrl}
-                onSelectTrack={(path) => select([path])}
-                onSelectionChange={select}
+                onSelectTrack={(path) => setSelected([path])}
+                onSelectionChange={setSelected}
                 visibleColumns={COLUMNS}
               />
             </div>
-            <details
-              className="sr-album-edit__metadata"
-              onToggle={(event) => {
-                if (event.currentTarget.open) setMetadataOpened(true);
-              }}
-            >
-              <summary>All metadata</summary>
-              {metadataOpened && (
-                <TrackMetadataGrid
-                  tracks={selectedTracks.length > 0 ? selectedTracks : tracks}
-                  loadExtraTags={api.readExtraTags}
-                />
-              )}
-            </details>
           </div>
           <aside className="sr-album-edit__editor" aria-label="Track editor">
-            <TrackDetailEditor
+            <TagEditor
               tracks={selectedTracks}
-              coverDataUrl={load.coverDataUrl}
+              suggestionTracks={tracks}
+              drafts={drafts}
               hasLrc={hasLrc}
-              inspector
-              saving={save.kind === "saving"}
-              saveResult={
-                save.kind === "saved"
-                  ? { state: "saved" }
-                  : save.kind === "failed"
-                    ? { state: "failed", reason: save.reason }
-                    : undefined
-              }
-              onApply={apply}
+              onMoreTags={(focusField) => setMoreTags({ paths: selectedTracks.map((track) => track.path), focusField })}
             />
           </aside>
         </div>
+      )}
+      {moreTags && (
+        <MoreTagsDialog
+          api={api}
+          tracks={moreTags.paths
+            .map((path) => tracks.find((track) => track.path === path))
+            .filter((track): track is TrackData => Boolean(track))}
+          focusField={moreTags.focusField}
+          onClose={() => setMoreTags(null)}
+          onWritten={mergeWritten}
+          onApplied={(updated) => {
+            mergeWritten(updated);
+            drafts.noteSaved([...new Set(updated.map((track) => track.path))]);
+            setMoreTags(null);
+          }}
+        />
       )}
     </ToolDrawer>
   );

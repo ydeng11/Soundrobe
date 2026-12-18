@@ -583,7 +583,7 @@ fn canonical_extra_provider_key(key: &str) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
-fn is_metadata_editor_key(key: &str) -> bool {
+pub(crate) fn is_metadata_editor_key(key: &str) -> bool {
     crate::commands::lyrics::is_lyrics_alias(key)
         || matches!(
             key.trim().to_ascii_uppercase().as_str(),

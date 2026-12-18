@@ -100,10 +100,16 @@ describe("browser workspace state-token contract", () => {
     );
   });
 
-  it("keeps inspector actions visible while the mobile workspace scrolls", () => {
-    expect(web).toMatch(
-      /@media \(max-width: 900px\) \{[\s\S]*?\.sr-editor--inspector \.sr-editor__actions\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*background:\s*var\(--sr-surface\)/s,
+  // The editor is the place a save is pressed, so on a scrolling phone page it must stay in
+  // reach with its Save and Cancel inside it, and carry the shadow that lifts it off the rows. The shadow falls upward, onto the rows
+  // above; a downward one lands off screen.
+  it("keeps the tag editor and its Save row reachable while the mobile workspace scrolls", () => {
+    const mobile = web.slice(web.lastIndexOf("@media (max-width: 900px) {", web.indexOf(".sr-work > .sr-inspector {\n    position: sticky")));
+    expect(mobile).toMatch(
+      /\.sr-work > \.sr-inspector\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*max-height:\s*62vh[^}]*overflow-y:\s*auto[^}]*box-shadow:\s*0 -8px 20px rgb\(0 0 0 \/ 0\.14\)/s,
     );
+    expect(mobile).toMatch(/\.sr-work \.sr-tags__foot\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0/s);
+    expect(web).toMatch(/\.sr-tags__foot\s*\{[^}]*background:\s*var\(--sr-surface\)/s);
     expect(web).toContain("scroll-padding-bottom: var(--sr-control-h)");
   });
 
@@ -146,10 +152,26 @@ describe("browser workspace state-token contract", () => {
     );
   });
 
-  it("aligns inspector actions to the right on desktop", () => {
-    expect(web).toMatch(
-      /\.sr-editor--inspector \.sr-editor__actions\s*\{[^}]*justify-content:\s*flex-end/s,
-    );
+  it("gives the editor's controls a hover, a ring and a disabled state, and lifts muted text on hover", () => {
+    const rule = (selector: string) =>
+      web.match(new RegExp(`${selector.replace(/[.\[\]="(),:>\s-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
+    expect(rule(".sr-tags__chip:hover")).toContain("var(--sr-hover)");
+    expect(rule(".sr-tags__chip:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-tags__input:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-tags__input:disabled")).toContain("var(--sr-disabled-opacity)");
+    expect(rule(".sr-tags__input:hover:not(:disabled)")).not.toBe("");
+    // Muted text measures 4.30:1 on the hover fill, below the 4.5:1 body-text floor.
+    expect(web).toMatch(/\.sr-rowmenu \[role="menuitem"\]:is\(:hover, :focus\) \.sr-rowmenu__hint\s*\{[^}]*var\(--sr-text\)/s);
+    expect(rule('.sr-rowmenu [role="menuitem"]:focus-visible')).toContain("var(--sr-focus-ring)");
+  });
+
+  it("uses no literal colour in the tag editor, row menu or More tags styles beyond the shadow and backdrop alphas", () => {
+    const block = web.slice(web.indexOf("/* ---------- Tag editor, row menu and More tags ---------- */"));
+    const literals = block
+      .replace(/box-shadow:[^;]*;/g, "")
+      .replace(/background:\s*rgb\(0 0 0 \/ 0\.32\);/g, "")
+      .match(/#[0-9a-fA-F]{3,6}\b|rgb\(|hsl\(/g);
+    expect(literals).toBeNull();
   });
 
   // The review details are the operator's basis for a decision, so their trigger

@@ -3,16 +3,18 @@
  * The album edit dialog is how an operator fixes a whole release without
  * leaving Monitoring, so these tests pin the promises that matter: every track
  * starts selected so album-level fields edit at once, a save is one batch
- * write, a failed write is shown rather than swallowed, and the "All metadata"
- * section shows tags the editor has no field for.
+ * write, a failed write is shown rather than swallowed, and the More tags dialog
+ * reaches the tags the editor has no field for.
  */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AlbumEditDialog, type AlbumEditDialogProps } from "../../src/web/AlbumEditDialog";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
+import { installDialogPolyfill } from "../helpers/dialog";
 
+beforeAll(installDialogPolyfill);
 afterEach(() => cleanup());
 
 const ALBUM = "/library/Artist/Album";
@@ -74,6 +76,7 @@ function makeApi(overrides: Partial<AlbumEditDialogProps["api"]> = {}): AlbumEdi
     readExtraTags: vi.fn(async (path: string): Promise<ExtraTag[]> =>
       path === A ? [{ key: "MOOD", value: "calm", source: "vorbis" }] : [{ key: "MOOD", value: "tense", source: "vorbis" }],
     ),
+    writeExtraTagsBatch: vi.fn(async (updates) => updates.map((update) => track(update.path))),
     ...overrides,
   };
 }
@@ -89,13 +92,13 @@ describe("AlbumEditDialog", () => {
     await openDialog();
     expect(screen.getByRole("dialog", { name: /Album/ })).toBeTruthy();
     expect(screen.getAllByTestId("workspace-row")).toHaveLength(2);
-    expect(screen.getByRole("heading", { name: "Edit 2 tracks" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "2 tracks selected" })).toBeTruthy();
   });
 
   it("saves a Genre edit to every selected track in one write", async () => {
     const { api } = await openDialog();
-    fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
     expect(api.writeTracks).toHaveBeenCalledWith([
@@ -103,7 +106,7 @@ describe("AlbumEditDialog", () => {
       { path: B, fields: { genre: "Jazz" } },
     ]);
     // The read-back replaces the rows, so the editor reflects what is on disk.
-    expect(await screen.findByText("Tags saved to file")).toBeTruthy();
+    expect(await screen.findByText("Tags saved to 2 files")).toBeTruthy();
   });
 
   it("edits one track when a single row is selected", async () => {
@@ -123,11 +126,13 @@ describe("AlbumEditDialog", () => {
       }),
     });
     await openDialog(api);
-    fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
-    const alert = await screen.findByText(/Could not save tags/);
+    const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("disk is read-only");
+    // The edit is still there to retry.
+    expect((screen.getByLabelText("Genre") as HTMLInputElement).value).toBe("Jazz");
   });
 
   it("reports per-file failures from a batch write as a failed save", async () => {
@@ -138,24 +143,55 @@ describe("AlbumEditDialog", () => {
       })),
     });
     await openDialog(api);
-    fireEvent.change(screen.getByLabelText("Genres"), { target: { value: "Jazz" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save tags" }));
+    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
-    const alert = await screen.findByText(/Could not save tags/);
+    const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("b.flac");
     expect(alert.textContent).toContain("locked");
   });
 
-  it("shows every extra tag the tracks have under All metadata, read only once opened", async () => {
+  it("reaches tags the editor has no field for through More tags, read only once opened", async () => {
     const { api } = await openDialog();
     expect(api.readExtraTags).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByText("All metadata"));
+    fireEvent.click(screen.getByRole("button", { name: "More tags…" }));
 
-    expect(await screen.findByRole("columnheader", { name: "MOOD" })).toBeTruthy();
-    expect(screen.getByRole("cell", { name: "calm" })).toBeTruthy();
-    expect(screen.getByRole("cell", { name: "tense" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "More tags" });
+    expect(await within(dialog).findByLabelText("MOOD: calm")).toBeTruthy();
+    expect(within(dialog).getByLabelText("MOOD: tense")).toBeTruthy();
     expect(api.readExtraTags).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies a More tags edit to the tracks that carry it and keeps the album open", async () => {
+    const { api, onClose } = await openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "More tags…" }));
+    const dialog = await screen.findByRole("dialog", { name: "More tags" });
+    fireEvent.change(await within(dialog).findByLabelText("MOOD: calm"), { target: { value: "serene" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Apply to 1 file" }));
+
+    await waitFor(() => expect(api.writeExtraTagsBatch).toHaveBeenCalledTimes(1));
+    expect(api.writeExtraTagsBatch).toHaveBeenCalledWith([{ path: A, tags: [{ key: "MOOD", value: "serene" }] }]);
+    expect(await screen.findByText("Tags saved to file")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("album-edit-dialog")).toBeTruthy();
+  });
+
+  it("closing More tags with Escape leaves the album dialog open", async () => {
+    const { onClose } = await openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "More tags…" }));
+    const dialog = await screen.findByRole("dialog", { name: "More tags" });
+    fireEvent.keyDown(await within(dialog).findByLabelText("MOOD: calm"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("undoes a field edit on Escape instead of closing the dialog", async () => {
+    const { onClose } = await openDialog();
+    const genre = screen.getByLabelText("Genre") as HTMLInputElement;
+    fireEvent.change(genre, { target: { value: "Jazz" } });
+    fireEvent.keyDown(genre, { key: "Escape" });
+    expect(genre.value).toBe("Ambient");
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("says so when the album cannot be read", async () => {
