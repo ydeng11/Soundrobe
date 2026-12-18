@@ -1793,13 +1793,18 @@ pub fn auto_tag_review_artwork(
 mod tests {
     use super::*;
 
-    fn synthetic_genre_server(genre: &str) -> (String, std::thread::JoinHandle<()>) {
+    /// Serves Discogs release 42 with a `Genre:` notes line and one model reply.
+    fn synthetic_genre_server(
+        notes_genre: &str,
+        model_genre: &str,
+    ) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let genre = genre.to_string();
+        let notes_genre = notes_genre.to_string();
+        let model_genre = model_genre.to_string();
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -1836,7 +1841,7 @@ mod tests {
                         "id":42,
                         "title":"Synthetic Album",
                         "artists":[{"id":7,"name":"Synthetic Artist","anv":""}],
-                        "notes":format!("Genre: {genre}"),
+                        "notes":format!("Genre: {notes_genre}"),
                         "genres":[],
                         "styles":[],
                         "tracklist":[{"position":"1","title":"Synthetic Track","duration":"03:00"}]
@@ -1852,7 +1857,7 @@ mod tests {
                             "id":"synthetic-response",
                             "model":"scripted/genre-v1",
                             "choices":[{"finish_reason":"stop","message":{"content":
-                                json!({"genre":genre,"confidence":0.99}).to_string()
+                                json!({"genre":model_genre,"confidence":0.99}).to_string()
                             }}],
                             "usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}
                         })
@@ -1868,12 +1873,12 @@ mod tests {
         (base, server)
     }
 
-    async fn record_assisted_genre_candidate(
-        journal: &ReviewJournal,
+    async fn capture_assisted_genre_candidate(
         album_path: &Path,
-        genre: &str,
-    ) -> (Value, String) {
-        let (base, server) = synthetic_genre_server(genre);
+        notes_genre: &str,
+        model_genre: &str,
+    ) -> Result<crate::commands::auto_tag::AlbumCandidate, String> {
+        let (base, server) = synthetic_genre_server(notes_genre, model_genre);
         let request = crate::commands::auto_tag::LookupRequest {
             path: album_path.to_string_lossy().into_owned(),
             artist_hint: Some("Synthetic Artist".into()),
@@ -1892,9 +1897,19 @@ mod tests {
                 &format!("{base}/discogs"),
                 &base,
             )
+            .await;
+        server.join().unwrap();
+        candidate
+    }
+
+    async fn record_assisted_genre_candidate(
+        journal: &ReviewJournal,
+        album_path: &Path,
+        genre: &str,
+    ) -> (Value, String) {
+        let candidate = capture_assisted_genre_candidate(album_path, genre, genre)
             .await
             .unwrap();
-        server.join().unwrap();
         let assisted = candidate.assisted_genre.as_ref().unwrap();
         let request_input = assisted.request_input.clone();
         let input_sha256 = assisted.input_sha256.clone();
@@ -1924,6 +1939,74 @@ mod tests {
                 }
             }),
         );
+    }
+
+    fn flac_genre_entries(path: &Path) -> Vec<String> {
+        use lofty::config::ParseOptions;
+        use lofty::file::AudioFile;
+        use lofty::flac::FlacFile;
+
+        let mut file = fs::File::open(path).unwrap();
+        let flac = FlacFile::read_from(&mut file, ParseOptions::new().read_properties(false))
+            .unwrap();
+        flac.vorbis_comments()
+            .unwrap()
+            .get_all("GENRE")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn two_genre_model_suggestion_is_written_as_two_flac_genre_entries() {
+        use crate::commands::mutations::{write_track_queued, TrackPatch};
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let track = root.join("01.flac");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../test/fixtures/tauri/media-corpus/minimal.flac"),
+            &track,
+        )
+        .unwrap();
+
+        // Release notes list two genres; the model returns both, "; "-separated
+        // as its prompt asks.
+        let candidate = capture_assisted_genre_candidate(&root, "Pop, Rock", "Pop; Rock")
+            .await
+            .expect("both genres are stated in the release notes");
+        let genre = candidate.genre.clone().unwrap();
+        write_track_queued(
+            &WriteQueue::default(),
+            track.clone(),
+            serde_json::from_value::<TrackPatch>(json!({ "genre": genre })).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            flac_genre_entries(&track),
+            ["Pop", "Rock"],
+            "each suggested genre must be its own GENRE entry, not one \"Pop; Rock\" value"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn comma_joined_model_genres_are_not_accepted_as_one_value() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+
+        // Splitting on commas would break Discogs names such as
+        // "Folk, World, & Country", so a comma-joined reply cannot be split
+        // safely. Accepting it would write one "Pop, Rock" value.
+        let outcome = capture_assisted_genre_candidate(&root, "Pop, Rock", "Pop, Rock").await;
+
+        assert!(
+            outcome.is_err(),
+            "a comma-joined reply must not become an applied genre: {outcome:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
