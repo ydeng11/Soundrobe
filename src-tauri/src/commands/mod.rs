@@ -75,6 +75,8 @@ pub mod lyrics;
 /// Pure, media-safe writer cores; command/queue wiring follows separately.
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod mutations;
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub(crate) mod plural_tags;
 /// `files:sort-by-album` — `electron/handlers/organizer.ts`.
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod organizer;

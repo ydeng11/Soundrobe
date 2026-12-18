@@ -2,9 +2,9 @@
 //! format's pure writer passes differential and payload-safety tests.
 
 use crate::commands::lyrics::{is_lyrics_alias, LyricsDocument};
+use crate::commands::plural_tags::{self, split_list, PluralTag, LIST_SEPARATOR, PLURAL_TAGS};
 use crate::commands::tracks::{
-    id3_user_text_values, plural_list_description, read_track_metadata, split_list_values,
-    strip_wav_padding, unreadable_track_data, TrackData,
+    id3_user_text_values, read_track_metadata, strip_wav_padding, unreadable_track_data, TrackData,
 };
 use crate::error::ApiError;
 #[cfg(all(test, unix))]
@@ -1687,8 +1687,8 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         }
     }
     for (description, values) in groups {
-        let separator = if plural_list_description(&description).is_some() {
-            ";"
+        let separator = if plural_tags::canonical_txxx(&description).is_some() {
+            LIST_SEPARATOR
         } else {
             "\0"
         };
@@ -2636,9 +2636,9 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
         ParseOptions::new().read_properties(false),
     )?;
     let mut tag = parsed.id3v2().cloned().unwrap_or_default();
-    preserve_omitted_list_from_tag(&mut tag, "ARTISTS", &patch.artists);
-    preserve_omitted_list_from_tag(&mut tag, "ALBUMARTISTS", &patch.album_artists);
-    preserve_omitted_list_from_tag(&mut tag, "REMIXER", &patch.remixers);
+    for row in &PLURAL_TAGS {
+        preserve_omitted_list_from_tag(&mut tag, row.txxx, (row.patch)(patch));
+    }
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
 
@@ -2884,9 +2884,9 @@ fn try_id3v2_inplace_update(
         .get(payload_offset..)
         .ok_or_else(|| ApiError::MediaSafety("invalid ID3v2 boundary".to_string()))?;
     let before = read_track_metadata(path)?;
-    preserve_omitted_list(tag, path, "ARTISTS", &patch.artists);
-    preserve_omitted_list(tag, path, "ALBUMARTISTS", &patch.album_artists);
-    preserve_omitted_list(tag, path, "REMIXER", &patch.remixers);
+    for row in &PLURAL_TAGS {
+        preserve_omitted_list(tag, path, row.txxx, (row.patch)(patch));
+    }
     let use_id3v23 = should_use_id3v23(tag, patch);
     apply_patch(tag, patch, use_id3v23)?;
 
@@ -2963,9 +2963,9 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     // Fallback: full rewrite via local scratch + atomic rename.
     let before = read_track_metadata(path)?;
     let mut tag = read_id3v2(path)?;
-    preserve_omitted_list(&mut tag, path, "ARTISTS", &patch.artists);
-    preserve_omitted_list(&mut tag, path, "ALBUMARTISTS", &patch.album_artists);
-    preserve_omitted_list(&mut tag, path, "REMIXER", &patch.remixers);
+    for row in &PLURAL_TAGS {
+        preserve_omitted_list(&mut tag, path, row.txxx, (row.patch)(patch));
+    }
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
@@ -3159,8 +3159,12 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
         &patch.album_artist,
         &patch.album_artists,
     )?;
-    if !patch.remixers.is_omitted() {
-        tag.remove("MixArtist");
+    for row in &PLURAL_TAGS {
+        if !(row.patch)(patch).is_omitted() {
+            for key in row.ape_purged {
+                tag.remove(key);
+            }
+        }
     }
     apply_ape_merged_list(tag, "REMIXER", &Patch::Omitted, &patch.remixers)?;
     apply_ape_bool(tag, "COMPILATION", &patch.compilation)?;
@@ -3317,11 +3321,11 @@ fn apply_ape_position(
 fn apply_mp4_patch(tag: &mut Ilst, patch: &TrackPatch) {
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9nam"), &patch.title);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9ART"), &patch.artist);
-    apply_mp4_freeform_list(tag, "ARTISTS", &patch.artists);
+    apply_mp4_plural(tag, &plural_tags::ARTISTS, patch);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9alb"), &patch.album);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"aART"), &patch.album_artist);
-    apply_mp4_freeform_list(tag, "ALBUMARTISTS", &patch.album_artists);
-    apply_mp4_freeform_list(tag, "REMIXER", &patch.remixers);
+    apply_mp4_plural(tag, &plural_tags::ALBUM_ARTISTS, patch);
+    apply_mp4_plural(tag, &plural_tags::REMIXERS, patch);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9day"), &patch.year);
     apply_mp4_number_pair(tag, patch);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9gen"), &patch.genre);
@@ -3434,14 +3438,41 @@ fn apply_mp4_number_pair(tag: &mut Ilst, patch: &TrackPatch) {
     }
 }
 
+fn apply_mp4_plural(tag: &mut Ilst, row: &PluralTag, patch: &TrackPatch) {
+    apply_mp4_freeform_list(tag, row.itunes_freeform, (row.patch)(patch));
+}
+
+fn apply_vorbis_plural(tag: &mut lofty::ogg::VorbisComments, row: &PluralTag, patch: &TrackPatch) {
+    let list = (row.patch)(patch);
+    if !list.is_omitted() {
+        for key in row.comment_aliases {
+            drop(tag.remove(key));
+        }
+    }
+    apply_vorbis_list(tag, row.vorbis, list);
+}
+
+fn apply_vorbis_album_artists(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) {
+    let row = &plural_tags::ALBUM_ARTISTS;
+    let list = (row.patch)(patch);
+    if list.is_omitted() && patch.album_artist.is_omitted() {
+        return;
+    }
+    for key in std::iter::once(row.vorbis).chain(row.comment_aliases.iter().copied()) {
+        drop(tag.remove(key));
+    }
+    if !list.is_omitted() {
+        apply_vorbis_list(tag, row.vorbis, list);
+    } else if let Patch::Value(value) = &patch.album_artist {
+        tag.insert(row.vorbis.to_string(), value.clone());
+    }
+}
+
 fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) {
     apply_vorbis_string(tag, "TITLE", &patch.title);
     apply_vorbis_string(tag, "ARTIST", &patch.artist);
-    apply_vorbis_list(tag, "ARTISTS", &patch.artists);
-    if !patch.remixers.is_omitted() {
-        drop(tag.remove("MIXARTIST"));
-    }
-    apply_vorbis_list(tag, "REMIXER", &patch.remixers);
+    apply_vorbis_plural(tag, &plural_tags::ARTISTS, patch);
+    apply_vorbis_plural(tag, &plural_tags::REMIXERS, patch);
     apply_vorbis_string(tag, "ALBUM", &patch.album);
     // ALBUMARTIST / ALBUM ARTIST: Lofty maps both variants to ItemKey::AlbumArtist.
     // When inserting or clearing, remove ALL known variants so no stale entry
@@ -3458,26 +3489,7 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
             tag.insert("ALBUMARTIST".to_string(), value.clone());
         }
     }
-    // ALBUMARTISTS / ALBUM ARTISTS: same variant removal logic.
-    if matches!(patch.album_artists, Patch::Omitted) {
-        match &patch.album_artist {
-            Patch::Omitted => {}
-            Patch::Null => {
-                let _ = tag.remove("ALBUMARTISTS");
-                let _ = tag.remove("ALBUM ARTISTS");
-            }
-            Patch::Value(value) => {
-                let _ = tag.remove("ALBUMARTISTS");
-                let _ = tag.remove("ALBUM ARTISTS");
-                tag.insert("ALBUMARTISTS".to_string(), value.clone());
-            }
-        }
-    } else {
-        // Clear both variants so no stale "ALBUM ARTISTS" (space) entry survives.
-        let _ = tag.remove("ALBUMARTISTS");
-        let _ = tag.remove("ALBUM ARTISTS");
-        apply_vorbis_list(tag, "ALBUMARTISTS", &patch.album_artists);
-    }
+    apply_vorbis_album_artists(tag, patch);
     apply_vorbis_string(tag, "DATE", &patch.year);
     apply_vorbis_number(tag, "TRACKNUMBER", &patch.track_number);
     apply_vorbis_number(tag, "TRACKTOTAL", &patch.track_total);
@@ -3668,12 +3680,15 @@ fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Resu
         }
         Patch::Value(value) => tag.set_disk_total(value),
     }
-    apply_list(tag, "ARTISTS", &patch.artists);
-    apply_list(tag, "ALBUMARTISTS", &patch.album_artists);
-    if !patch.remixers.is_omitted() {
-        drop(tag.remove(&frame_id("TPE4")));
+    for row in &PLURAL_TAGS {
+        let list = (row.patch)(patch);
+        if !list.is_omitted() {
+            for id in row.id3_purged_frames {
+                drop(tag.remove(&frame_id(id)));
+            }
+        }
+        apply_list(tag, row.txxx, list);
     }
-    apply_list(tag, "REMIXER", &patch.remixers);
     apply_user_text(tag, "DESCRIPTION", &patch.description);
     apply_user_text(tag, "MusicBrainz Track Id", &patch.musicbrainz_track_id);
     apply_user_text(tag, "MusicBrainz Album Id", &patch.musicbrainz_album_id);
@@ -3763,7 +3778,7 @@ fn preserve_omitted_list_from_tag(
     for frame in &*tag {
         if let Frame::UserText(frame) = frame {
             if frame.description.eq_ignore_ascii_case(description) {
-                values.extend(split_list_values(&frame.content));
+                values.extend(split_list(&frame.content));
             }
         }
     }
@@ -3772,13 +3787,12 @@ fn preserve_omitted_list_from_tag(
 
 fn restore_list_frame(tag: &mut Id3v2Tag, description: &str, values: Vec<String>) {
     if values.is_empty()
-        || sole_user_text(tag, description)
-            .is_some_and(|content| split_list_values(content) == values)
+        || sole_user_text(tag, description).is_some_and(|content| split_list(content) == values)
     {
         return;
     }
     remove_user_text_variants(tag, description);
-    tag.insert_user_text(description.to_string(), values.join(";"));
+    tag.insert_user_text(description.to_string(), values.join(LIST_SEPARATOR));
 }
 
 fn sole_user_text<'a>(tag: &'a Id3v2Tag, description: &str) -> Option<&'a str> {
@@ -3823,7 +3837,7 @@ fn apply_list(tag: &mut Id3v2Tag, description: &str, patch: &Patch<StringList>) 
     if let Patch::Value(values) = patch {
         let values = values.normalized();
         if !values.is_empty() {
-            tag.insert_user_text(description.to_string(), values.join(";"));
+            tag.insert_user_text(description.to_string(), values.join(LIST_SEPARATOR));
         }
     }
 }
@@ -8694,8 +8708,8 @@ mod tests {
         assert_eq!(track.remixers, ["Alpha", "Beta"], "unrelated edit");
         assert_eq!(track.album_artists, ["Alpha", "Beta"], "unrelated edit");
         let tag = read_id3v2(&path).unwrap();
-        assert_eq!(split_list_values(tag.get_user_text("ALBUMARTISTS").unwrap()), ["Alpha", "Beta"]);
-        assert_eq!(split_list_values(tag.get_user_text("REMIXER").unwrap()), ["Alpha", "Beta"]);
+        assert_eq!(split_list(tag.get_user_text("ALBUMARTISTS").unwrap()), ["Alpha", "Beta"]);
+        assert_eq!(split_list(tag.get_user_text("REMIXER").unwrap()), ["Alpha", "Beta"]);
         assert_eq!(mpeg_payload(&fs::read(&path).unwrap()), Some(audio.as_slice()));
         fs::remove_dir_all(root).unwrap();
     }

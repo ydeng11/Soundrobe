@@ -8,6 +8,7 @@
 use crate::commands::covers::{cover_cache_source, cover_cache_warm};
 use crate::commands::library::is_audio_file;
 use crate::commands::lyrics::{id3_lyrics_document, read_embedded_lyrics, LyricsDocument};
+use crate::commands::plural_tags::{self, split_list, PluralTag, PLURAL_TAGS};
 use crate::error::ApiError;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
@@ -478,8 +479,8 @@ fn collect_id3_extra_tags(tag: &Id3v2Tag, source: &str, rows: &mut Vec<ExtraTag>
     for frame in tag {
         match frame {
             Frame::UserText(frame) => {
-                if let Some(key) = plural_list_description(&frame.description) {
-                    for value in split_list_values(&frame.content) {
+                if let Some(key) = plural_tags::canonical_txxx(&frame.description) {
+                    for value in split_list(&frame.content) {
                         push_extra_tag(rows, key.to_string(), value, source);
                     }
                 } else {
@@ -679,7 +680,8 @@ pub(crate) fn read_track_metadata_without_lyrics(path: &Path) -> Result<TrackDat
             let mut track = from_lofty(path, size_bytes, &extension, &tagged);
             if extension == "mp3" {
                 if let Some(tag) = tagged.remove(TagType::Id3v2) {
-                    apply_mp3_native_fields(path, &Id3v2Tag::from(tag), &mut track);
+                    let data = fs::read(path).unwrap_or_default();
+                    apply_mp3_native_fields(&data, &Id3v2Tag::from(tag), &mut track);
                 }
             } else if extension == "flac" {
                 apply_flac_native_fields(path, &mut track);
@@ -714,15 +716,16 @@ pub(crate) fn read_track_metadata_without_lyrics(path: &Path) -> Result<TrackDat
     }
 }
 
-fn apply_mp3_native_fields(path: &Path, id3v2: &Id3v2Tag, track: &mut TrackData) {
-    let remixers = id3_user_text_values(path, "REMIXER");
-    if !remixers.is_empty() {
-        track.remixers = remixers;
+fn apply_txxx_list(id3: &[u8], row: &PluralTag, track: &mut TrackData) {
+    let values = id3_user_text_values_at(id3, 0, row.txxx);
+    if !values.is_empty() {
+        *(row.track)(track) = values;
     }
-    let album_artists = id3_user_text_values(path, "ALBUMARTISTS");
-    if !album_artists.is_empty() {
-        track.album_artists = album_artists;
-    }
+}
+
+fn apply_mp3_native_fields(data: &[u8], id3v2: &Id3v2Tag, track: &mut TrackData) {
+    apply_txxx_list(data, &plural_tags::ALBUM_ARTISTS, track);
+    apply_txxx_list(data, &plural_tags::REMIXERS, track);
     // Match the writer's TXXX contract; keep a standard UFID when it is absent.
     if let Some(id) = id3v2
         .get_user_text("MusicBrainz Track Id")
@@ -798,21 +801,10 @@ fn apply_wav_native_fields(
     if let Some(mbid) = id3v2.get_user_text("MusicBrainz Track Id") {
         track.musicbrainz_track_id = Some(mbid.to_owned());
     }
-    let artists =
-        id3_data.map_or_else(Vec::new, |data| id3_user_text_values_at(data, 0, "ARTISTS"));
-    if !artists.is_empty() {
-        track.artists = artists;
-    }
-    let album_artists = id3_data.map_or_else(Vec::new, |data| {
-        id3_user_text_values_at(data, 0, "ALBUMARTISTS")
-    });
-    if !album_artists.is_empty() {
-        track.album_artists = album_artists;
-    }
-    let remixers =
-        id3_data.map_or_else(Vec::new, |data| id3_user_text_values_at(data, 0, "REMIXER"));
-    if !remixers.is_empty() {
-        track.remixers = remixers;
+    if let Some(data) = id3_data {
+        for row in &PLURAL_TAGS {
+            apply_txxx_list(data, row, track);
+        }
     }
     track.discogs_artist_id = id3v2
         .get_user_text("Discogs Artist Id")
@@ -1061,17 +1053,11 @@ fn apply_mp4_native_fields(path: &Path, track: &mut TrackData) {
             .unwrap_or_default()
     };
     let text = |ident: AtomIdent<'static>| values(ident).into_iter().next();
-    let artists = values(freeform("ARTISTS"));
-    if !artists.is_empty() {
-        track.artists = artists;
-    }
-    let album_artists = values(freeform("ALBUMARTISTS"));
-    if !album_artists.is_empty() {
-        track.album_artists = album_artists;
-    }
-    let remixers = values(freeform("REMIXER"));
-    if !remixers.is_empty() {
-        track.remixers = remixers;
+    for row in &PLURAL_TAGS {
+        let found = values(freeform(row.itunes_freeform));
+        if !found.is_empty() {
+            *(row.track)(track) = found;
+        }
     }
     track.discogs_artist_id = text(freeform("Discogs Artist Id"));
     track.discogs_release_id = text(freeform("Discogs Release Id"));
@@ -1289,12 +1275,9 @@ fn read_mpeg_header_fallback(path: &Path, size_bytes: u64) -> Result<Option<Trac
         Some(44_100),
     );
     if let Some(id3v2) = id3v2 {
-        let native_artists = id3_user_text_values(path, "ARTISTS");
-        if !native_artists.is_empty() {
-            track.artists = native_artists;
-        }
+        apply_txxx_list(&data, &plural_tags::ARTISTS, &mut track);
         track.description = id3v2.get_user_text("DESCRIPTION").map(ToOwned::to_owned);
-        apply_mp3_native_fields(path, id3v2, &mut track);
+        apply_mp3_native_fields(&data, id3v2, &mut track);
         // Characterized Electron behavior: production writer stores TXXX
         // COMPILATION, but readTrackMetadata returns common.compilation=null.
         track.compilation = None;
@@ -1392,27 +1375,13 @@ fn id3_user_text_values_at(data: &[u8], start: usize, wanted: &str) -> Vec<Strin
         if id == b"TXXX" {
             if let Some((description, value)) = decode_txxx(&data[body_start..body_end]) {
                 if description.eq_ignore_ascii_case(wanted) {
-                    values.extend(split_list_values(&value));
+                    values.extend(split_list(&value));
                 }
             }
         }
         offset = body_end;
     }
     values
-}
-
-pub(crate) fn plural_list_description(description: &str) -> Option<&'static str> {
-    ["ARTISTS", "ALBUMARTISTS", "REMIXER"]
-        .into_iter()
-        .find(|key| key.eq_ignore_ascii_case(description))
-}
-
-pub(crate) fn split_list_values(text: &str) -> Vec<String> {
-    text.split([';', '\0'])
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .collect()
 }
 
 pub(super) fn syncsafe_u32(bytes: &[u8]) -> Option<u32> {
@@ -1520,9 +1489,8 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
         album: first_comment(&comments, "ALBUM"),
         album_artist: album_artist.clone(),
         album_artists: album_artist.into_iter().collect(),
-        remixers: comments
-            .get("REMIXER")
-            .or_else(|| comments.get("MIXARTIST"))
+        remixers: plural_tags::REMIXERS
+            .values_in(&comments)
             .cloned()
             .unwrap_or_default(),
         track_number: parse_number_pair(
@@ -2083,20 +2051,18 @@ fn read_flac_fallback(path: &Path, size_bytes: u64) -> Result<Option<TrackData>,
         path: path.to_string_lossy().into_owned(),
         title,
         artist: first_comment(&comments, "ARTIST"),
-        artists: comments
-            .get("ARTISTS")
+        artists: plural_tags::ARTISTS
+            .values_in(&comments)
             .cloned()
             .unwrap_or_else(|| comments.get("ARTIST").cloned().unwrap_or_default()),
         album: first_comment(&comments, "ALBUM"),
         album_artist: album_artist.clone(),
-        album_artists: comments
-            .get("ALBUMARTISTS")
-            .or_else(|| comments.get("ALBUM ARTISTS"))
+        album_artists: plural_tags::ALBUM_ARTISTS
+            .values_in(&comments)
             .cloned()
             .unwrap_or_else(|| album_artist.into_iter().collect()),
-        remixers: comments
-            .get("REMIXER")
-            .or_else(|| comments.get("MIXARTIST"))
+        remixers: plural_tags::REMIXERS
+            .values_in(&comments)
             .cloned()
             .unwrap_or_default(),
         track_number: track.0,
@@ -2364,9 +2330,8 @@ fn ape_track_from_parts(
         album: first_tag(&tags, "ALBUM"),
         album_artist: album_artist.clone(),
         album_artists: album_artist.into_iter().collect(),
-        remixers: tags
-            .get("REMIXER")
-            .or_else(|| tags.get("MIXARTIST"))
+        remixers: plural_tags::REMIXERS
+            .values_in(&tags)
             .cloned()
             .unwrap_or_default(),
         track_number: track.0,
