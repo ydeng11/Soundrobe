@@ -2,7 +2,9 @@
 //! format's pure writer passes differential and payload-safety tests.
 
 use crate::commands::lyrics::{is_lyrics_alias, LyricsDocument};
-use crate::commands::plural_tags::{self, split_list, PluralTag, LIST_SEPARATOR, PLURAL_TAGS};
+use crate::commands::plural_tags::{
+    self, split_list, PluralTag, GENRE_SEPARATOR, LIST_SEPARATOR, PLURAL_TAGS,
+};
 use crate::commands::tracks::{
     id3_user_text_values, read_track_metadata, strip_wav_padding, unreadable_track_data, TrackData,
 };
@@ -3716,7 +3718,7 @@ fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Resu
     }
     apply_year(tag, &patch.year, use_id3v23);
     apply_text_frame(tag, "TCOM", &patch.composer);
-    apply_genre_frame(tag, &patch.genre);
+    apply_genre_frame(tag, &patch.genre, use_id3v23);
     match &patch.comment {
         Patch::Omitted => {}
         Patch::Null => tag.remove_comment(),
@@ -3804,15 +3806,28 @@ fn apply_text_frame(tag: &mut Id3v2Tag, id: &'static str, patch: &Patch<String>)
     }
 }
 
-/// TCON holds one NUL-separated string; lofty rewrites it to the "(Pop)Rock"
-/// refinement form when the tag is saved as ID3v2.3.
-fn apply_genre_frame(tag: &mut Id3v2Tag, patch: &Patch<String>) {
+/// ID3v2.4 TCON holds the genres NUL-separated. Lofty saves a NUL list in
+/// ID3v2.3 as the refinement form "(Pop)Rock", and TagLib (Navidrome) drops a
+/// non-numeric "(Pop)", so v2.3 carries one "; "-joined value instead, which
+/// Navidrome's default ";" genre split reads. That includes a list already in
+/// the tag when an unrelated edit (lyrics) moves the file to v2.3.
+fn apply_genre_frame(tag: &mut Id3v2Tag, patch: &Patch<String>, use_id3v23: bool) {
+    let separator = if use_id3v23 { GENRE_SEPARATOR } else { LIST_SEPARATOR };
     match patch {
         Patch::Value(value) => apply_text_frame(
             tag,
             "TCON",
-            &Patch::Value(split_list(value).join(LIST_SEPARATOR)),
+            &Patch::Value(split_list(value).join(separator)),
         ),
+        Patch::Omitted if use_id3v23 => {
+            let stored = tag.get_text(&frame_id("TCON"));
+            if let Some(joined) = stored
+                .filter(|text| text.contains('\0'))
+                .map(|list| split_list(list).join(GENRE_SEPARATOR))
+            {
+                apply_text_frame(tag, "TCON", &Patch::Value(joined));
+            }
+        }
         other => apply_text_frame(tag, "TCON", other),
     }
 }
@@ -8999,7 +9014,7 @@ mod tests {
     }
 
     #[test]
-    fn mp3_tcon_holds_nul_separated_genres_in_v24_and_refinement_form_in_v23() {
+    fn mp3_tcon_holds_nul_separated_genres_in_v24_and_one_joined_value_in_v23() {
         let (root, path) = copy_valid_mpeg_fixture();
         write_mp3_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
         assert_eq!(read_id3v2(&path).unwrap().get_text(&frame_id("TCON")), Some("Pop\0Rock"));
@@ -9007,18 +9022,83 @@ mod tests {
             read_track_metadata(&path).unwrap().genre.as_deref(),
             Some("Pop; Rock")
         );
-        // Lyrics force ID3v2.3, which cannot carry NUL-separated text; lofty
-        // writes the v2.3 refinement form "(Jazz)Blues" that it reads back as two.
+        // Lyrics force ID3v2.3. Lofty would turn a NUL list into the refinement
+        // form "(Jazz)Blues", and TagLib (Navidrome) drops a non-numeric "(Jazz)",
+        // so v2.3 carries one "; "-joined value that Navidrome's default ";" split reads.
         let patch: TrackPatch = serde_json::from_value(
             serde_json::json!({"genre": "Jazz; Blues", "lyrics": "la la"}),
         )
         .unwrap();
         write_mp3_atomic(&path, &patch).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"ID3\x03");
+        assert_eq!(v23_tcon_text(&bytes), "Jazz; Blues");
         assert_eq!(
             read_track_metadata(&path).unwrap().genre.as_deref(),
             Some("Jazz; Blues")
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn adding_lyrics_keeps_every_existing_genre_readable_by_navidrome() {
+        let (root, path) = copy_valid_mpeg_fixture();
+        write_mp3_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        let lyrics_only: TrackPatch =
+            serde_json::from_value(serde_json::json!({"lyrics": "la la"})).unwrap();
+        write_mp3_atomic(&path, &lyrics_only).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"ID3\x03");
+        assert_eq!(v23_tcon_text(&bytes), "Pop; Rock");
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Pop; Rock")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_v23_numeric_genre_references_stay_readable_after_an_unrelated_edit() {
+        // "(13)(17)" is ID3v1 Pop and Rock; TagLib maps the numbers to names.
+        let (root, path) = copy_valid_mpeg_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            frame_id("TCON"),
+            TextEncoding::Latin1,
+            "13\u{0}17".to_string(),
+        )));
+        tag.save_to_path(&path, WriteOptions::new().use_id3v23(true)).unwrap();
+        let before = v23_tcon_text(&fs::read(&path).unwrap());
+        let lyrics_only: TrackPatch =
+            serde_json::from_value(serde_json::json!({"lyrics": "la la"})).unwrap();
+        write_mp3_atomic(&path, &lyrics_only).unwrap();
+        let after = v23_tcon_text(&fs::read(&path).unwrap());
+        assert!(
+            after == before || after == "Pop; Rock",
+            "legacy {before:?} became {after:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The TCON text exactly as an ID3v2.3 reader such as TagLib sees it:
+    /// 10-byte frame header (plain big-endian size), encoding byte, then
+    /// Latin-1 or BOM-prefixed UTF-16LE text.
+    fn v23_tcon_text(bytes: &[u8]) -> String {
+        let at = bytes.windows(4).position(|w| w == b"TCON").unwrap();
+        let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        let body = &bytes[at + 10..at + 10 + size];
+        match body[0] {
+            0 => body[1..].iter().map(|&b| char::from(b)).collect(),
+            1 => {
+                assert_eq!(&body[1..3], [0xFF, 0xFE], "UTF-16LE BOM");
+                let units: Vec<u16> = body[3..]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect();
+                String::from_utf16(&units).unwrap()
+            }
+            other => panic!("unexpected ID3v2.3 text encoding {other}"),
+        }
     }
 
     #[test]
