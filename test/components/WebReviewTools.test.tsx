@@ -194,6 +194,8 @@ describe("albums the service left needing review", () => {
     const queue = await screen.findByTestId("review-queue");
     expect((queue as HTMLDetailsElement).open).toBe(false);
     fireEvent.click(screen.getByTestId("review-queue-summary"));
+    // One name for one action: the queue and the open album both say Mark done.
+    expect(screen.getByTestId(`review-acknowledge-${ALBUM}`).textContent).toBe("Mark done");
     fireEvent.click(screen.getByTestId(`review-acknowledge-${ALBUM}`));
     await waitFor(() => expect(markReviewed).toHaveBeenCalledWith(ALBUM));
     await waitFor(() => expect(screen.queryByTestId("review-banner")).toBeNull());

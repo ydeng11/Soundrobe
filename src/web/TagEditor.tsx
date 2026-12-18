@@ -10,10 +10,13 @@
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
 import { fileNameOf } from "./columns";
+import { DetailsTip } from "./ReleaseReview";
+import type { TrackReview } from "./review";
 import {
   FIELD_LABEL,
   REQUIRED_FIELDS,
   SHARED_FIELDS,
+  listWords,
   otherArtists,
   readKeyField,
   type KeyField,
@@ -26,6 +29,8 @@ export interface TagEditorProps {
   /** Tracks whose values are offered as suggestions, usually the open album. */
   suggestionTracks: readonly TrackData[];
   drafts: TagDraftState;
+  /** Tracks in an album under review, by path: the tags their reason concerns are highlighted. */
+  reviews?: ReadonlyMap<string, TrackReview>;
   /** True when a lyrics sidecar sits next to the track; omit when unknown. */
   hasLrc?: boolean;
   /** Opens More tags for the selection, optionally focused on one tag. */
@@ -46,13 +51,12 @@ const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const listWords = (words: string[]) =>
-  words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 
 export function TagEditor({
   tracks,
   suggestionTracks,
   drafts,
+  reviews,
   hasLrc,
   onMoreTags,
   onStep,
@@ -127,17 +131,27 @@ export function TagEditor({
     const current = single ? drafts.value(single.path, key) : state!.value;
     const touched = tracks.some((track) => drafts.drafts[track.path]?.[key] !== undefined);
     const missing = Boolean(single) && REQUIRED_FIELDS.includes(key) && !current.trim();
+    // One reasoning per album under review among the selection, for this tag.
+    const reviewNotes = [...new Set(tracks.flatMap((track) => {
+      const review = reviews?.get(track.path);
+      return review?.fields.includes(key) ? [review.note] : [];
+    }))];
     const id = `${uid}-${key}`;
     return (
       <div className={`sr-tags__field ${className}`}>
         <div className="sr-tags__label">
           <label htmlFor={id}>{FIELD_LABEL[key]}</label>
           {extra}
+          {reviewNotes.length > 0 && (
+            <DetailsTip label="Why?" srLabel={`${FIELD_LABEL[key]} needs review`}>
+              {reviewNotes.map((note) => <span key={note}>{note}</span>)}
+            </DetailsTip>
+          )}
         </div>
         <div className="sr-tags__control">
           <input
             id={id}
-            className={`sr-tags__input${touched ? " is-draft" : ""}${missing ? " is-missing" : ""}`}
+            className={`sr-tags__input${touched ? " is-draft" : ""}${missing ? " is-missing" : ""}${reviewNotes.length > 0 ? " is-review" : ""}`}
             data-field={key}
             value={current}
             placeholder={state?.mixed ? "Mixed values" : missing ? "Missing" : undefined}

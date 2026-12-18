@@ -1935,11 +1935,12 @@
   flex-wrap: wrap;
   gap: var(--sr-header-inset);
 }
-.sr-log-source {
+.sr-log-source, .sr-auto-refresh {
   display: flex;
   align-items: center;
   gap: var(--sr-header-inset);
 }
+.sr-auto-refresh > span { white-space: nowrap; }
 /* Document pages scroll under the fixed header; Workspace keeps its table pane. */
 .sr-main--monitoring, .sr-main--staging, .sr-main--settings {
   overflow-x: hidden;
@@ -2053,6 +2054,11 @@
     gap: var(--sr-header-inset);
     padding: var(--sr-space-6) var(--sr-header-inset);
   }
+  /* The rail is one column of peers: "On", "in 10h 50m" and 218 share a size. */
+  .sr-monitoring__rail .sr-summary__value {
+    font-size: var(--sr-fs-lg);
+    line-height: var(--sr-lh-tight);
+  }
 }
 
 .sr-sources {
@@ -2105,6 +2111,18 @@
 .sr-table--workspace :is(.sr-track-number, .sr-track-time) { font-variant-numeric: tabular-nums; }
 .sr-table--workspace .is-selected :is(small, .sr-track-number) { color: var(--sr-selected-text); }
 .sr-table--workspace tr:not(.is-selected):hover td { background: var(--sr-hover); }
+/* A cell the album's review asks about: tinted, and underlined so the mark
+   survives the hover and selected fills that replace the tint. The underline
+   is warning text on light fills (4.6:1 on the tint, 4.1:1 on hover) and the
+   brighter warning on the dark selected fill (4.4:1). */
+.sr-table--workspace td.sr-cell--review {
+  background: var(--sr-warning-soft);
+  box-shadow: inset 0 -2px var(--sr-warning-text);
+}
+.sr-table--workspace .is-selected td.sr-cell--review { box-shadow: inset 0 -2px var(--sr-warning); }
+.sr-table--workspace .is-selected .sr-cell--name.sr-cell--review {
+  box-shadow: inset var(--sr-space-4) 0 var(--sr-secondary), inset 0 -2px var(--sr-warning);
+}
 .sr-table--workspace tr:not(.is-selected):hover :is(small, .sr-track-number, .sr-track-time) { color: var(--sr-text); }
 .sr-table--workspace .is-selected .sr-cell--name { box-shadow: inset var(--sr-space-4) 0 var(--sr-secondary); }
 .sr-table--workspace .is-selected .sr-cell--name strong::before { content: "▸"; margin-inline-end: var(--sr-space-4); }
@@ -2253,6 +2271,32 @@
 }
 .sr-album-hero__facts { color: var(--sr-text-muted); font-size: var(--sr-fs-body); line-height: var(--sr-lh-base); }
 .sr-album-hero__actions { margin-top: var(--sr-header-inset); }
+/* Why an album waits for review, under its facts: the reason, the tags to
+   check, and a way to close it. On the surface, not the warning tint, so the
+   Review badge inside keeps its own contrast (4.6:1, not 4.2:1 on a tint). */
+.sr-album-review {
+  display: grid;
+  justify-items: start;
+  gap: var(--sr-space-6);
+  max-width: 64ch;
+  margin-top: var(--sr-space-10);
+  padding: var(--sr-space-10) var(--sr-space-12);
+  border: 1px solid var(--sr-border);
+  border-inline-start: 3px solid var(--sr-warning-text);
+  border-radius: var(--sr-radius-xs);
+  background: var(--sr-surface);
+  color: var(--sr-text);
+  font-size: var(--sr-fs-xs);
+  line-height: var(--sr-lh-base);
+}
+.sr-album-review p { margin: 0; }
+.sr-album-review__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sr-space-6);
+}
+.sr-album-review__head .sr-release-group { font-size: var(--sr-fs-xs); font-weight: var(--sr-fw-semibold); }
 .sr-album-hero__actions [data-testid="tools-search"] {
   background: var(--sr-primary);
   color: var(--sr-text);
@@ -2493,7 +2537,8 @@
   .sr-page-header { flex-wrap: wrap; }
   .sr-page-heading { flex: 1 1 100%; }
   .sr-page-header .sr-section__title { font-size: var(--sr-fs-hero-mobile); }
-  .sr-page-actions { margin-left: auto; }
+  /* The full row, so the actions wrap instead of running off the right edge. */
+  .sr-page-actions { flex: 1 1 100%; }
   .sr-main--monitoring .sr-toolbar { flex-wrap: wrap; }
 
   .sr-table--releases .sr-release-state { width: 22%; }
@@ -2772,7 +2817,9 @@
   background: linear-gradient(var(--sr-primary-soft), var(--sr-primary-soft)), var(--sr-surface);
 }
 
-.sr-tags__input.is-missing {
+/* A tag the album's review asks about looks like a missing one until it is edited. */
+.sr-tags__input.is-missing,
+.sr-tags__input.is-review:not(.is-draft) {
   border: 1px solid var(--sr-warning);
   background: linear-gradient(var(--sr-warning-soft), var(--sr-warning-soft)), var(--sr-surface);
 }

@@ -16,7 +16,6 @@
  */
 
 import React from "react";
-import { OperationLogView } from "./OperationLogView";
 import { TechnicalRow } from "./TechnicalRow";
 import { albumNameOf } from "./review";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
@@ -33,7 +32,6 @@ import {
   describeCron,
   describeMove,
   describeRunItemReason,
-  runFileCoverage,
   runEvidenceLines,
   describeRunItems,
   facetCounts,
@@ -55,6 +53,7 @@ import {
   markMonitoringReleaseReviewed,
   moveMonitoringFolders,
   loadMonitoringReleaseEvidence,
+  loadMonitoringRunEvidence,
   planMonitoringFolders,
   readMonitoringLog,
   retryFailedBackgroundTagging,
@@ -76,7 +75,7 @@ import {
 import type { MonitoringLog } from "../shared/web-adapter";
 
 function RunSummary({ run }: { run: BackgroundRun }) {
-  const coverage = runFileCoverage(run);
+  const coverage = run.fileCoverage;
   return (
     <>
       {run.message || "—"}
@@ -118,8 +117,9 @@ export interface MonitoringViewProps {
   moveFolders?: (path: string, plan: FolderPlan) => Promise<unknown>;
   /** Mark an album as having no catalogue release; `null` takes the mark off. */
   markRelease?: (path: string, mark: ReleaseMark | null) => Promise<unknown>;
-  /** The operation log is a tab of this view rather than a destination. */
-  loadTasks?: () => Promise<WebTask[]>;
+  /** The evidence one run kept for one release, read when it is opened. */
+  loadRunEvidence?: (runId: string, path: string) => Promise<{ evidence: AutoTagEvidence | null }>;
+  /** Stops a run in progress. */
   cancelTask?: (taskId: string) => Promise<unknown>;
   /**
    * Opens an album in the Workspace. Monitoring's job is to say what needs
@@ -128,8 +128,12 @@ export interface MonitoringViewProps {
   onOpenAlbum?: (path: string) => void;
   /** Reads and writes the album the Edit tags dialog opens. Defaults to `window.api`. */
   api?: AlbumEditDialogProps["api"];
-  onOpenSettings?: () => void;
-  /** Poll interval; 0 disables polling (used by tests). */
+  /** Opens the schedule editor. */
+  onEditSchedule?: () => void;
+  /**
+   * Auto refresh interval in place of the operator's stored choice; 0 turns it
+   * off. Tests pass it so a render never starts a timer they did not ask for.
+   */
   refreshMs?: number;
   /** Countdown tick; 0 disables it (used by tests). */
   tickMs?: number;
@@ -150,14 +154,36 @@ const REVIEW_ACTION_TESTID: Record<ReviewAction, string> = {
   done: "review",
 };
 
-type MonitoringTab = "overview" | "releases" | "operations" | "logs";
+type MonitoringTab = "overview" | "releases" | "logs";
 
 const TABS: Array<{ id: MonitoringTab; label: string }> = [
   { id: "overview", label: "Overview" },
   { id: "releases", label: "Releases" },
-  { id: "operations", label: "Operations" },
   { id: "logs", label: "Logs" },
 ];
+
+/** The operator's auto refresh choice, kept in this browser. */
+const AUTO_REFRESH_KEY = "soundrobe.web.monitoring.autoRefreshMs";
+const AUTO_REFRESH_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: "Off" },
+  { value: 15_000, label: "Every 15 seconds" },
+  { value: 30_000, label: "Every 30 seconds" },
+  { value: 60_000, label: "Every minute" },
+  { value: 300_000, label: "Every 5 minutes" },
+];
+const DEFAULT_AUTO_REFRESH_MS = 30_000;
+
+function loadAutoRefreshMs(): number {
+  try {
+    const stored = window.localStorage.getItem(AUTO_REFRESH_KEY);
+    const value = Number(stored);
+    return stored !== null && AUTO_REFRESH_OPTIONS.some((option) => option.value === value)
+      ? value
+      : DEFAULT_AUTO_REFRESH_MS;
+  } catch {
+    return DEFAULT_AUTO_REFRESH_MS;
+  }
+}
 
 /** How many release rows are rendered before "Show more". */
 const RELEASE_PAGE = 50;
@@ -209,7 +235,7 @@ const defaultPlanFolders = (path: string) => planMonitoringFolders(path);
 const defaultMoveFolders = (path: string, plan: FolderPlan) => moveMonitoringFolders(path, plan);
 const defaultMarkRelease = (path: string, mark: ReleaseMark | null) =>
   markMonitoringRelease(path, mark);
-const defaultLoadTasks = () => import("../shared/web-adapter").then((m) => m.listWebTasks());
+const defaultLoadRunEvidence = (runId: string, path: string) => loadMonitoringRunEvidence(runId, path);
 const defaultCancelTask = (taskId: string) => window.api.cancelTask(taskId);
 
 /** The folders a fix would move, read when the fix is opened. */
@@ -385,14 +411,15 @@ export function MonitoringView({
   planFolders = defaultPlanFolders,
   moveFolders = defaultMoveFolders,
   markRelease = defaultMarkRelease,
-  loadTasks = defaultLoadTasks,
+  loadRunEvidence = defaultLoadRunEvidence,
   cancelTask = defaultCancelTask,
   onOpenAlbum,
   api = window.api,
-  onOpenSettings,
-  refreshMs = 5000,
+  onEditSchedule,
+  refreshMs: refreshMsOverride,
   tickMs = 1000,
 }: MonitoringViewProps) {
+  const [refreshMs, setRefreshMs] = React.useState(() => refreshMsOverride ?? loadAutoRefreshMs());
   const [editingPath, setEditingPath] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<MonitoringStatus | null>(null);
   const [releases, setReleases] = React.useState<MonitoredRelease[]>([]);
@@ -403,6 +430,7 @@ export function MonitoringView({
   /** The release whose fixes are open; one at a time, so an approval is never ambiguous. */
   const [resolvingPath, setResolvingPath] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<{ message: string; failed?: boolean } | null>(null);
+  /** Shown only for the first load and a refresh the operator asked for. */
   const [refreshing, setRefreshing] = React.useState(true);
   const refreshRequest = React.useRef(0);
   const refreshInFlight = React.useRef(false);
@@ -431,10 +459,11 @@ export function MonitoringView({
     return () => media.removeEventListener("change", update);
   }, []);
 
-  const refresh = React.useCallback(async () => {
+  /** A quiet refresh is an automatic one: it updates the data and nothing else. */
+  const refresh = React.useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
     const request = ++refreshRequest.current;
     refreshInFlight.current = true;
-    setRefreshing(true);
+    if (!quiet) setRefreshing(true);
     try {
       const [next, monitored] = await Promise.all([loadStatus(), loadReleases()]);
       if (request !== refreshRequest.current) return;
@@ -459,10 +488,7 @@ export function MonitoringView({
     void refresh();
   }, [refresh]);
 
-  /**
-   * Poll only while the tab is actually being looked at. A background tab
-   * polling a library-sized payload every five seconds is waste nobody sees.
-   */
+  /** Poll only while the tab is actually being looked at. */
   const tabIsHidden = React.useCallback(
     () => typeof document !== "undefined" && document.visibilityState === "hidden",
     [],
@@ -472,7 +498,7 @@ export function MonitoringView({
     if (refreshMs <= 0) return undefined;
     const timer = window.setInterval(() => {
       if (tabIsHidden() || refreshInFlight.current) return;
-      void refresh();
+      void refresh({ quiet: true });
     }, refreshMs);
     return () => window.clearInterval(timer);
   }, [refresh, refreshMs, tabIsHidden]);
@@ -485,10 +511,12 @@ export function MonitoringView({
   }, [tickMs]);
 
   const loadLog = React.useCallback(
-    async (nextSource: MonitoringLogSource, lines: number) => {
+    async (nextSource: MonitoringLogSource, lines: number, quiet = false) => {
       const request = ++logRequest.current;
-      setLogLoading(true);
-      setLogError(null);
+      if (!quiet) {
+        setLogLoading(true);
+        setLogError(null);
+      }
       try {
         const next = await readLog(nextSource, lines);
         if (request === logRequest.current) setLog(next);
@@ -520,7 +548,7 @@ export function MonitoringView({
     if (!logLive) return undefined;
     const timer = window.setInterval(() => {
       if (tabIsHidden()) return;
-      void loadLog(source, LOG_PAGE);
+      void loadLog(source, LOG_PAGE, true);
     }, refreshMs);
     return () => window.clearInterval(timer);
   }, [loadLog, source, logLive, refreshMs, tabIsHidden]);
@@ -539,6 +567,32 @@ export function MonitoringView({
       setBusy(false);
     }
   }, [refresh, runNow]);
+
+  const handleCancel = React.useCallback(
+    async (taskId: string) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        await cancelTask(taskId);
+        setNotice({ message: "Tagging cancelled. Albums already written keep their tags." });
+        await refresh();
+      } catch (reason) {
+        setNotice({ message: reason instanceof Error ? reason.message : String(reason), failed: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [cancelTask, refresh],
+  );
+
+  const handleAutoRefresh = (value: number) => {
+    setRefreshMs(value);
+    try {
+      window.localStorage.setItem(AUTO_REFRESH_KEY, String(value));
+    } catch {
+      // A browser that refuses storage still honours the choice for this visit.
+    }
+  };
 
   const handleRetryFailed = React.useCallback(
     async (runId: string) => {
@@ -701,6 +755,22 @@ export function MonitoringView({
               Updated {relativeTime(lastUpdated.toISOString(), clock)}
             </span>
           )}
+          <label className="sr-auto-refresh" htmlFor="monitoring-auto-refresh">
+            <span className="sr-freshness">Auto refresh</span>
+            <select
+              id="monitoring-auto-refresh"
+              className="sr-input"
+              value={refreshMs}
+              data-testid="monitoring-auto-refresh"
+              onChange={(event) => handleAutoRefresh(Number(event.target.value))}
+            >
+              {AUTO_REFRESH_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             className="sr-btn sr-btn--primary"
@@ -788,7 +858,7 @@ export function MonitoringView({
               testId="monitoring-tile-running"
               label="Running now"
               value={running.length}
-              onClick={() => setTab("operations")}
+              onClick={() => setTab("overview")}
             />
           )}
           {facets.map((facet) => (
@@ -816,9 +886,9 @@ export function MonitoringView({
             <div className="sr-toolbar">
               <h3 className="sr-section__title">Schedule</h3>
               <div className="sr-header__spacer" />
-              {onOpenSettings && (
-                <button type="button" className="sr-btn" onClick={onOpenSettings}>
-                  Edit in Settings
+              {onEditSchedule && (
+                <button type="button" className="sr-btn" onClick={onEditSchedule}>
+                  Edit schedule
                 </button>
               )}
             </div>
@@ -872,6 +942,7 @@ export function MonitoringView({
                       <th scope="col">Trigger</th>
                       <th scope="col">Progress</th>
                       <th scope="col">Step</th>
+                      <th scope="col">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -882,6 +953,17 @@ export function MonitoringView({
                           <Progress task={task} />
                         </td>
                         <td className="sr-cell--muted">{task.message || "—"}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="sr-btn"
+                            disabled={busy}
+                            data-testid={`monitoring-cancel-${task.taskId}`}
+                            onClick={() => void handleCancel(task.taskId)}
+                          >
+                            Cancel
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -959,6 +1041,7 @@ export function MonitoringView({
                               <RunLedger
                                 run={run}
                                 busy={busy}
+                                loadRunEvidence={loadRunEvidence}
                                 onRetry={handleRetryFailed}
                                 onOpenAlbum={onOpenAlbum}
                               />
@@ -1214,16 +1297,6 @@ export function MonitoringView({
         </div>
       )}
 
-      {tab === "operations" && (
-        <div
-          role="tabpanel"
-          id="monitoring-panel-operations"
-          aria-labelledby="monitoring-tab-operations"
-        >
-          <OperationLogView loadTasks={loadTasks} cancelTask={cancelTask} />
-        </div>
-      )}
-
       {tab === "logs" && (
         <div role="tabpanel" id="monitoring-panel-logs" aria-labelledby="monitoring-tab-logs">
           <section className="sr-section" data-testid="monitoring-logs">
@@ -1403,14 +1476,39 @@ function Tile({
  * The counts above say a run failed; this says which releases it failed on and
  * why, and offers the one action that follows from knowing: run those again.
  */
-function RunEvidence({ item }: { item: BackgroundRun["items"][number] }) {
+function RunEvidence({
+  runId,
+  item,
+  loadRunEvidence,
+}: {
+  runId: string;
+  item: BackgroundRun["items"][number];
+  loadRunEvidence: NonNullable<MonitoringViewProps["loadRunEvidence"]>;
+}) {
   const [expanded, setExpanded] = React.useState(false);
+  const [lines, setLines] = React.useState<string[] | { error: string } | null>(null);
+  const toggle = () => {
+    setExpanded(!expanded);
+    if (expanded || (lines && !("error" in lines))) return;
+    setLines(null);
+    loadRunEvidence(runId, item.path).then(
+      ({ evidence }) => setLines(runEvidenceLines({ ...item, evidence: evidence ?? undefined })),
+      (reason) => setLines({ error: reason instanceof Error ? reason.message : String(reason) }),
+    );
+  };
   return (
     <div className="sr-run-evidence">
-      <button type="button" className="sr-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <button type="button" className="sr-btn" aria-expanded={expanded} onClick={toggle}>
         {expanded ? "Hide evidence" : "Show evidence"}
       </button>
-      {expanded && <ul>{runEvidenceLines(item).map((line, index) => <li key={index}>{line}</li>)}</ul>}
+      {expanded &&
+        (lines === null ? (
+          <p>Loading evidence…</p>
+        ) : "error" in lines ? (
+          <p>Could not load the evidence: {lines.error}</p>
+        ) : (
+          <ul>{lines.map((line, index) => <li key={index}>{line}</li>)}</ul>
+        ))}
     </div>
   );
 }
@@ -1418,11 +1516,13 @@ function RunEvidence({ item }: { item: BackgroundRun["items"][number] }) {
 function RunLedger({
   run,
   busy,
+  loadRunEvidence,
   onRetry,
   onOpenAlbum,
 }: {
   run: BackgroundRun;
   busy: boolean;
+  loadRunEvidence: NonNullable<MonitoringViewProps["loadRunEvidence"]>;
   onRetry: (runId: string) => void;
   onOpenAlbum?: (path: string) => void;
 }) {
@@ -1471,7 +1571,7 @@ function RunLedger({
               </td>
               <td className="sr-cell--muted">
                 {describeRunItemReason(item)}
-                <RunEvidence item={item} />
+                <RunEvidence runId={run.id} item={item} loadRunEvidence={loadRunEvidence} />
               </td>
               {onOpenAlbum && (
                 <td>

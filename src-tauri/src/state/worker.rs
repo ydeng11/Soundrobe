@@ -1195,6 +1195,24 @@ impl WorkerStore {
             .collect()
     }
 
+    /// The releases each run kept evidence for, without reading the evidence.
+    pub fn evidence_paths_by_run(&self) -> Result<HashMap<String, Vec<String>>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut statement = connection
+            .prepare("SELECT run_id, path FROM worker_evidence ORDER BY run_id, path")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|error| error.to_string())?;
+        let mut paths: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (run_id, path) = row.map_err(|error| error.to_string())?;
+            paths.entry(run_id).or_default().push(path);
+        }
+        Ok(paths)
+    }
+
     pub fn evidence(&self, path: &Path, run_id: &str) -> Result<Option<serde_json::Value>, String> {
         let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
         let connection = guard.as_ref().ok_or("worker state not initialized")?;

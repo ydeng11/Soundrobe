@@ -1121,7 +1121,7 @@ tokens, and `columns.ts` widths are unchanged.
 | --- | --- | --- | --- |
 | Track row height | `--sr-row-h: 73px` | `--sr-album-row-h: 53px` | Workspace table only; the selected album-focused direction fits more tracks above the editor. Other tables retain the shared row height. |
 | Mobile artwork | — | `88px` | Keeps album identity visible beside the compact hero at narrow widths. |
-| Review list height | — | `264px` maximum | Bounds the expanded disclosure while preserving each Open and Acknowledge control. |
+| Review list height | — | `264px` maximum | Bounds the expanded disclosure while preserving each Open album and Mark done control. |
 | Editor dock height | — | `248px` maximum | Keeps the music table visible; the mobile Apply and Cancel row stays docked while editor fields scroll. |
 
 At the selected folder row, the reference-derived warning tint with warning text
@@ -1200,3 +1200,21 @@ columns. An existing setting can hide the track inspector.
 This extends the workspace's navigation pattern to the existing views in sections 27 and 28. At desktop widths, Monitoring and Settings use a left rail capped at 256px and 26% of the page. The right pane shows one active view. At 900px and below, navigation returns to the top of the page.
 
 Tag sources uses two equal columns within the shared 1120px document width on desktop and a single column on mobile. The previous one-column document was capped at 880px. The layout uses existing colour, type, focus, and control tokens.
+
+## 31. Monitoring rail, refresh and run controls (2026-12-18)
+
+Requested explicitly. Each change reverses or narrows an earlier decision, so it is
+recorded here.
+
+| Area | Before | After | Why |
+| --- | --- | --- | --- |
+| Rail count size (desktop) | Counts at `--sr-fs-title` (36px), text values at `--sr-fs-lg` (15px) | Every rail value at `--sr-fs-lg` (15px), weight 800 | One column of peers read as two sizes |
+| Operations tab | A fourth Monitoring tab (section 22's consolidation) | Removed | Running now and Recent runs show the same runs; Cancel moved to Running now |
+| Schedule button | **Edit in Settings**, opening the first Settings group | **Edit schedule**, opening Settings → Automation | The old label promised the schedule and delivered another page |
+| Auto refresh | Every 5 s, flipping Refresh to "Refreshing…" each time | Every 30 s by default, choosable, silent | The page is mostly history; the flicker read as a reload |
+
+Measured on a copy of a 50-run, 2,621-release history (debug build): `monitoring:status`
+fell from 54.7 MB and 4.5 s to 442 KB and 26 ms, because it no longer carries each
+release's evidence; the run ledger reads that evidence when **Show evidence** is
+pressed. From a click on Monitoring to the schedule and counts on screen took 72–105 ms.
+No colour token changed.

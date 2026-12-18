@@ -784,3 +784,83 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     });
   });
 });
+
+describe("WorkspaceView review reasons", () => {
+  const reviewed = (reason: string) => () =>
+    Promise.resolve({ releases: [{ path: ALBUM, status: "needs_review" as const, reason }] });
+
+  async function openAlbum(loadReleases: () => Promise<{ releases: { path: string; status: "needs_review"; reason: string }[] }>, extra: Record<string, unknown> = {}) {
+    const tracks = [makeTrack(`${ALBUM}/01.flac`, "One"), makeTrack(`${ALBUM}/02.flac`, "Two")];
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, { [ALBUM]: tracks });
+    render(<WorkspaceView api={asApi(api)} loadReleases={loadReleases} reviewRefreshMs={0} {...extra} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    fireEvent.click(await within(treeOf()).findByRole("button", { name: /^2024 Album/ }));
+    await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
+    return api;
+  }
+
+  it("says why the open album waits for review and which tags to check", async () => {
+    await openAlbum(reviewed("ai_fallback"));
+
+    const reasons = await screen.findByTestId("album-review");
+    // The group in plain words, the tagger's own reason, and the tags it concerns.
+    expect(reasons.textContent).toContain("AI guessed the tags. Check them");
+    expect(reasons.textContent).toContain("AI-suggested values need review");
+    expect(reasons.textContent).toContain("Check Title, Artist, Album artist, Album and Genre");
+  });
+
+  it("counts every track of an album under review as needing attention, even with no blank tag", async () => {
+    // Both tracks carry every required tag, so only the review puts them in the filter.
+    await openAlbum(reviewed("provider_retry_exhausted"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Needs attention (2)" }));
+    expect(screen.getAllByTestId("workspace-row")).toHaveLength(2);
+  });
+
+  it("highlights only the tags the reason concerns, with the reasoning on hover and focus", async () => {
+    await openAlbum(reviewed("ai_genre_fill"));
+
+    await screen.findByTestId("album-review");
+    const [row] = screen.getAllByTestId("workspace-row");
+    const genre = row.querySelector<HTMLElement>('td[data-column="genres"]')!;
+    expect(genre.classList.contains("sr-cell--review")).toBe(true);
+    expect(genre.title).toContain("The AI filled in a missing genre");
+    // The title shows in the file-name cell while the Title column is hidden; a genre fill leaves it alone.
+    expect(row.querySelector('td[data-column="fileName"]')?.classList.contains("sr-cell--review")).toBe(false);
+
+    fireEvent.click(within(row).getByRole("button", { name: "01.flac" }));
+    expect(screen.getByLabelText("Genre").classList.contains("is-review")).toBe(true);
+    expect(screen.getByLabelText("Title").classList.contains("is-review")).toBe(false);
+    const why = screen.getByRole("button", { name: "Why? Genre needs review" });
+    fireEvent.focus(why);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("The AI filled in a missing genre");
+    expect(tip.textContent).toContain("Accept them if they are right");
+  });
+
+  it("counts only the album under review when an artist lists several", async () => {
+    const other = `${ARTIST}/2025 Other`;
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album", "2025 Other"] },
+      { [ALBUM]: [makeTrack(`${ALBUM}/01.flac`, "One")], [other]: [makeTrack(`${other}/01.flac`, "Other")] },
+    );
+    render(<WorkspaceView api={asApi(api)} loadReleases={reviewed("ai_fallback")} reviewRefreshMs={0} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+
+    expect(await screen.findByRole("button", { name: "Needs attention (1)" })).toBeTruthy();
+  });
+
+  it("closes the review from the album and takes its tracks out of Needs attention", async () => {
+    const markReviewed = vi.fn().mockResolvedValue({});
+    await openAlbum(reviewed("ai_fallback"), { markReviewed });
+
+    const reasons = await screen.findByTestId("album-review");
+    fireEvent.click(within(reasons).getByRole("button", { name: "Mark done" }));
+
+    await waitFor(() => expect(screen.queryByTestId("album-review")).toBeNull());
+    expect(markReviewed).toHaveBeenCalledWith(ALBUM);
+    expect(screen.getByRole("button", { name: "Needs attention (0)" })).toBeTruthy();
+  });
+});

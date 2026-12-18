@@ -9,7 +9,7 @@
 
 import React from "react";
 import { MonitoringView } from "./MonitoringView";
-import { SettingsView } from "./SettingsView";
+import { SettingsView, type SettingsGroup } from "./SettingsView";
 import { StagingView } from "./StagingView";
 import { WebShell, type WebView } from "./WebShell";
 import { WorkspaceView } from "./WorkspaceView";
@@ -25,6 +25,8 @@ export function WebApp({ api = window.api }: WebAppProps) {
   const [view, setView] = React.useState<WebView>("workspace");
   /** Set when Monitoring sends the reader to the album it flagged. */
   const [pendingAlbum, setPendingAlbum] = React.useState<string | null>(null);
+  /** The Settings group a link from another view asked for. */
+  const [settingsGroup, setSettingsGroup] = React.useState<SettingsGroup | undefined>();
 
   React.useLayoutEffect(() => {
     const main = document.querySelector<HTMLElement>(".sr-main");
@@ -32,7 +34,14 @@ export function WebApp({ api = window.api }: WebAppProps) {
   }, [view]);
 
   return (
-    <WebShell activeView={view} onViewChange={setView}>
+    <WebShell
+      activeView={view}
+      onViewChange={(next) => {
+        // A link's group applies to that visit; the navigation opens Settings at its start.
+        setSettingsGroup(undefined);
+        setView(next);
+      }}
+    >
       <div
         className="sr-workspace-host"
         data-testid="workspace-host"
@@ -49,17 +58,19 @@ export function WebApp({ api = window.api }: WebAppProps) {
       {view === "monitoring" && (
         <MonitoringView
           api={api}
-          loadTasks={() => import("../shared/web-adapter").then((m) => m.listWebTasks())}
           cancelTask={(taskId) => api.cancelTask(taskId)}
           onOpenAlbum={(path) => {
             setPendingAlbum(path);
             setView("workspace");
           }}
-          onOpenSettings={() => setView("settings")}
+          onEditSchedule={() => {
+            setSettingsGroup("automation");
+            setView("settings");
+          }}
         />
       )}
       {view === "staging" && <StagingView />}
-      {view === "settings" && <SettingsView api={api} />}
+      {view === "settings" && <SettingsView api={api} initialGroup={settingsGroup} />}
     </WebShell>
   );
 }

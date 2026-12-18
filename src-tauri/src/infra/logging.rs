@@ -59,11 +59,24 @@ pub(crate) fn general_log_writer(
     general_log_writer_in(&app_dir(home))
 }
 
+/// The application log in `data_dir`, which both runtimes append to.
+pub fn general_log_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("soundrobe.log")
+}
+
+/// The name the application log had before the app was renamed. Its history is
+/// carried over to the new name once, the first time the new log is opened.
+const LEGACY_GENERAL_LOG: &str = "auto-tagger.log";
+
 pub(crate) fn general_log_writer_in(
     data_dir: &std::path::Path,
 ) -> io::Result<(PathBuf, GeneralLogWriter)> {
     fs::create_dir_all(data_dir)?;
-    let path = data_dir.join("auto-tagger.log");
+    let path = general_log_path(data_dir);
+    let legacy = data_dir.join(LEGACY_GENERAL_LOG);
+    if !path.exists() && legacy.is_file() {
+        fs::rename(&legacy, &path)?;
+    }
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     Ok((
         path,
@@ -190,7 +203,7 @@ impl DebugState {
 }
 
 /// Initialise structured logging to stderr while appending the same records to
-/// `auto-tagger.log` in `data_dir`.
+/// `soundrobe.log` in `data_dir`.
 ///
 /// Shared by both runtimes: the desktop app and the self-hosted server. The
 /// server needs it so its Monitoring view can show the service's own log
@@ -277,7 +290,7 @@ mod tests {
         let home = home();
         let directory = home.join(".soundrobe");
         fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("auto-tagger.log");
+        let path = directory.join("soundrobe.log");
         fs::write(&path, b"previous session\n").unwrap();
 
         let (actual_path, writer) = general_log_writer(&home).unwrap();
@@ -300,8 +313,31 @@ mod tests {
 
         let (path, _) = general_log_writer_in(&data_dir).unwrap();
 
-        assert_eq!(path, data_dir.join("auto-tagger.log"));
+        assert_eq!(path, data_dir.join("soundrobe.log"));
         assert!(!data_dir.join(".soundrobe").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn general_log_carries_the_auto_tagger_log_history_over_to_its_new_name() {
+        // Monitoring shows this log, so renaming it must not lose what the
+        // service already wrote under the old name.
+        let root = home();
+        let data_dir = root.join("config");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("auto-tagger.log"), b"before the rename\n").unwrap();
+
+        let (path, writer) = general_log_writer_in(&data_dir).unwrap();
+        let mut handle = writer.make_writer();
+        handle.write_all(b"after the rename\n").unwrap();
+        handle.flush().unwrap();
+
+        assert_eq!(path, data_dir.join("soundrobe.log"));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "before the rename\nafter the rename\n"
+        );
+        assert!(!data_dir.join("auto-tagger.log").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

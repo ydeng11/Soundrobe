@@ -36,6 +36,11 @@ export const SHARED_FIELDS: readonly KeyField[] = [
 /** Blank values here put a file in "Needs attention". */
 export const REQUIRED_FIELDS: readonly KeyField[] = ["title", "artists", "album", "year", "genre"];
 
+/** "A", "A and B", "A, B and C". */
+export function listWords(words: readonly string[]): string {
+  return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
 /** The editor's text for one key tag. "artists" is the lead artist only. */
 export function readKeyField(track: TrackData, key: KeyField): string {
   switch (key) {

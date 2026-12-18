@@ -9,7 +9,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MonitoringView } from "../../src/web/MonitoringView";
@@ -50,7 +50,7 @@ function status(overrides: Partial<MonitoringStatus> = {}): MonitoringStatus {
 }
 
 function emptyLog(): MonitoringLog {
-  return { path: "/data/auto-tagger.log", totalLines: 0, lines: [] };
+  return { path: "/data/soundrobe.log", totalLines: 0, lines: [] };
 }
 
 describe("Monitoring", () => {
@@ -587,62 +587,6 @@ describe("Monitoring", () => {
     expect(screen.queryByTestId("release-missing-folders")).toBeNull();
   });
 
-  it("keeps the operation log reachable here, since it has no navigation entry", async () => {
-    // The operations answer the same question this view does - what has the
-    // background tagger been doing - so they live here. If this tab disappeared,
-    // operations would be unreachable from anywhere in the app.
-    render(
-      <MonitoringView
-        refreshMs={0}
-        loadStatus={async () => status()}
-        loadReleases={async () => ({ releases: [] })}
-        readLog={async () => emptyLog()}
-        loadTasks={async () => [
-          { taskId: "task-1", status: "running", progress: 3, total: 10, message: "Working", result: null },
-          { taskId: "task-2", status: "failed", progress: 0, total: 10, message: "Boom", result: null },
-        ]}
-        cancelTask={async () => ({ ok: true })}
-      />,
-    );
-
-    // Operations are not on the first tab: the page is four questions, and this
-    // is one of them rather than the default.
-    expect(screen.queryByTestId("operation-log")).toBeNull();
-    fireEvent.click(await screen.findByTestId("monitoring-tab-operations"));
-
-    const section = await screen.findByTestId("operation-log");
-    expect(within(section).getByRole("heading", { name: "Operations" })).toBeTruthy();
-    const table = within(section).getByTestId("log-table");
-    expect(within(table).getByText("Running")).toBeTruthy();
-    expect(within(table).getByText("Failed")).toBeTruthy();
-  });
-
-  it("shows kept and cleared tags when a tagging operation finishes", async () => {
-    render(
-      <MonitoringView
-        refreshMs={0}
-        loadStatus={async () => status()}
-        loadReleases={async () => ({ releases: [] })}
-        readLog={async () => emptyLog()}
-        loadTasks={async () => [
-          {
-            taskId: "task-complete",
-            status: "completed",
-            progress: 9,
-            total: 9,
-            message: "Tagged 3 files",
-            result: { keptTags: ["Title", "Album"], clearedTags: ["Comment", "Description"] },
-          },
-        ]}
-      />,
-    );
-
-    fireEvent.click(await screen.findByTestId("monitoring-tab-operations"));
-    const summary = await screen.findByTestId("operation-tag-summary");
-    expect(summary.textContent).toContain("Tags kept: Title, Album");
-    expect(summary.textContent).toContain("Tags cleared: Comment, Description");
-  });
-
   it("answers one question per tab instead of stacking every section", async () => {
     // Six stacked sections made the reader scroll past four irrelevant ones to
     // reach the one they wanted; each tab now owns exactly one question.
@@ -655,7 +599,7 @@ describe("Monitoring", () => {
       />,
     );
 
-    for (const id of ["overview", "releases", "operations", "logs"]) {
+    for (const id of ["overview", "releases", "logs"]) {
       expect(await screen.findByTestId(`monitoring-tab-${id}`)).toBeTruthy();
     }
     // Overview is the landing tab, so the schedule is readable without a click.
@@ -1062,7 +1006,7 @@ describe("Monitoring", () => {
   it("shows the log for the selected source", async () => {
     const readLog = vi.fn(async (source: string) =>
       source === "app"
-        ? { path: "/data/auto-tagger.log", totalLines: 2, lines: ["hello", "world"] }
+        ? { path: "/data/soundrobe.log", totalLines: 2, lines: ["hello", "world"] }
         : { path: "/data/auto-tag-debug.log", totalLines: 1, lines: ["verbose"] },
     );
     render(
@@ -1088,7 +1032,7 @@ describe("Monitoring", () => {
         loadStatus={async () => status()}
         loadReleases={async () => ({ releases: [] })}
         readLog={async () => ({
-          path: "/data/auto-tagger.log",
+          path: "/data/soundrobe.log",
           totalLines: 3,
           lines: ["INFO started", "ERROR could not write", "INFO done"],
         })}
@@ -1855,5 +1799,179 @@ describe("table column visibility", () => {
     );
     expect(container.querySelectorAll("thead th")).toHaveLength(10);
     expect(container.querySelectorAll("colgroup col")).toHaveLength(10);
+  });
+});
+
+describe("Monitoring controls", () => {
+  // This jsdom has no localStorage; the auto refresh choice is kept there.
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+        clear: () => store.clear(),
+      },
+    });
+  });
+  afterEach(() => Reflect.deleteProperty(window, "localStorage"));
+
+  const runningTask = {
+    taskId: "background-auto-tag-9",
+    status: "running" as const,
+    progress: 3,
+    total: 196,
+    message: "Direct provider ID lookup...",
+    result: null,
+  };
+
+  it("cancels the tagging run in progress from Running now", async () => {
+    // Running now is where an operator watches a run, so it is where the run
+    // can be stopped; there is no other list to go looking in.
+    const cancelTask = vi.fn(async () => ({ ok: true }));
+    const loadStatus = vi.fn(async () => status({ running: [runningTask] }));
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={loadStatus}
+        loadReleases={async () => ({ releases: [] })}
+        readLog={async () => emptyLog()}
+        cancelTask={cancelTask}
+      />,
+    );
+
+    const running = await screen.findByTestId("monitoring-running");
+    fireEvent.click(await within(running).findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelTask).toHaveBeenCalledWith("background-auto-tag-9"));
+    // The page reads the run's state again, so the cancellation shows.
+    await waitFor(() => expect(loadStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it("sends Edit schedule to the schedule editor and lists runs in one place only", async () => {
+    // "Edit in Settings" opened the first settings group, not the schedule.
+    // The Operations tab repeated what Running now and Recent runs show.
+    const onEditSchedule = vi.fn();
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => status()}
+        loadReleases={async () => ({ releases: [] })}
+        readLog={async () => emptyLog()}
+        onEditSchedule={onEditSchedule}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit schedule" }));
+    expect(onEditSchedule).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Edit in Settings")).toBeNull();
+    expect(screen.queryByTestId("monitoring-tab-operations")).toBeNull();
+  });
+
+  it("refreshes in the background without changing the page", async () => {
+    // An automatic refresh used to flip Refresh to "Refreshing…" and disable it
+    // on every poll. Only a refresh the operator asked for says it is working.
+    let release: (() => void) | null = null;
+    const loadStatus = vi.fn(async () => {
+      if (loadStatus.mock.calls.length > 1) await new Promise<void>((resolve) => { release = resolve; });
+      return status();
+    });
+    render(
+      <MonitoringView
+        refreshMs={30}
+        loadStatus={loadStatus}
+        loadReleases={async () => ({ releases: [] })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    await waitFor(() => expect(loadStatus.mock.calls.length).toBeGreaterThan(1));
+    expect(refresh.textContent).toBe("Refresh");
+    expect((refresh as HTMLButtonElement).disabled).toBe(false);
+    release?.();
+  });
+
+  it("lets the operator choose how often the page refreshes, and remembers the choice", async () => {
+    const props = {
+      loadStatus: async () => status(),
+      loadReleases: async () => ({ releases: [] }),
+      readLog: async () => emptyLog(),
+    };
+    const { unmount } = render(<MonitoringView {...props} />);
+    const select = (await screen.findByLabelText("Auto refresh")) as HTMLSelectElement;
+    // Every few seconds was too often to read a page that is mostly history.
+    expect(select.value).toBe("30000");
+    fireEvent.change(select, { target: { value: "0" } });
+    unmount();
+
+    render(<MonitoringView {...props} />);
+    expect(((await screen.findByLabelText("Auto refresh")) as HTMLSelectElement).value).toBe("0");
+  });
+
+  it("reads a release's run evidence when it is opened rather than with every refresh", async () => {
+    // Evidence for a run history runs to tens of megabytes; status leaves it out.
+    const loadRunEvidence = vi.fn(async () => ({
+      evidence: { providerAttempts: [{ provider: "musicbrainz", status: "unavailable", diagnostic: "HTTP 503" }] },
+    }));
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () =>
+          status({
+            recentRuns: [
+              {
+                id: "bg-run-7",
+                trigger: "manual",
+                startedAt: "2026-09-19 0:00:00.0",
+                finishedAt: "2026-09-19 0:04:00.0",
+                status: "completed",
+                tagged: 0,
+                failed: 0,
+                message: "Complete folders 0, 1 need review",
+                taskId: null,
+                items: [{ path: "/library/A/B", status: "needs_review" }],
+                itemsTruncated: false,
+              },
+            ],
+          })
+        }
+        loadReleases={async () => ({ releases: [] })}
+        readLog={async () => emptyLog()}
+        loadRunEvidence={loadRunEvidence}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("monitoring-run-items-bg-run-7"));
+    expect(loadRunEvidence).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+    expect(await screen.findByText("musicbrainz: unavailable (HTTP 503)")).toBeTruthy();
+    expect(loadRunEvidence).toHaveBeenCalledWith("bg-run-7", "/library/A/B");
+  });
+
+  it("gives every count in the rail one type size", () => {
+    // "On" and "in 10h 50m" sat at 15px beside 36px counts in the same column.
+    expect(webStyles).toMatch(
+      /\.sr-monitoring__rail \.sr-summary__value\s*\{[^}]*font-size:\s*var\(--sr-fs-lg\)/,
+    );
+  });
+});
+
+describe("Settings deep link", () => {
+  it("opens on the group it is asked for, so Edit schedule lands on the schedule", async () => {
+    render(
+      <SettingsView
+        initialGroup="automation"
+        loadBackground={async () => SETTINGS}
+        saveBackground={async () => SETTINGS}
+        loadConfig={async () => ({})}
+        saveConfig={async () => undefined}
+        loadAppInfo={async () => ({ version: "1.0.0" }) as never}
+        loadRoots={async () => []}
+      />,
+    );
+    expect((await screen.findByTestId("settings-automation")).hidden).toBe(false);
+    expect(screen.getByTestId("settings-nav-automation").getAttribute("aria-current")).toBe("page");
   });
 });

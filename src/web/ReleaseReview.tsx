@@ -70,26 +70,30 @@ function actionLine(action: ReviewAction, release: MonitoredRelease): string {
 
 export type EvidenceState = { lines: string[] } | { error: string } | null;
 
-export function ReleaseReviewDetails({
-  release,
-  actions,
-  loadLines,
+/**
+ * A focusable trigger with a described-by body pinned to the window, open on
+ * hover and focus. `onOpen` runs each time it opens, for content fetched on
+ * first look.
+ */
+export function DetailsTip({
+  label,
+  srLabel,
+  onOpen,
+  children,
 }: {
-  release: MonitoredRelease;
-  actions: ReviewAction[];
-  /** The last run's evidence as lines, fetched when the details first open. */
-  loadLines: (path: string) => Promise<string[]>;
+  label: string;
+  /** Appended to the trigger's name for screen readers, so "Details" says what it is about. */
+  srLabel: string;
+  onOpen?: () => void;
+  children: React.ReactNode;
 }) {
-  const group = reviewGroupOf(release.reason);
   const [place, setPlace] = React.useState<TooltipPlace | null>(null);
   const open = place !== null;
-  const [evidence, setEvidence] = React.useState<EvidenceState>(null);
-  const requested = React.useRef(false);
   const trigger = React.useRef<HTMLButtonElement>(null);
   const body = React.useRef<HTMLSpanElement>(null);
   const tooltipId = React.useId();
 
-  // A pinned body would stay put while its row scrolls away, so scrolling
+  // A pinned body would stay put while its trigger scrolls away, so scrolling
   // closes it; scrolling the body's own overflow does not.
   React.useEffect(() => {
     if (!open) return;
@@ -109,6 +113,49 @@ export function ReleaseReviewDetails({
     const rect = trigger.current?.getBoundingClientRect();
     if (!rect) return;
     setPlace(placeTooltip(rect, { width: window.innerWidth, height: window.innerHeight }));
+    onOpen?.();
+  };
+
+  return (
+    <span className="sr-release-tip" onMouseEnter={show} onMouseLeave={() => setPlace(null)}>
+      <button
+        ref={trigger}
+        type="button"
+        className="sr-release-tip__trigger"
+        aria-describedby={open ? tooltipId : undefined}
+        onFocus={show}
+        onBlur={() => setPlace(null)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setPlace(null);
+        }}
+      >
+        {label}{" "}
+        <span className="sr-sr-only">{srLabel}</span>
+      </button>
+      {place && (
+        <span ref={body} id={tooltipId} role="tooltip" className="sr-release-tip__body" style={place}>
+          {children}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function ReleaseReviewDetails({
+  release,
+  actions,
+  loadLines,
+}: {
+  release: MonitoredRelease;
+  actions: ReviewAction[];
+  /** The last run's evidence as lines, fetched when the details first open. */
+  loadLines: (path: string) => Promise<string[]>;
+}) {
+  const group = reviewGroupOf(release.reason);
+  const [evidence, setEvidence] = React.useState<EvidenceState>(null);
+  const requested = React.useRef(false);
+
+  const loadEvidence = () => {
     if (requested.current) return;
     requested.current = true;
     loadLines(release.path).then(
@@ -129,82 +176,62 @@ export function ReleaseReviewDetails({
       <span className="sr-release-group" data-testid="release-group">
         {group.title}
       </span>
-      <span
-        className="sr-release-tip"
-        onMouseEnter={show}
-        onMouseLeave={() => setPlace(null)}
-      >
-        <button
-          ref={trigger}
-          type="button"
-          className="sr-release-tip__trigger"
-          aria-describedby={open ? tooltipId : undefined}
-          onFocus={show}
-          onBlur={() => setPlace(null)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") setPlace(null);
-          }}
-        >
-          Details
-          <span className="sr-sr-only"> about {group.title}</span>
-        </button>
-        {place && (
-          <span ref={body} id={tooltipId} role="tooltip" className="sr-release-tip__body" style={place}>
-            <strong className="sr-release-tip__title">{group.title}</strong>
-            <span>{group.summary}</span>
-            <span>{group.advice}</span>
-            {showReason && release.reason && (
-              <span data-testid="release-reason">{reasonLabel(release.reason)}</span>
-            )}
-            {release.finding && (
-              <span data-testid="release-finding">{findingLabel(release.finding)}</span>
-            )}
-            {proposal && (
-              <span className="sr-release-tip__section">
-                <span>
-                  AI suggestion
-                  {proposal.confidence !== null &&
-                    ` (${Math.round(proposal.confidence * 100)}% confident)`}
-                  :
-                </span>
-                {proposal.tracks.slice(0, PROPOSED_TRACKS_SHOWN).map((track, index) => (
-                  <span key={index}>
-                    {track.title ?? "(title unchanged)"} — {track.artist ?? "(artist unchanged)"}
-                  </span>
-                ))}
-                {proposal.tracks.length > PROPOSED_TRACKS_SHOWN && (
-                  <span>…and {proposal.tracks.length - PROPOSED_TRACKS_SHOWN} more tracks</span>
-                )}
-              </span>
-            )}
-            <span className="sr-release-tip__section" data-testid="release-evidence">
-              <span>Last run:</span>
-              {evidence === null && <span>Loading…</span>}
-              {evidence && "error" in evidence && (
-                <span>Could not load the last run: {evidence.error}</span>
-              )}
-              {evidence &&
-                "lines" in evidence &&
-                evidence.lines.slice(0, EVIDENCE_LINES_SHOWN).map((line, index) => (
-                  <span key={index}>{line}</span>
-                ))}
-              {evidence && "lines" in evidence && evidence.lines.length > EVIDENCE_LINES_SHOWN && (
-                <span>…and {evidence.lines.length - EVIDENCE_LINES_SHOWN} more lines in the run history</span>
-              )}
+      <DetailsTip label="Details" srLabel={`about ${group.title}`} onOpen={loadEvidence}>
+        <strong className="sr-release-tip__title">{group.title}</strong>
+        <span>{group.summary}</span>
+        <span>{group.advice}</span>
+        {showReason && release.reason && (
+          <span data-testid="release-reason">{reasonLabel(release.reason)}</span>
+        )}
+        {release.finding && (
+          <span data-testid="release-finding">{findingLabel(release.finding)}</span>
+        )}
+        {proposal && (
+          <span className="sr-release-tip__section">
+            <span>
+              AI suggestion
+              {proposal.confidence !== null &&
+                ` (${Math.round(proposal.confidence * 100)}% confident)`}
+              :
             </span>
-            <span className="sr-release-tip__section">
-              {actions.map((action) => (
-                <span key={action}>{actionLine(action, release)}</span>
-              ))}
-            </span>
-            {release.reason && (
-              <span className="sr-release-tip__code" data-testid="release-code">
-                {release.reason}
+            {proposal.tracks.slice(0, PROPOSED_TRACKS_SHOWN).map((track, index) => (
+              <span key={index}>
+                {track.title ?? "(title unchanged)"} — {track.artist ?? "(artist unchanged)"}
               </span>
+            ))}
+            {proposal.tracks.length > PROPOSED_TRACKS_SHOWN && (
+              <span>…and {proposal.tracks.length - PROPOSED_TRACKS_SHOWN} more tracks</span>
             )}
           </span>
         )}
-      </span>
+        <span className="sr-release-tip__section" data-testid="release-evidence">
+          <span>Last run:</span>
+          {evidence === null && <span>Loading…</span>}
+          {evidence && "error" in evidence && (
+            <span>Could not load the last run: {evidence.error}</span>
+          )}
+          {evidence &&
+            "lines" in evidence &&
+            evidence.lines.slice(0, EVIDENCE_LINES_SHOWN).map((line, index) => (
+              <span key={index}>{line}</span>
+            ))}
+          {evidence && "lines" in evidence && evidence.lines.length > EVIDENCE_LINES_SHOWN && (
+            <span>…and {evidence.lines.length - EVIDENCE_LINES_SHOWN} more lines in the run history</span>
+          )}
+        </span>
+        {actions.length > 0 && (
+          <span className="sr-release-tip__section">
+            {actions.map((action) => (
+              <span key={action}>{actionLine(action, release)}</span>
+            ))}
+          </span>
+        )}
+        {release.reason && (
+          <span className="sr-release-tip__code" data-testid="release-code">
+            {release.reason}
+          </span>
+        )}
+      </DetailsTip>
     </>
   );
 }

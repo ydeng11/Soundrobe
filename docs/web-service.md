@@ -418,9 +418,15 @@ since it may have been moved there.
 `~/.soundrobe/background-tagging.json` holds the settings and last 50 runs, while
 `~/.soundrobe/worker.db` holds resumable album checkpoints and review flags.
 Together they are the durable record of background tagging. **Monitoring** is the single
-page for all of it: a strip of counts that stays visible, over four tabs — Overview,
-Releases, Operations and Logs. There is no separate Operation log destination, because
-the log answers the same question Monitoring does.
+page for all of it: a strip of counts that stays visible, over three tabs — Overview,
+Releases and Logs. **Running now** on Overview lists each run in progress with a
+**Cancel** button; albums the run has already written keep their tags. **Edit schedule**
+opens the schedule under Settings → Automation.
+
+The page refreshes itself every 30 seconds while it is open. **Auto refresh** in the
+header changes that to 15 seconds, 1 minute, 5 minutes or off, and the browser remembers
+the choice. An automatic refresh changes only the numbers that moved; **Refresh** says
+"Refreshing…" only when you press it.
 
 The strip is the overview and every count in it is a way in: clicking *Needs review 5*
 opens the Releases tab filtered to those five albums, and each row has an **Open**
@@ -441,7 +447,7 @@ Its log source selector covers two files in the service data directory:
 
 | Source | File | Contents |
 | --- | --- | --- |
-| Application log | `auto-tagger.log` | What the service process did, including each scheduled start. |
+| Application log | `soundrobe.log` (renamed from `auto-tagger.log` on first start) | What the service process did, including each scheduled start. |
 | Auto-tag trace | `auto-tag-debug-YYYY-MM-DD.log` | Verbose per-release tracing, written only while debug logging is on. |
 
 A source with no file yet reports that plainly instead of showing an empty log.
@@ -449,7 +455,7 @@ Provider outages, rate-limit exhaustion, and incomplete artist catalogs remain
 explicit deferred outcomes; they do not become guessed misses or trigger the AI
 fallback. A model-only album proposal goes to **Needs review** before any of its
 tags are written. That flag is stored in `~/.soundrobe/worker.db`, survives a
-restart, and disappears only after the operator presses **Acknowledge review**.
+restart, and disappears only after the operator presses **Mark done**.
 Background tagging is on by default because the service already swept mounted
 libraries at startup before it was configurable; turning it off is one switch in
 Settings.

@@ -8,21 +8,32 @@ import React from "react";
 import type { DirEntry, DirectoryData, LibraryRoot, TrackData } from "../shared/desktop-api";
 import {
   listMonitoringReleases,
+  loadMonitoringReleaseEvidence,
   markMonitoringReleaseReviewed,
+  type AutoTagEvidence,
   type MonitoredRelease,
 } from "../shared/web-adapter";
 import { DirectoryTree } from "./DirectoryTree";
+import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import type { RowMenuItem } from "./RowMenu";
 import { TrackTools } from "./TrackTools";
 import { TrackWorkbench } from "./TrackWorkbench";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
 import { fileNameOf, type WebTableColumnKey } from "./columns";
-import { albumNameOf, needsReviewPaths } from "./review";
-import { readKeyField, REQUIRED_FIELDS } from "./tags";
+import {
+  albumNameOf,
+  normalizeAlbumPath,
+  reviewDetailOf,
+  reviewFieldsOf,
+  reviewReleasesByPath,
+  trackReviews,
+} from "./review";
+import { FIELD_LABEL, listWords, readKeyField, REQUIRED_FIELDS } from "./tags";
 import { useTagDrafts } from "./useTagDrafts";
 import { COLUMNS_KEY, DETAILS_KEY, loadDetailsVisible, loadVisibleColumns } from "./workspacePrefs";
 
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
+const defaultLoadEvidence = (path: string) => loadMonitoringReleaseEvidence(path);
 
 async function readDirectoryDescendants(
   api: Window["api"],
@@ -75,6 +86,8 @@ export interface WorkspaceViewProps {
   loadReleases?: () => Promise<{ releases: MonitoredRelease[]; missingFolders?: number }>;
   /** Acknowledge one reviewed album; injected for tests. */
   markReviewed?: (path: string) => Promise<unknown>;
+  /** The last run's evidence for an album under review; injected for tests. */
+  loadEvidence?: (path: string) => Promise<{ evidence: AutoTagEvidence | null }>;
   /**
    * An album to open on arrival, set when Monitoring sends the reader to the
    * album it just reported a problem with.
@@ -100,6 +113,7 @@ export function WorkspaceView({
   active = true,
   loadReleases = listMonitoringReleases,
   markReviewed = defaultMarkReviewed,
+  loadEvidence = defaultLoadEvidence,
   openAlbumPath = null,
   onAlbumOpened,
   reviewRefreshMs = 5_000,
@@ -126,8 +140,9 @@ export function WorkspaceView({
   const [detailsVisible, setDetailsVisible] = React.useState(loadDetailsVisible);
   const [visibleColumns, setVisibleColumns] =
     React.useState<WebTableColumnKey[]>(loadVisibleColumns);
-  /** Albums the service's own classification left needing a person. */
-  const [reviewPaths, setReviewPaths] = React.useState<ReadonlySet<string>>(new Set());
+  /** Albums the service's own classification left needing a person, with the reason. */
+  const [reviews, setReviews] = React.useState<ReadonlyMap<string, MonitoredRelease>>(new Map());
+  const reviewPaths = React.useMemo(() => new Set(reviews.keys()), [reviews]);
   const [acknowledgingPath, setAcknowledgingPath] = React.useState<string | null>(null);
   const reviewRefreshGeneration = React.useRef(0);
   const directoryGeneration = React.useRef(0);
@@ -162,7 +177,7 @@ export function WorkspaceView({
     try {
       const { releases } = await loadReleases();
       if (generation === reviewRefreshGeneration.current) {
-        setReviewPaths(new Set(needsReviewPaths(releases)));
+        setReviews(reviewReleasesByPath(releases));
       }
     } catch {
       // Keep the last durable classification visible through a transient
@@ -188,8 +203,8 @@ export function WorkspaceView({
       setError(null);
       try {
         await markReviewed(path);
-        setReviewPaths((current) => {
-          const next = new Set(current);
+        setReviews((current) => {
+          const next = new Map(current);
           next.delete(path);
           return next;
         });
@@ -389,10 +404,23 @@ export function WorkspaceView({
     );
   }, [directory, filterText]);
 
+  const reviewsByTrack = React.useMemo(
+    () => trackReviews(directory?.tracks ?? [], reviews),
+    [directory, reviews],
+  );
+  const albumReviewPath = isAlbumFolder && directory ? normalizeAlbumPath(directory.path) : null;
+  const albumReview = albumReviewPath ? reviews.get(albumReviewPath) : undefined;
+  const albumReviewDetail = albumReview ? reviewDetailOf(albumReview) : null;
+  const albumReviewFields = reviewFieldsOf(albumReview?.reason);
+
+  // A track waits on a person when a tag is blank, its last save failed, or its
+  // album is under review: the filter must agree with the album's Review badge.
   const attentionPaths = new Set<string>();
   for (const track of directoryTracks) {
     const missing = REQUIRED_FIELDS.some((key) => !readKeyField(track, key).trim());
-    if (drafts.results[track.path]?.state === "failed" || missing) attentionPaths.add(track.path);
+    if (drafts.results[track.path]?.state === "failed" || missing || reviewsByTrack.has(track.path)) {
+      attentionPaths.add(track.path);
+    }
   }
   const displayedTracks = attentionOnly ? visibleTracks.filter((track) => attentionPaths.has(track.path)) : visibleTracks;
   const folderQuery = folderFilter.trim().toLowerCase();
@@ -620,7 +648,7 @@ export function WorkspaceView({
                     data-testid={`review-acknowledge-${path}`}
                     onClick={() => void acknowledgeReview(path)}
                   >
-                    {acknowledgingPath === path ? "Acknowledging…" : "Acknowledge review"}
+                    {acknowledgingPath === path ? "Marking done…" : "Mark done"}
                   </button>
                 </li>
               ))}
@@ -655,6 +683,30 @@ export function WorkspaceView({
               {isAlbumFolder && albumYear && <span>{albumYear}</span>}
               <span>{trackCountLabel}</span>
             </div>
+            {albumReview && (
+              <div className="sr-album-review" role="note" data-testid="album-review">
+                <div className="sr-album-review__head">
+                  <span className="sr-badge sr-badge--warning">Needs review</span>
+                  <ReleaseReviewDetails
+                    release={albumReview}
+                    actions={["done"]}
+                    loadLines={(path) => loadEvidence(path).then(({ evidence }) => evidenceLines(albumReview, evidence))}
+                  />
+                </div>
+                {albumReviewDetail && <p>{albumReviewDetail}.</p>}
+                {albumReviewFields.length > 0 && (
+                  <p>Check {listWords(albumReviewFields.map((field) => FIELD_LABEL[field]))}, highlighted below.</p>
+                )}
+                <button
+                  type="button"
+                  className="sr-btn"
+                  disabled={acknowledgingPath === albumReviewPath}
+                  onClick={() => albumReviewPath && void acknowledgeReview(albumReviewPath)}
+                >
+                  {acknowledgingPath === albumReviewPath ? "Marking done…" : "Mark done"}
+                </button>
+              </div>
+            )}
             <div className="sr-album-hero__actions">
               <TrackTools
                 albumPath={isAlbumFolder ? directory.path : null}
@@ -693,6 +745,7 @@ export function WorkspaceView({
           selectedPaths={selectedPaths}
           onSelectionChange={setSelectedPaths}
           drafts={drafts}
+          reviews={reviewsByTrack}
           onWritten={mergeWritten}
           menuExtras={findAlbumMetadata}
           editorVisible={detailsVisible}

@@ -423,13 +423,20 @@ fn background_albums(
     albums.sort();
     albums.dedup();
     if skip_unchanged {
-        albums.retain(|album| {
-            matches!(
-                release_health(album, reviewed),
-                ReleaseHealth::NeedsTagging | ReleaseHealth::Unverified
-            )
-        });
+        albums = needing_tags(albums, reviewed);
     }
+    albums
+}
+
+/// The albums a lookup could still improve: missing tags, or not yet confirmed
+/// by a catalogue. "Skip fully tagged" runs over these alone.
+fn needing_tags(mut albums: Vec<PathBuf>, reviewed: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    albums.retain(|album| {
+        matches!(
+            release_health(album, reviewed),
+            ReleaseHealth::NeedsTagging | ReleaseHealth::Unverified
+        )
+    });
     albums
 }
 
@@ -456,7 +463,21 @@ fn start_background_run(state: &ServerState, trigger: RunTrigger) -> Result<Stri
         return Err("no directories are available for background tagging".to_string());
     }
     let reviewed = state.worker.reviewed_albums()?;
-    let albums = background_albums(&directories, settings.skip_unchanged, &reviewed);
+    let found = background_albums(&directories, false, &reviewed);
+    if found.is_empty() {
+        return Err("no album folders were found in the covered directories".to_string());
+    }
+    let albums = if settings.skip_unchanged {
+        needing_tags(found, &reviewed)
+    } else {
+        found
+    };
+    if albums.is_empty() {
+        return Err(
+            "every album is already fully tagged; turn off Skip fully tagged in Settings → Automation to tag them again"
+                .to_string(),
+        );
+    }
     start_background_run_for(state, trigger, albums)
 }
 
@@ -1996,6 +2017,13 @@ struct MonitoringReviewRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RunEvidenceRequest {
+    run_id: String,
+    album_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SetAlbumArtistRequest {
     album_path: String,
     value: String,
@@ -2040,42 +2068,106 @@ struct MonitoringLogsRequest {
 /// turned into an equally huge response.
 const MAX_LOG_LINES: usize = 2000;
 
-/// Settings, schedule state, and recent runs in one payload — what the
-/// Monitoring and Settings views both need to render.
+/// Every run with each release's evidence: the full record `background:list-runs` serves.
 fn background_runs_with_evidence(state: &ServerState) -> Result<Vec<BackgroundRun>, String> {
     let mut runs = state.background.runs();
     for run in &mut runs {
-        for (path, evidence) in state.worker.run_evidence(&run.id)? {
-            if let Some(item) = run.items.iter_mut().find(|item| item.path == path) {
-                if item.evidence.is_none() {
-                    item.evidence = Some(evidence);
-                }
-            } else if run.items.len() < 500 {
-                run.items.push(ReleaseOutcome {
-                    path,
-                    status: if run.status == RunStatus::Running {
-                        ReleaseHealth::Tagging
-                    } else {
-                        ReleaseHealth::NeedsReview
-                    },
-                    reason: Some("interrupted_checkpoint".into()),
-                    authority: None,
-                    evidence: Some(evidence),
-                });
-            } else {
-                run.items_truncated = true;
-            }
+        merge_run_evidence(run, state.worker.run_evidence(&run.id)?);
+    }
+    Ok(runs)
+}
+
+/// The runs as Monitoring lists them, with no evidence: status is polled, and
+/// `monitoring:run-evidence` serves one release's evidence when it is opened.
+fn background_run_summaries(state: &ServerState) -> Result<Vec<BackgroundRun>, String> {
+    let mut evidence_paths = state.worker.evidence_paths_by_run()?;
+    let mut runs = state.background.run_summaries();
+    for run in &mut runs {
+        let paths = evidence_paths.remove(&run.id).unwrap_or_default();
+        merge_run_evidence(run, paths.into_iter().map(|path| (path, serde_json::Value::Null)).collect());
+        for item in &mut run.items {
+            item.evidence = None;
         }
     }
     Ok(runs)
 }
 
+/// Summarize, once, the finished runs recorded before coverage was stored, so
+/// reading status never has to read their evidence.
+fn backfill_run_coverage(background: &BackgroundState, worker: &WorkerStore) {
+    for mut run in background.runs() {
+        if run.file_coverage.is_some() || run.status == RunStatus::Running {
+            continue;
+        }
+        match worker.run_evidence(&run.id) {
+            Ok(rows) => merge_run_evidence(&mut run, rows),
+            Err(error) => {
+                tracing::warn!(%error, run_id = %run.id, "run coverage could not be summarized");
+                continue;
+            }
+        }
+        if run.items_truncated {
+            continue;
+        }
+        if let Some(coverage) = crate::state::background::run_file_coverage(&run.items) {
+            background.backfill_file_coverage(&run.id, coverage);
+        }
+    }
+}
+
+/// Fold the evidence rows the worker kept for `run` into its ledger. A row for
+/// a release the ledger lacks is one the run reached before it was interrupted.
+fn merge_run_evidence(run: &mut BackgroundRun, rows: Vec<(String, serde_json::Value)>) {
+    for (path, evidence) in rows {
+        if let Some(item) = run.items.iter_mut().find(|item| item.path == path) {
+            if item.evidence.is_none() {
+                item.evidence = Some(evidence);
+            }
+        } else if run.items.len() < 500 {
+            run.items.push(ReleaseOutcome {
+                path,
+                status: if run.status == RunStatus::Running {
+                    ReleaseHealth::Tagging
+                } else {
+                    ReleaseHealth::NeedsReview
+                },
+                reason: Some("interrupted_checkpoint".into()),
+                authority: None,
+                evidence: Some(evidence),
+            });
+        } else {
+            run.items_truncated = true;
+        }
+    }
+}
+
+/// The evidence one run kept for one release, or null when it kept none.
+fn run_item_evidence(
+    state: &ServerState,
+    run_id: &str,
+    album_path: &str,
+) -> Result<Option<serde_json::Value>, Box<Response>> {
+    let inline = state
+        .background
+        .item_evidence(run_id, album_path)
+        .ok_or_else(|| Box::new(error_response(StatusCode::NOT_FOUND, "no such background run")))?;
+    if inline.is_some() {
+        return Ok(inline);
+    }
+    state
+        .worker
+        .evidence(Path::new(album_path), run_id)
+        .map_err(|error| Box::new(error_response(StatusCode::INTERNAL_SERVER_ERROR, &error)))
+}
+
+/// Settings, schedule state, and recent runs in one payload — what the
+/// Monitoring view polls.
 async fn background_status(state: &ServerState) -> serde_json::Value {
     let settings = state.background.settings();
     let now = wall_clock(local_now());
-    let runs = background_runs_with_evidence(state);
+    let runs = background_run_summaries(state);
     let diagnostics_error = runs.as_ref().err().cloned();
-    let runs = runs.unwrap_or_else(|_| state.background.runs());
+    let runs = runs.unwrap_or_else(|_| state.background.run_summaries());
     serde_json::json!({
         "enabled": settings.enabled,
         "schedule": settings.schedule,
@@ -2541,6 +2633,7 @@ fn supported_web_command(command: &str) -> bool {
             | "monitoring:apply-ai-proposal"
             | "monitoring:retry-release"
             | "monitoring:release-evidence"
+            | "monitoring:run-evidence"
             | "monitoring:folder-plan"
             | "monitoring:move-folders"
             | "monitoring:logs"
@@ -3994,6 +4087,18 @@ async fn command(
                 Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
             }
         }
+        "monitoring:run-evidence" => {
+            let request = match decode_command_payload::<RunEvidenceRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            match run_item_evidence(&state, &request.run_id, &request.album_path) {
+                Ok(evidence) => Json(serde_json::json!({ "evidence": evidence })).into_response(),
+                Err(response) => *response,
+            }
+        }
         "monitoring:folder-plan" => {
             let request = match decode_command_payload::<FolderPlanRequest>(payload) {
                 Ok(request) => request,
@@ -4032,7 +4137,7 @@ async fn command(
             };
             let data_dir = state.config.data_dir();
             let path = match request.source.as_deref().unwrap_or("app") {
-                "app" => data_dir.join("auto-tagger.log"),
+                "app" => crate::infra::logging::general_log_path(data_dir),
                 "auto-tag" => match newest_debug_log(data_dir) {
                     Some(path) => path,
                     None => return error_response(StatusCode::NOT_FOUND, "no auto-tag log yet"),
@@ -4762,6 +4867,7 @@ fn build_server_state(
     if let Err(error) = background.recover_interrupted_runs() {
         tracing::error!(%error, "background run history recovery failed");
     }
+    backfill_run_coverage(&background, &worker);
     let tasks = Arc::new(TaskRegistry::default());
     let conversations = Arc::new(ConversationState::new_in(config.data_dir.clone()));
     let _ = conversations.initialize(config_state.raw().cache_path.as_deref());
@@ -9136,10 +9242,140 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn monitoring_status_lists_run_outcomes_and_serves_evidence_one_release_at_a_time() {
+        // A real run history carries tens of megabytes of provider evidence.
+        // Monitoring polls status, so status sends the outcomes alone and the
+        // evidence of one release is read when the operator opens it. A run
+        // recorded before coverage was stored still gets its coverage line.
+        let config = isolated_config("status-evidence");
+        fs::create_dir_all(&config.data_dir).unwrap();
+        let album = config.data_dir.join("Album A").to_string_lossy().into_owned();
+        let evidence = json!({
+            "providerAttempts": [{"provider": "musicbrainz", "status": "matched"}],
+            "diagnostics": [{
+                "stage": "coverage",
+                "localFiles": 3,
+                "writtenFiles": 2,
+                "providerVerifiedCoreTracks": 3,
+                "providerVerifiedAlbumTracks": 3,
+                "providerVerifiedEditionTracks": 1,
+            }],
+        });
+        fs::write(
+            config.data_dir.join("background-tagging.json"),
+            serde_json::to_vec(&json!({
+                "settings": {
+                    "enabled": true,
+                    "schedule": "0 0 * * *",
+                    "directories": [],
+                    "watchEnabled": false,
+                    "skipUnchanged": true,
+                },
+                "runs": [{
+                    "id": "bg-run-1-0",
+                    "trigger": "manual",
+                    "startedAt": "2026-09-19T00:00:00Z",
+                    "finishedAt": "2026-09-19T00:01:00Z",
+                    "status": "completed",
+                    "tagged": 1,
+                    "failed": 0,
+                    "message": "Tagged 1 of 1",
+                    "taskId": null,
+                    "items": [{"path": album, "status": "healthy", "evidence": evidence}],
+                    "itemsTruncated": false,
+                }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let app = router(config);
+        let cookie = signed_in(app.clone()).await;
+
+        let (status, value) =
+            post_command(app.clone(), cookie.clone(), "monitoring:status", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let run = &value["recentRuns"][0];
+        assert_eq!(run["items"][0]["path"], json!(album));
+        assert_eq!(run["items"][0]["status"], json!("healthy"));
+        assert!(run["items"][0].get("evidence").is_none(), "{run}");
+        assert_eq!(run["fileCoverage"]["filesWritten"], json!(2));
+        assert_eq!(run["fileCoverage"]["editionVerifiedTracks"], json!(1));
+
+        let (status, value) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "monitoring:run-evidence",
+            json!({"runId": "bg-run-1-0", "albumPath": album}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["evidence"], evidence);
+
+        // A release the run never covered has no evidence to show, which is
+        // different from a run that does not exist.
+        let (status, value) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "monitoring:run-evidence",
+            json!({"runId": "bg-run-1-0", "albumPath": "/elsewhere"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["evidence"], json!(null));
+        let (status, _) = post_command(
+            app,
+            cookie,
+            "monitoring:run-evidence",
+            json!({"runId": "bg-run-404-0", "albumPath": album}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn background_run_now_says_why_a_covered_library_gave_it_nothing_to_tag() {
+        // "No directories are available" sent operators looking for a missing
+        // folder when the folder was there and every album in it was tagged.
+        let root = std::env::temp_dir().join(format!("soundrobe-run-now-{}", Uuid::new_v4().simple()));
+        let state = smoke_state(&root, "http://127.0.0.1:9");
+        let (empty, library) = (root.join("Empty"), root.join("Library"));
+        fs::create_dir_all(&empty).unwrap();
+        let album = uncatalogued_album(&library, "Tagged").await;
+        let patch = serde_json::from_value(json!({"discogsReleaseId": "123"})).unwrap();
+        crate::commands::mutations::write_track_queued(&WriteQueue::default(), album.join("01.mp3"), patch)
+            .await
+            .unwrap();
+        let reviewed = HashSet::new();
+        assert_eq!(release_health(&album, &reviewed), ReleaseHealth::Healthy);
+
+        let run_now_over = |directory: &Path| {
+            let mut settings = state.background.settings();
+            settings.directories = vec![directory.to_string_lossy().into_owned()];
+            settings.skip_unchanged = true;
+            state.background.set_settings(settings).unwrap();
+            start_background_run(&state, RunTrigger::Manual).unwrap_err()
+        };
+        assert!(run_now_over(&empty).contains("no album folders were found"));
+        let error = run_now_over(&library);
+        assert!(error.contains("already fully tagged"), "{error}");
+        assert!(error.contains("Skip fully tagged"), "{error}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn background_run_now_refuses_when_no_directory_can_be_covered() {
         let config = isolated_config("runnow");
         let app = router(config);
         let cookie = signed_in(app.clone()).await;
+        let missing = std::env::temp_dir().join("soundrobe-does-not-exist-run-now");
+        let (status, _) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "background:set-settings",
+            json!({"directories": [missing.to_string_lossy()]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
 
         let (status, value) =
             post_command(app.clone(), cookie.clone(), "background:run-now", json!({})).await;
@@ -9186,7 +9422,7 @@ mod tests {
         let library = config.data_dir.join("library");
         std::fs::create_dir_all(&library).unwrap();
         std::fs::write(
-            config.data_dir.join("auto-tagger.log"),
+            config.data_dir.join("soundrobe.log"),
             "first line\nsecond line\nthird line\n",
         )
         .unwrap();

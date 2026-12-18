@@ -16,6 +16,7 @@ import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { TagEditor } from "./TagEditor";
 import { TrackTable } from "./TrackTable";
 import { fileNameOf, type WebTableColumnKey } from "./columns";
+import type { TrackReview } from "./review";
 import { SHARED_FIELDS, type KeyField } from "./tags";
 import { arrangeTracks, useTableView } from "./trackTableView";
 import type { TagDraftState } from "./useTagDrafts";
@@ -61,6 +62,8 @@ export interface TrackWorkbenchProps {
   selectedPaths: string[];
   onSelectionChange: (paths: string[]) => void;
   drafts: TagDraftState;
+  /** Tracks in an album under review, by path: their table cells and editor fields are highlighted. */
+  reviews?: ReadonlyMap<string, TrackReview>;
   /** Tracks as written back by More tags, for the caller to merge into its own list. */
   onWritten: (updated: TrackData[]) => void;
   /** Items added to the row menu after More tags…; the menu closes first. */
@@ -83,6 +86,7 @@ export function TrackWorkbench({
   selectedPaths,
   onSelectionChange,
   drafts,
+  reviews,
   onWritten,
   menuExtras = [],
   empty,
@@ -221,6 +225,7 @@ export function TrackWorkbench({
                 onSelectTrack={(path) => selectTracks([path])}
                 onSelectionChange={selectTracks}
                 visibleColumns={visibleColumns}
+                reviews={reviews}
                 onOpenMenu={openMenu}
                 onEdit={(field) => focusLater({ kind: "field", field })}
               />
@@ -245,6 +250,7 @@ export function TrackWorkbench({
             tracks={editorTracks}
             suggestionTracks={suggestionTracks}
             drafts={drafts}
+            reviews={reviews}
             hasLrc={editorTracks.length === 1 ? directoryNames?.has(
               `${fileNameOf(editorTracks[0].path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase(),
             ) : undefined}

@@ -47,6 +47,8 @@ export interface SettingsViewProps {
   checkDirectory?: (path: string) => Promise<unknown>;
   /** How long a per-field confirmation stays; injected by tests. */
   confirmMs?: number;
+  /** The group shown first, so a link can land on the setting it names. */
+  initialGroup?: SettingsGroup;
 }
 
 /** Verbatim from the reference's quick presets. */
@@ -67,7 +69,9 @@ const CHINESE_SCRIPT_OPTIONS = [
 ];
 
 /** One group per question a reader arrives with, so the page can be navigated. */
-const GROUPS: Array<{ id: string; label: string }> = [
+export type SettingsGroup = "sources" | "writing" | "lyrics" | "automation" | "assistant" | "system";
+
+const GROUPS: Array<{ id: SettingsGroup; label: string }> = [
   { id: "sources", label: "Tag sources" },
   { id: "writing", label: "Tag writing" },
   { id: "lyrics", label: "Lyrics" },
@@ -140,6 +144,7 @@ export function SettingsView({
   loadRoots = defaultLoadRoots,
   checkDirectory = defaultCheckDirectory,
   confirmMs = DEFAULT_CONFIRM_MS,
+  initialGroup = "sources",
 }: SettingsViewProps) {
   const [background, setBackground] = React.useState<BackgroundTaggingSettings | null>(null);
   const [scheduleDraft, setScheduleDraft] = React.useState("0 0 * * *");
@@ -163,7 +168,7 @@ export function SettingsView({
   /** Per-field pending state, so saving one field does not lock the page. */
   const [pending, setPending] = React.useState<Record<string, boolean>>({});
   const [tagSourcesDirty, setTagSourcesDirty] = React.useState(false);
-  const [activeGroup, setActiveGroup] = React.useState(GROUPS[0].id);
+  const [activeGroup, setActiveGroup] = React.useState(initialGroup);
   const pageRef = React.useRef<HTMLDivElement>(null);
 
   const timers = React.useRef<number[]>([]);

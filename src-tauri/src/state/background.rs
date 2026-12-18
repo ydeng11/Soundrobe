@@ -229,6 +229,37 @@ pub struct BackgroundRun {
     pub file_coverage: Option<RunFileCoverage>,
 }
 
+impl BackgroundRun {
+    /// This run with its items' evidence left out, which is what a status
+    /// read lists: evidence across a history reaches tens of megabytes.
+    pub fn summary(&self) -> BackgroundRun {
+        BackgroundRun {
+            id: self.id.clone(),
+            trigger: self.trigger,
+            started_at: self.started_at.clone(),
+            finished_at: self.finished_at.clone(),
+            status: self.status,
+            tagged: self.tagged,
+            failed: self.failed,
+            message: self.message.clone(),
+            task_id: self.task_id.clone(),
+            items: self
+                .items
+                .iter()
+                .map(|item| ReleaseOutcome {
+                    evidence: None,
+                    path: item.path.clone(),
+                    status: item.status,
+                    reason: item.reason.clone(),
+                    authority: item.authority.clone(),
+                })
+                .collect(),
+            items_truncated: self.items_truncated,
+            file_coverage: self.file_coverage.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Persisted {
     #[serde(default)]
@@ -312,6 +343,32 @@ impl BackgroundState {
     /// Newest first.
     pub fn runs(&self) -> Vec<BackgroundRun> {
         self.lock().runs.clone()
+    }
+
+    /// The evidence `run_id` kept inline for `path`: `None` when there is no
+    /// such run, `Some(None)` when the run kept none for that release.
+    pub fn item_evidence(&self, run_id: &str, path: &str) -> Option<Option<serde_json::Value>> {
+        let inner = self.lock();
+        let run = inner.runs.iter().find(|run| run.id == run_id)?;
+        Some(run.items.iter().find(|item| item.path == path).and_then(|item| item.evidence.clone()))
+    }
+
+    /// Every run as `BackgroundRun::summary` gives it.
+    pub fn run_summaries(&self) -> Vec<BackgroundRun> {
+        self.lock().runs.iter().map(BackgroundRun::summary).collect()
+    }
+
+    /// Record the coverage of a finished run recorded before coverage was
+    /// stored. Kept in memory; the history file gains it with its next write.
+    pub fn backfill_file_coverage(&self, run_id: &str, coverage: RunFileCoverage) {
+        let mut inner = self.lock();
+        if let Some(run) = inner
+            .runs
+            .iter_mut()
+            .find(|run| run.id == run_id && run.file_coverage.is_none())
+        {
+            run.file_coverage = Some(coverage);
+        }
     }
 
     /// Record a run that is starting now and return its record.

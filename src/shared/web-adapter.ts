@@ -464,6 +464,7 @@ export interface MonitoringStatus extends BackgroundTaggingSettings {
   /** Configured directories that exist, or the mounted library roots. */
   effectiveDirectories: string[];
   running: WebTask[];
+  /** Run ledgers without item evidence; see `loadMonitoringRunEvidence`. */
   recentRuns: BackgroundRun[];
 }
 
@@ -677,6 +678,19 @@ export function loadMonitoringReleaseEvidence(
 ): Promise<{ path: string; runId: string | null; evidence: AutoTagEvidence | null }> {
   const { fetchImpl, baseUrl } = webRequestOptions(options);
   return requestCommand(fetchImpl, baseUrl, "monitoring:release-evidence", { albumPath });
+}
+
+/**
+ * The evidence one run kept for one release; `evidence` is null when none was
+ * kept. Status leaves evidence out, so a run's ledger reads it on demand.
+ */
+export function loadMonitoringRunEvidence(
+  runId: string,
+  albumPath: string,
+  options: WebRequestOptions = {},
+): Promise<{ evidence: AutoTagEvidence | null }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "monitoring:run-evidence", { runId, albumPath });
 }
 
 /** The folders that fixing an album's layout finding would move. Moves nothing. */

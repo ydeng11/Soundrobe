@@ -151,7 +151,7 @@ Use existing user data in place; do not reset or migrate formats silently:
 - `~/.soundrobe/artist-aliases.json`
 - `~/.soundrobe/background-tagging.json`
 - `~/.soundrobe/window-state.json`
-- `~/.soundrobe/auto-tagger.log`
+- `~/.soundrobe/soundrobe.log`
 - `~/.soundrobe/auto-tag-debug-YYYY-MM-DD.log`
 
 The legacy directory is removed only after migration succeeds. If migration

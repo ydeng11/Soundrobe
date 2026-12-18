@@ -11,6 +11,7 @@
 import React from "react";
 import { formatDuration } from "./format";
 import type { TrackData } from "../shared/desktop-api";
+import type { TrackReview } from "./review";
 import type { KeyField } from "./tags";
 import { ColumnHeaderCell } from "./ColumnHeader";
 import type { ColumnFilters, ColumnWidths, ResizableColumnKey, WebTableSort, WebTableSortKey } from "./trackTableView";
@@ -48,6 +49,8 @@ export interface TrackTableProps {
    * so the table keeps filling the pane instead of leaving a gap.
    */
   visibleColumns?: readonly WebTableColumnKey[];
+  /** Tracks in an album under review: the cells of the tags it concerns are highlighted and carry the reasoning. */
+  reviews?: ReadonlyMap<string, TrackReview>;
   /** Adds the leading `#` and trailing Time columns the workspace table carries. */
   workspace?: boolean;
   /**
@@ -91,6 +94,7 @@ export function TrackTable({
   onSelectTrack,
   onSelectionChange,
   visibleColumns,
+  reviews,
   workspace,
   onOpenMenu,
   onEdit,
@@ -288,6 +292,12 @@ export function TrackTable({
               track.albumArtist ??
               (track.albumArtists.length > 0 ? track.albumArtists.join(", ") : "");
             const lrc = directoryNames ? hasSidecarLrc(track.path, directoryNames) : false;
+            const review = reviews?.get(track.path);
+            // The file-name cell shows the title when the Title column is hidden.
+            const flagged = (key: WebTableColumnKey) => {
+              const field = key === "fileName" && stackTitle ? "title" : COLUMN_FIELD[key];
+              return Boolean(review && field && review.fields.includes(field));
+            };
 
             return (
               <tr
@@ -331,13 +341,12 @@ export function TrackTable({
                   <td
                     key={column.key}
                     data-column={column.key}
-                    className={
-                      column.key === "fileName"
-                        ? "sr-cell--name"
-                        : column.key === "lyrics" || column.key === "lrc" || column.key === "year"
-                          ? "sr-cell--muted"
-                          : undefined
-                    }
+                    className={[
+                      column.key === "fileName" && "sr-cell--name",
+                      (column.key === "lyrics" || column.key === "lrc" || column.key === "year") && "sr-cell--muted",
+                      flagged(column.key) && "sr-cell--review",
+                    ].filter(Boolean).join(" ") || undefined}
+                    title={flagged(column.key) ? review?.note : undefined}
                   >
                     {renderCell(column.key, {
                       track,

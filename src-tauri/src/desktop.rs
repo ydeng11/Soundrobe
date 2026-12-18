@@ -152,7 +152,7 @@ fn guarded_default_menu<R: tauri::Runtime>(
 }
 
 /// Initialise structured logging to stderr and append the same records to the
-/// `~/.soundrobe/auto-tagger.log`. `SOUNDROBE_LOG` controls the filter without
+/// `~/.soundrobe/soundrobe.log`. `SOUNDROBE_LOG` controls the filter without
 /// changing the persisted path.
 pub fn init_logging() {
     let data_dir = dirs::home_dir().map(|home| crate::state::paths::app_dir(&home));
