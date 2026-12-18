@@ -60,15 +60,16 @@ export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, widt
     };
   }, [popover, closePopover]);
 
-  const openPopover = () => {
-    if (popover) return closePopover(false);
+  const toggleFilter = () => {
     const box = funnelRef.current?.getBoundingClientRect();
-    if (!box) return undefined;
+    if (popover || !box) {
+      closePopover(false);
+      return;
+    }
     setPopover({
       top: box.bottom + POPOVER_GAP,
       left: Math.max(POPOVER_GAP, Math.min(box.left, window.innerWidth - POPOVER_WIDTH - POPOVER_GAP)),
     });
-    return undefined;
   };
 
   const currentWidth = () => width ?? cellRef.current?.getBoundingClientRect().width ?? MIN_COLUMN_WIDTH;
@@ -103,7 +104,7 @@ export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, widt
             aria-expanded={popover !== null}
             aria-haspopup="true"
             data-active={filtered ? "true" : undefined}
-            onClick={openPopover}
+            onClick={toggleFilter}
           >
             <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
               <path d="M2 3h12l-4.5 5.5V13l-3 1.5V8.5z" fill="currentColor" />

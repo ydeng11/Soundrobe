@@ -204,31 +204,35 @@ export function TrackWorkbench({
     <>
       <div className={`sr-work${editorVisible && workWidth >= SIDE_EDITOR_FROM ? " sr-work--side" : ""}`} ref={attachWork}>
         <div className="sr-work__table">
-          {empty ?? (nothingMatches ? (
-            <div className="sr-empty" data-testid="workspace-empty">
-              <h3 className="sr-empty__title">No tracks match the column filters</h3>
-              <button type="button" className="sr-btn" onClick={() => setFilters({})}>Clear filters</button>
-            </div>
-          ) : (
-            <TrackTable
-              tracks={displayedTracks}
-              workspace
-              selectedPaths={selectedPaths}
-              directoryNames={directoryNames}
-              coverDataUrl={coverDataUrl}
-              sort={view.sort}
-              onSortChange={setSort}
-              filters={view.filters}
-              onFiltersChange={setFilters}
-              widths={view.widths}
-              onWidthsChange={setWidths}
-              onSelectTrack={(path) => selectTracks([path])}
-              onSelectionChange={selectTracks}
-              visibleColumns={visibleColumns}
-              onOpenMenu={openMenu}
-              onEdit={(field) => focusLater({ kind: "field", field })}
-            />
-          ))}
+          {empty ?? (
+            <>
+              <TrackTable
+                tracks={displayedTracks}
+                workspace
+                selectedPaths={selectedPaths}
+                directoryNames={directoryNames}
+                coverDataUrl={coverDataUrl}
+                sort={view.sort}
+                onSortChange={setSort}
+                filters={view.filters}
+                onFiltersChange={setFilters}
+                widths={view.widths}
+                onWidthsChange={setWidths}
+                onSelectTrack={(path) => selectTracks([path])}
+                onSelectionChange={selectTracks}
+                visibleColumns={visibleColumns}
+                onOpenMenu={openMenu}
+                onEdit={(field) => focusLater({ kind: "field", field })}
+              />
+              {/* The header stays, so the filter that hid every row can still be edited. */}
+              {nothingMatches && (
+                <div className="sr-empty" data-testid="workspace-empty">
+                  <h3 className="sr-empty__title">No tracks match the column filters</h3>
+                  <button type="button" className="sr-btn" onClick={() => setFilters({})}>Clear filters</button>
+                </div>
+              )}
+            </>
+          )}
         </div>
         <aside
           className="sr-pane sr-inspector"

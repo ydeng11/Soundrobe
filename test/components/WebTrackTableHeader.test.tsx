@@ -85,6 +85,30 @@ describe("double-clicking a cell to edit it", () => {
     expect(props.onEdit).toHaveBeenCalledWith("genre");
   });
 
+  it("restores the selection the browser's first click of the double-click collapsed", () => {
+    // A real double-click is click, click, dblclick, and the first click on a
+    // row selects just that row. The double-click must give back what it replaced.
+    const { props, rows } = setup({ selectedPaths: ["/m/a.flac", "/m/b.flac"] });
+    const target = cell(rows[1], "genres");
+    fireEvent.click(target, { detail: 1 });
+    expect(props.onSelectTrack).toHaveBeenLastCalledWith("/m/b.flac");
+    fireEvent.click(target, { detail: 2 });
+    fireEvent.doubleClick(target);
+    expect(props.onSelectionChange).toHaveBeenLastCalledWith(["/m/a.flac", "/m/b.flac"]);
+    expect(props.onEdit).toHaveBeenCalledWith("genre");
+  });
+
+  it("does not restore an old selection on a later double-click of a lone row", () => {
+    const { props, rows } = setup({ selectedPaths: ["/m/a.flac", "/m/b.flac"] });
+    const target = cell(rows[1], "genres");
+    fireEvent.click(target, { detail: 1 });
+    // The selection is now one row; double-clicking it must not bring the pair back.
+    props.onSelectionChange.mockClear();
+    fireEvent.click(cell(rows[2], "genres"), { detail: 1 });
+    fireEvent.doubleClick(cell(rows[2], "genres"));
+    expect(props.onSelectionChange).not.toHaveBeenCalled();
+  });
+
   it("selects the row first when it is not part of the selection", () => {
     const { props, rows } = setup({ selectedPaths: ["/m/a.flac"] });
     fireEvent.doubleClick(cell(rows[2], "title"));

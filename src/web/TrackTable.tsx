@@ -97,6 +97,12 @@ export function TrackTable({
 }: TrackTableProps) {
   const selected = React.useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const anchorRef = React.useRef<string | null>(null);
+  /**
+   * The multi-selection a plain click on one of its rows replaced. A
+   * double-click is click, click, dblclick, so the editor-opening double-click
+   * gives it back instead of leaving only the row that was clicked.
+   */
+  const replacedSelection = React.useRef<{ path: string; paths: string[] } | null>(null);
   const press = React.useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
 
   const columns = React.useMemo(
@@ -179,6 +185,13 @@ export function TrackTable({
     }
     const additive = event.metaKey || event.ctrlKey;
     const range = event.shiftKey;
+    // The second click of a double-click must not forget what the first one replaced.
+    if (event.detail < 2) {
+      replacedSelection.current =
+        !additive && !range && selected.size > 1 && selected.has(path)
+          ? { path, paths: [...selectedPaths] }
+          : null;
+    }
 
     if (additive) {
       const next = new Set(selected);
@@ -299,7 +312,10 @@ export function TrackTable({
                   const cell = (event.target as HTMLElement).closest<HTMLElement>("td[data-column]");
                   // The two clicks of a double-click already selected the row; a
                   // selection that holds it, one row or several, must stay as it is.
-                  if (!selected.has(track.path)) {
+                  const replaced = replacedSelection.current;
+                  replacedSelection.current = null;
+                  if (replaced?.path === track.path) onSelectionChange?.(replaced.paths);
+                  else if (!selected.has(track.path)) {
                     anchorRef.current = track.path;
                     onSelectTrack(track.path);
                   }

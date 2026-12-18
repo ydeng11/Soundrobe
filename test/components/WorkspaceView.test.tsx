@@ -745,6 +745,8 @@ describe("WorkspaceView editor, row menu and More tags", () => {
 
       fireEvent.change(screen.getByRole("textbox", { name: "Filter Genres" }), { target: { value: "zzz" } });
       expect(await screen.findByRole("heading", { name: "No tracks match the column filters" })).toBeTruthy();
+      // The box that set the filter is still there to change it.
+      expect(screen.getByRole("textbox", { name: "Filter Genres" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
       expect(order()).toEqual(["01.mp3", "02.mp3", "03.mp3"]);
     });
