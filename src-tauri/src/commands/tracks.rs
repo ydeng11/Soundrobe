@@ -478,16 +478,16 @@ fn collect_id3_extra_tags(tag: &Id3v2Tag, source: &str, rows: &mut Vec<ExtraTag>
     for frame in tag {
         match frame {
             Frame::UserText(frame) => {
-                for nul_value in frame.content.split('\0').filter(|value| !value.is_empty()) {
-                    if frame.description.eq_ignore_ascii_case("ARTISTS") {
-                        for value in nul_value.split(';').filter(|value| !value.is_empty()) {
-                            push_extra_tag(rows, "ARTISTS".to_string(), value.to_string(), source);
-                        }
-                    } else {
+                if let Some(key) = plural_list_description(&frame.description) {
+                    for value in split_list_values(&frame.content) {
+                        push_extra_tag(rows, key.to_string(), value, source);
+                    }
+                } else {
+                    for value in frame.content.split('\0').filter(|value| !value.is_empty()) {
                         push_extra_tag(
                             rows,
                             frame.description.to_string(),
-                            nul_value.to_string(),
+                            value.to_string(),
                             source,
                         );
                     }
@@ -1399,6 +1399,12 @@ fn id3_user_text_values_at(data: &[u8], start: usize, wanted: &str) -> Vec<Strin
         offset = body_end;
     }
     values
+}
+
+pub(crate) fn plural_list_description(description: &str) -> Option<&'static str> {
+    ["ARTISTS", "ALBUMARTISTS", "REMIXER"]
+        .into_iter()
+        .find(|key| key.eq_ignore_ascii_case(description))
 }
 
 pub(crate) fn split_list_values(text: &str) -> Vec<String> {

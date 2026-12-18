@@ -3,8 +3,8 @@
 
 use crate::commands::lyrics::{is_lyrics_alias, LyricsDocument};
 use crate::commands::tracks::{
-    id3_user_text_values, read_track_metadata, split_list_values, strip_wav_padding,
-    unreadable_track_data, TrackData,
+    id3_user_text_values, plural_list_description, read_track_metadata, split_list_values,
+    strip_wav_padding, unreadable_track_data, TrackData,
 };
 use crate::error::ApiError;
 #[cfg(all(test, unix))]
@@ -1687,7 +1687,7 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         }
     }
     for (description, values) in groups {
-        let separator = if description.eq_ignore_ascii_case("ARTISTS") {
+        let separator = if plural_list_description(&description).is_some() {
             ";"
         } else {
             "\0"
@@ -8620,6 +8620,37 @@ mod tests {
     }
 
     #[test]
+    fn extra_tags_editor_round_trips_plural_list_rows() {
+        let (root, path) = copy_fixture();
+        let lists = serde_json::json!({"albumArtists": ["AA One", "AA Two"], "remixers": ["DJ One", "DJ Two"]});
+        write_track_dispatch(&path, &serde_json::from_value(lists).unwrap()).unwrap();
+        let plural_rows = || {
+            crate::commands::tracks::read_extra_tags(&path)
+                .into_iter()
+                .filter(|row| matches!(row.key.as_str(), "ALBUMARTISTS" | "REMIXER"))
+                .map(|row| (row.key, row.value))
+                .collect::<Vec<_>>()
+        };
+        let expected = [("ALBUMARTISTS", "AA One"), ("ALBUMARTISTS", "AA Two"), ("REMIXER", "DJ One"), ("REMIXER", "DJ Two")]
+            .map(|(key, value)| (key.to_string(), value.to_string()));
+        assert_eq!(plural_rows(), expected, "the editor shows one row per name");
+
+        let rows = crate::commands::tracks::read_extra_tags(&path)
+            .into_iter()
+            .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+            .collect::<Vec<_>>();
+        write_extra_tags_dispatch(&path, &rows).unwrap();
+        assert_eq!(plural_rows(), expected, "saving the editor unchanged keeps one row per name");
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(tag.get_user_text("ALBUMARTISTS"), Some("AA One;AA Two"));
+        assert_eq!(tag.get_user_text("REMIXER"), Some("DJ One;DJ Two"));
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.album_artists, ["AA One", "AA Two"]);
+        assert_eq!(track.remixers, ["DJ One", "DJ Two"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn utf16_txxx_lists_read_and_survive_an_unrelated_edit() {
         let (root, path) = copy_fixture();
         let audio = mpeg_payload(&fs::read(&path).unwrap()).unwrap().to_vec();
@@ -8673,9 +8704,7 @@ mod tests {
     fn nul_separated_txxx_lists_read_as_separate_values() {
         for name in ["minimal.mp3", "minimal.wav"] {
             let (root, path) = copy_to_temp(&media_fixture(name), name);
-            let rows = ["DJ One", "DJ Two"].map(|value| ExtraTagUpdate { key: "REMIXER".into(), value: value.into() });
-            write_extra_tags_dispatch(&path, &rows).unwrap();
-            let stored_remixer = || {
+            let stored_tag = || {
                 let bytes = fs::read(&path).unwrap();
                 let options = ParseOptions::new().read_properties(false);
                 let tag = if name.ends_with(".wav") {
@@ -8683,8 +8712,12 @@ mod tests {
                 } else {
                     MpegFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
                 };
-                tag.unwrap().get_user_text("REMIXER").map(ToOwned::to_owned)
+                tag.unwrap_or_default()
             };
+            let stored_remixer = || stored_tag().get_user_text("REMIXER").map(ToOwned::to_owned);
+            let mut seed = stored_tag();
+            seed.insert_user_text("REMIXER".into(), "DJ One\0DJ Two".into());
+            seed.save_to_path(&path, WriteOptions::new()).unwrap();
             assert_eq!(stored_remixer().as_deref(), Some("DJ One\0DJ Two"), "{name}: seed stores one NUL-separated frame");
             assert_eq!(read_track_metadata(&path).unwrap().remixers, ["DJ One", "DJ Two"], "{name}");
 
