@@ -44,7 +44,7 @@ function makeApi(overrides: Partial<MoreTagsDialogProps["api"]> = {}): MoreTagsD
 async function open(tracks: TrackData[], api = makeApi(), extra: Partial<MoreTagsDialogProps> = {}) {
   const props = { onClose: vi.fn(), onApplied: vi.fn(), ...extra };
   render(<MoreTagsDialog api={api} tracks={tracks} {...props} />);
-  await screen.findByRole("region", { name: "Credits" });
+  await screen.findByRole("button", { name: "Add tag" });
   return { api, ...props };
 }
 
@@ -141,12 +141,35 @@ describe("MoreTagsDialog", () => {
     expect(screen.getByText(/could not be read, so they are hidden. unreadable/)).toBeTruthy();
   });
 
+  it("shows every tag the files carry and no empty rows for tags they lack", async () => {
+    const api = makeApi({
+      readExtraTags: vi.fn(async () => [
+        { key: "ENCODER", value: "EAC", source: "vorbis" },
+        { key: "REPLAYGAIN_TRACK_GAIN", value: "-6.1 dB", source: "vorbis" },
+      ]),
+    });
+    await open([A, B], api);
+    expect(screen.getByLabelText("ENCODER: EAC")).toBeTruthy();
+    expect(screen.getByLabelText("REPLAYGAIN_TRACK_GAIN: -6.1 dB")).toBeTruthy();
+    expect(screen.queryAllByLabelText(/^New /)).toEqual([]);
+    expect(screen.queryByRole("region", { name: "Notes" })).toBeNull();
+  });
+
+  it("says so when the files carry no other tags, rather than showing an empty body", async () => {
+    await open([track("/m/bare.flac", { artists: [], artist: null, albumArtists: [], albumArtist: null })]);
+    expect(screen.getByText(/no other tags/i)).toBeTruthy();
+  });
+
   it("offers lyrics for one file only", async () => {
+    const offered = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
+      return [...screen.getByRole("combobox").querySelectorAll("option")].map((option) => option.textContent);
+    };
     await open([A]);
-    expect(screen.getByLabelText("New lyrics value")).toBeTruthy();
+    expect(offered()).toContain("Lyrics");
     cleanup();
     await open([A, B]);
-    expect(screen.queryByLabelText("New lyrics value")).toBeNull();
+    expect(offered()).not.toContain("Lyrics");
   });
 
   it("keeps Escape to itself so an enclosing drawer is not closed with it", async () => {
@@ -156,7 +179,7 @@ describe("MoreTagsDialog", () => {
         <MoreTagsDialog api={makeApi()} tracks={[A]} onClose={vi.fn()} onApplied={vi.fn()} />
       </div>,
     );
-    await screen.findByRole("region", { name: "Credits" });
+    await screen.findByRole("button", { name: "Add tag" });
     fireEvent.keyDown(screen.getByLabelText("Artists: Lead"), { key: "Escape" });
     expect(outer).not.toHaveBeenCalled();
   });

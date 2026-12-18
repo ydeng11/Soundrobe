@@ -3072,6 +3072,8 @@
   font-size: var(--sr-fs-sm);
   line-height: var(--sr-lh-base);
   font-weight: var(--sr-fw-medium);
+  /* Raw tag keys such as REPLAYGAIN_TRACK_GAIN have no break points of their own. */
+  overflow-wrap: anywhere;
 }
 
 .sr-more__mixed {

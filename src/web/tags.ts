@@ -111,8 +111,6 @@ interface FieldSpec {
   section: Section;
   /** Several values per file (one credit per name). */
   list: boolean;
-  /** Shown even when no selected file has a value. */
-  always: boolean;
   /** Edited in a textarea and compared byte for byte. */
   multiline?: boolean;
   /** Only offered when exactly one file is selected. */
@@ -120,18 +118,18 @@ interface FieldSpec {
 }
 
 export const STANDARD_FIELDS: readonly FieldSpec[] = [
-  { id: "artists", label: "Artists", section: "Credits", list: true, always: true },
-  { id: "albumArtists", label: "Album artists", section: "Credits", list: true, always: true },
-  { id: "remixers", label: "Remixers", section: "Credits", list: true, always: false },
-  { id: "composer", label: "Composer", section: "Credits", list: false, always: true },
-  { id: "comment", label: "Comment", section: "Notes", list: false, always: true },
-  { id: "description", label: "Description", section: "Notes", list: false, always: true },
-  { id: "lyrics", label: "Lyrics", section: "Notes", list: false, always: true, multiline: true, singleFileOnly: true },
-  { id: "musicbrainzTrackId", label: "MusicBrainz track", section: "Identifiers and other tags", list: false, always: false },
-  { id: "musicbrainzAlbumId", label: "MusicBrainz album", section: "Identifiers and other tags", list: false, always: false },
-  { id: "musicbrainzArtistId", label: "MusicBrainz artist", section: "Identifiers and other tags", list: false, always: false },
-  { id: "discogsReleaseId", label: "Discogs release", section: "Identifiers and other tags", list: false, always: false },
-  { id: "discogsArtistId", label: "Discogs artist", section: "Identifiers and other tags", list: false, always: false },
+  { id: "artists", label: "Artists", section: "Credits", list: true },
+  { id: "albumArtists", label: "Album artists", section: "Credits", list: true },
+  { id: "remixers", label: "Remixers", section: "Credits", list: true },
+  { id: "composer", label: "Composer", section: "Credits", list: false },
+  { id: "comment", label: "Comment", section: "Notes", list: false },
+  { id: "description", label: "Description", section: "Notes", list: false },
+  { id: "lyrics", label: "Lyrics", section: "Notes", list: false, multiline: true, singleFileOnly: true },
+  { id: "musicbrainzTrackId", label: "MusicBrainz track", section: "Identifiers and other tags", list: false },
+  { id: "musicbrainzAlbumId", label: "MusicBrainz album", section: "Identifiers and other tags", list: false },
+  { id: "musicbrainzArtistId", label: "MusicBrainz artist", section: "Identifiers and other tags", list: false },
+  { id: "discogsReleaseId", label: "Discogs release", section: "Identifiers and other tags", list: false },
+  { id: "discogsArtistId", label: "Discogs artist", section: "Identifiers and other tags", list: false },
 ];
 
 /** Extra (non-standard) tags offered by "Add tag"; any other key can be typed. */
@@ -241,7 +239,6 @@ export function rowsOf(files: FileTags[]): TagRow[] {
     for (const [value, paths] of carriers) {
       rows.push({ id: `${field}\u0000${value}`, field, from: value, value, carriers: paths, removed: false });
     }
-    if (carriers.size === 0 && spec?.always) rows.push(newRow(field));
   }
   return rows;
 }

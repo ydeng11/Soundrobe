@@ -1,5 +1,6 @@
 /**
- * More tags: every tag that is not a key tag, for one or many files.
+ * More tags: every tag that is not a key tag, for one or many files. Only
+ * tags some selected file carries are listed; any other is added with Add tag.
  *
  * Each value shows how many selected files carry it. Editing or removing it
  * touches only those files, and a new value goes to all of them. Applying
@@ -242,6 +243,9 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
         <div className="sr-more__body">
           {!files && <p className="sr-more__note" role="status">Reading tags…</p>}
           {extrasError && <p className="sr-more__note is-warning">{extrasError}</p>}
+          {files && rows.length === 0 && (
+            <p className="sr-more__note">{count === 1 ? "This file has" : "These files have"} no other tags. Use Add tag to add one.</p>
+          )}
           {files && SECTIONS.map((section) => {
             const fields = [...new Set(rows.filter((row) => sectionOf(row.field) === section).map((row) => row.field))];
             if (fields.length === 0) return null;

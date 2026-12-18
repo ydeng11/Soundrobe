@@ -171,8 +171,20 @@ describe("planWrites", () => {
     expect(writes).toEqual([{ path: "/b.flac", fields: { artists: ["Lead", "Other", "Guest"] }, extras: null }]);
   });
 
+  it("lists only the tags the files carry, however many there are, with no empty rows", () => {
+    // An empty row per known tag made the dialog read as a fixed form; any tag is added through Add tag instead.
+    const file = fileTagsOf(track("/e.flac"), [
+      extra("ENCODER", "EAC"), extra("REPLAYGAIN_TRACK_GAIN", "-6.1 dB"), extra("CATALOGNUMBER", "B0001"),
+    ]);
+    const rows = rowsOf([file]);
+    expect(rows.map((row) => row.field)).toEqual([
+      "artists", "albumArtists", "CATALOGNUMBER", "ENCODER", "REPLAYGAIN_TRACK_GAIN",
+    ]);
+    expect(rows.every((row) => row.from !== null)).toBe(true);
+  });
+
   it("a new single-value tag is written to all selected files", () => {
-    const rows = rowsOf(files()).map((row) => (row.field === "composer" ? { ...row, value: "Ravel" } : row));
+    const rows = [...rowsOf(files()), { ...newRow("composer"), value: "Ravel" }];
     const writes = planWrites(files(), rows);
     expect(writes.map((write) => write.fields)).toEqual([{ composer: "Ravel" }, { composer: "Ravel" }]);
   });
@@ -200,7 +212,9 @@ describe("planWrites", () => {
   });
 
   it("offers lyrics for one file only, since lyrics belong to one recording", () => {
-    expect(rowsOf([fileTagsOf(a, []), fileTagsOf(b, [])]).some((row) => row.field === "lyrics")).toBe(false);
-    expect(rowsOf([fileTagsOf(a, [])]).some((row) => row.field === "lyrics")).toBe(true);
+    const lyrics = { plainLyrics: "la", syncedLyrics: null, language: "en" };
+    const sung = [track("/a.flac", { lyrics }), track("/b.flac", { lyrics })].map((item) => fileTagsOf(item, []));
+    expect(rowsOf(sung).some((row) => row.field === "lyrics")).toBe(false);
+    expect(rowsOf(sung.slice(0, 1)).some((row) => row.field === "lyrics")).toBe(true);
   });
 });
