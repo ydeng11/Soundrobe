@@ -3177,7 +3177,7 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
     apply_ape_text(tag, "ALBUM", &patch.album)?;
     apply_ape_text(tag, "ALBUM ARTIST", &patch.album_artist)?;
     apply_ape_text(tag, "DATE", &patch.year)?;
-    apply_ape_text(tag, "GENRE", &patch.genre)?;
+    apply_ape_genre(tag, &patch.genre)?;
     apply_ape_text(tag, "COMPOSER", &patch.composer)?;
     apply_ape_text(tag, "COMMENT", &patch.comment)?;
     apply_ape_text(tag, "DESCRIPTION", &patch.description)?;
@@ -3219,6 +3219,18 @@ fn apply_ape_text(tag: &mut ApeTag, key: &str, patch: &Patch<String>) -> Result<
         )?),
     }
     Ok(())
+}
+
+/// Genres are written one per entry; APE keeps multiple values NUL-separated
+/// in one item, as it does for ARTIST.
+fn apply_ape_genre(tag: &mut ApeTag, patch: &Patch<String>) -> Result<(), ApiError> {
+    match patch {
+        Patch::Value(value) => {
+            let values = split_list(value);
+            apply_ape_text(tag, "GENRE", &Patch::Value(values.join(LIST_SEPARATOR)))
+        }
+        other => apply_ape_text(tag, "GENRE", other),
+    }
 }
 
 fn apply_ape_lyrics(tag: &mut ApeTag, patch: &Patch<LyricsDocument>) -> Result<(), ApiError> {
@@ -3358,7 +3370,7 @@ fn apply_mp4_patch(tag: &mut Ilst, patch: &TrackPatch) {
     apply_mp4_plural(tag, &plural_tags::REMIXERS, patch);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9day"), &patch.year);
     apply_mp4_number_pair(tag, patch);
-    apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9gen"), &patch.genre);
+    apply_mp4_genre(tag, &patch.genre);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9wrt"), &patch.composer);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"\xa9cmt"), &patch.comment);
     apply_mp4_text(tag, AtomIdent::Fourcc(*b"desc"), &patch.description);
@@ -3380,6 +3392,24 @@ fn apply_mp4_text(tag: &mut Ilst, ident: AtomIdent<'static>, patch: &Patch<Strin
         Patch::Omitted => {}
         Patch::Null => drop(tag.remove(&ident)),
         Patch::Value(value) => tag.replace_atom(Atom::new(ident, AtomData::UTF8(value.clone()))),
+    }
+}
+
+fn apply_mp4_genre(tag: &mut Ilst, patch: &Patch<String>) {
+    let ident = AtomIdent::Fourcc(*b"\xa9gen");
+    match patch {
+        Patch::Omitted => {}
+        Patch::Null => drop(tag.remove(&ident)),
+        Patch::Value(value) => {
+            let data = split_list(value)
+                .into_iter()
+                .map(AtomData::UTF8)
+                .collect::<Vec<_>>();
+            match Atom::from_collection(ident.clone(), data) {
+                Some(atom) => tag.replace_atom(atom),
+                None => drop(tag.remove(&ident)),
+            }
+        }
     }
 }
 
@@ -3525,7 +3555,7 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     apply_vorbis_number(tag, "TRACKTOTAL", &patch.track_total);
     apply_vorbis_number(tag, "DISCNUMBER", &patch.disc_number);
     apply_vorbis_number(tag, "DISCTOTAL", &patch.disc_total);
-    apply_vorbis_string(tag, "GENRE", &patch.genre);
+    apply_vorbis_genre(tag, &patch.genre);
     apply_vorbis_string(tag, "COMPOSER", &patch.composer);
     apply_vorbis_string(tag, "COMMENT", &patch.comment);
     apply_vorbis_string(tag, "DESCRIPTION", &patch.description);
@@ -3536,6 +3566,19 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     apply_vorbis_provider(tag, "MUSICBRAINZ_ARTISTID", &patch.musicbrainz_artist_id);
     apply_vorbis_provider(tag, "DISCOGS_ARTIST_ID", &patch.discogs_artist_id);
     apply_vorbis_provider(tag, "DISCOGS_RELEASE_ID", &patch.discogs_release_id);
+}
+
+fn apply_vorbis_genre(tag: &mut lofty::ogg::VorbisComments, patch: &Patch<String>) {
+    match patch {
+        Patch::Omitted => {}
+        Patch::Null => drop(tag.remove("GENRE")),
+        Patch::Value(value) => {
+            drop(tag.remove("GENRE"));
+            for genre in split_list(value) {
+                tag.push("GENRE".to_string(), genre);
+            }
+        }
+    }
 }
 
 fn apply_vorbis_string(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Patch<String>) {
@@ -3673,11 +3716,7 @@ fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Resu
     }
     apply_year(tag, &patch.year, use_id3v23);
     apply_text_frame(tag, "TCOM", &patch.composer);
-    match &patch.genre {
-        Patch::Omitted => {}
-        Patch::Null => tag.remove_genre(),
-        Patch::Value(value) => tag.set_genre(value.clone()),
-    }
+    apply_genre_frame(tag, &patch.genre);
     match &patch.comment {
         Patch::Omitted => {}
         Patch::Null => tag.remove_comment(),
@@ -3762,6 +3801,19 @@ fn apply_text_frame(tag: &mut Id3v2Tag, id: &'static str, patch: &Patch<String>)
                 value.clone(),
             )));
         }
+    }
+}
+
+/// TCON holds one NUL-separated string; lofty rewrites it to the "(Pop)Rock"
+/// refinement form when the tag is saved as ID3v2.3.
+fn apply_genre_frame(tag: &mut Id3v2Tag, patch: &Patch<String>) {
+    match patch {
+        Patch::Value(value) => apply_text_frame(
+            tag,
+            "TCON",
+            &Patch::Value(split_list(value).join(LIST_SEPARATOR)),
+        ),
+        other => apply_text_frame(tag, "TCON", other),
     }
 }
 
@@ -8864,5 +8916,164 @@ mod tests {
             assert_eq!(stored_tag().get_user_text("LABEL"), Some("New Label"), "{name}");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    // Navidrome lists a track under each genre only when the file holds the
+    // genres as separate values, so the app's "; "-joined genre must reach
+    // the file as one entry per genre.
+    fn genre_patch(value: &str) -> TrackPatch {
+        serde_json::from_value(serde_json::json!({ "genre": value })).unwrap()
+    }
+
+    fn flac_genres(path: &Path) -> Vec<String> {
+        let mut file = File::open(path).unwrap();
+        let flac = FlacFile::read_from(&mut file, ParseOptions::new().read_properties(false))
+            .unwrap();
+        flac.vorbis_comments()
+            .unwrap()
+            .get_all("GENRE")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn flac_writes_one_genre_comment_per_genre_and_reads_them_joined() {
+        let (root, path) = copy_flac_fixture();
+        write_flac_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        assert_eq!(flac_genres(&path), ["Pop", "Rock"]);
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Pop; Rock")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn genres_keep_commas_and_slashes_inside_one_value() {
+        let (root, path) = copy_flac_fixture();
+        write_flac_atomic(&path, &genre_patch("Folk, World, & Country; Funk / Soul")).unwrap();
+        assert_eq!(
+            flac_genres(&path),
+            ["Folk, World, & Country", "Funk / Soul"]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_single_genre_reads_back_unchanged_and_survives_a_save_without_genre() {
+        let (root, path) = copy_flac_fixture();
+        for legacy in ["Pop\\Rock", "Pop, Rock"] {
+            let mut file = File::open(&path).unwrap();
+            let mut flac =
+                FlacFile::read_from(&mut file, ParseOptions::new().read_properties(false))
+                    .unwrap();
+            drop(file);
+            let comments = flac.vorbis_comments_mut().unwrap();
+            drop(comments.remove("GENRE"));
+            comments.push("GENRE".to_string(), legacy.to_string());
+            flac.save_to_path(&path, WriteOptions::new()).unwrap();
+            assert_eq!(read_track_metadata(&path).unwrap().genre.as_deref(), Some(legacy));
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": format!("Edit {legacy}")}))
+                    .unwrap();
+            write_flac_atomic(&path, &patch).unwrap();
+            assert_eq!(flac_genres(&path), [legacy]);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ogg_writes_one_genre_comment_per_genre() {
+        let (root, path) = copy_ogg_fixture("vorbis.ogg");
+        write_ogg_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let ogg = VorbisFile::read_from(&mut file, ParseOptions::new().read_properties(false))
+            .unwrap();
+        let genres: Vec<_> = ogg.vorbis_comments().get_all("GENRE").collect();
+        assert_eq!(genres, ["Pop", "Rock"]);
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Pop; Rock")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mp3_tcon_holds_nul_separated_genres_in_v24_and_refinement_form_in_v23() {
+        let (root, path) = copy_valid_mpeg_fixture();
+        write_mp3_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        assert_eq!(read_id3v2(&path).unwrap().get_text(&frame_id("TCON")), Some("Pop\0Rock"));
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Pop; Rock")
+        );
+        // Lyrics force ID3v2.3, which cannot carry NUL-separated text; lofty
+        // writes the v2.3 refinement form "(Jazz)Blues" that it reads back as two.
+        let patch: TrackPatch = serde_json::from_value(
+            serde_json::json!({"genre": "Jazz; Blues", "lyrics": "la la"}),
+        )
+        .unwrap();
+        write_mp3_atomic(&path, &patch).unwrap();
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Jazz; Blues")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mp3_save_without_genre_keeps_tcon_bytes() {
+        let (root, path) = copy_valid_mpeg_fixture();
+        write_mp3_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Other"})).unwrap();
+        write_mp3_atomic(&path, &patch).unwrap();
+        assert_eq!(read_id3v2(&path).unwrap().get_text(&frame_id("TCON")), Some("Pop\0Rock"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mp4_holds_one_genre_value_per_genre() {
+        let (root, path) = copy_to_temp(&media_fixture("minimal.m4a"), "track.m4a");
+        write_mp4_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        let mut source = File::open(&path).unwrap();
+        let parsed =
+            Mp4File::read_from(&mut source, ParseOptions::new().read_properties(false)).unwrap();
+        let atom = parsed
+            .ilst()
+            .unwrap()
+            .get(&AtomIdent::Fourcc(*b"\xa9gen"))
+            .unwrap();
+        let values: Vec<_> = atom
+            .data()
+            .map(|data| match data {
+                AtomData::UTF8(text) => text.clone(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(values, ["Pop", "Rock"]);
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Pop; Rock")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ape_holds_nul_separated_genres() {
+        let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        write_ape_atomic(&path, &genre_patch("Pop; Rock")).unwrap();
+        let mut source = File::open(&path).unwrap();
+        let ape = ApeFile::read_from(&mut source, ParseOptions::new().read_properties(false))
+            .unwrap();
+        match ape.ape().unwrap().get("GENRE").unwrap().value() {
+            ItemValue::Text(text) => assert_eq!(text, "Pop\0Rock"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            read_track_metadata(&path).unwrap().genre.as_deref(),
+            Some("Pop; Rock")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
