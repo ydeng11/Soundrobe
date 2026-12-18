@@ -55,6 +55,8 @@ export function RowMenu({ x, y, label, items, onClose }: RowMenuProps) {
       next.focus();
     } else if (event.key === "Escape" || event.key === "Tab") {
       event.preventDefault();
+      // A dialog around the menu closes on Escape; this Escape only closes the menu.
+      event.stopPropagation();
       onClose(true);
     }
   };

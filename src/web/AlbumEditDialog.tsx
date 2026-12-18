@@ -1,23 +1,21 @@
 /**
  * Album-level tag editor opened from Monitoring.
  *
- * It reuses the workspace track table as its middle pane and the workspace tag
- * editor as its sidebar, so an operator fixes a release without leaving the
- * page that reported the problem. Every track starts selected, so album-level
- * fields edit at once; selecting fewer narrows the edit. Every other tag is in
- * the More tags dialog, opened from the editor.
+ * It shows the same track table and tag editor as the workspace (the shared
+ * `TrackWorkbench`), so an operator fixes a release without leaving the page
+ * that reported the problem and works the way they do in the workspace: click a
+ * row to edit just that track, Cmd-click or Shift-click for several, right-click
+ * for More tags or to select the whole disc. Every track starts selected, so
+ * album-level fields edit at once.
  */
 
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
 import { albumNameOf } from "./review";
-import { fileNameOf } from "./columns";
-import { MoreTagsDialog } from "./MoreTagsDialog";
-import { TagEditor } from "./TagEditor";
 import { ToolDrawer } from "./ToolDrawer";
-import { TrackTable } from "./TrackTable";
+import { TrackWorkbench } from "./TrackWorkbench";
 import { useTagDrafts } from "./useTagDrafts";
-import type { WebTableColumnKey } from "./columns";
+import { loadVisibleColumns } from "./workspacePrefs";
 
 export interface AlbumEditDialogProps {
   albumPath: string;
@@ -39,14 +37,12 @@ type AlbumLoad =
   | { kind: "failed"; reason: string }
   | { kind: "ready"; tracks: TrackData[]; names: ReadonlySet<string>; coverDataUrl: string | null };
 
-const COLUMNS: readonly WebTableColumnKey[] = ["fileName", "title", "artists", "albums", "year", "genres"];
-
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
 
 export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProps) {
   const [load, setLoad] = React.useState<AlbumLoad>({ kind: "loading" });
   const [selected, setSelected] = React.useState<string[]>([]);
-  const [moreTags, setMoreTags] = React.useState<{ paths: string[]; focusField?: string } | null>(null);
+  const [visibleColumns] = React.useState(loadVisibleColumns);
 
   React.useEffect(() => {
     let active = true;
@@ -77,7 +73,6 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
   }, [albumPath, api]);
 
   const tracks = React.useMemo(() => (load.kind === "ready" ? load.tracks : []), [load]);
-  const selectedTracks = tracks.filter((track) => selected.includes(track.path));
 
   const mergeWritten = React.useCallback((updated: TrackData[]) => {
     if (updated.length === 0) return;
@@ -89,11 +84,6 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
     );
   }, []);
   const drafts = useTagDrafts({ api, tracks, onWritten: mergeWritten });
-
-  const hasLrc =
-    load.kind === "ready" && selectedTracks.length === 1
-      ? load.names.has(`${fileNameOf(selectedTracks[0].path).replace(/\.[^.]+$/, "")}.lrc`.toLowerCase())
-      : undefined;
 
   return (
     <ToolDrawer
@@ -109,56 +99,19 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
       )}
       {load.kind === "ready" && (
         <div className="sr-album-edit">
-          <div className="sr-album-edit__main">
-            <div className="sr-toolbar">
-              <button type="button" className="sr-btn" onClick={() => setSelected(tracks.map((track) => track.path))}>
-                Select all
-              </button>
-              <button type="button" className="sr-btn" onClick={() => setSelected([])}>
-                Select none
-              </button>
-              <span className="sr-field__static">
-                {selectedTracks.length} of {tracks.length} selected
-              </span>
-            </div>
-            <div className="sr-album-edit__table">
-              <TrackTable
-                tracks={tracks}
-                selectedPaths={selected}
-                directoryNames={load.names}
-                coverDataUrl={load.coverDataUrl}
-                onSelectTrack={(path) => setSelected([path])}
-                onSelectionChange={setSelected}
-                visibleColumns={COLUMNS}
-              />
-            </div>
-          </div>
-          <aside className="sr-album-edit__editor" aria-label="Track editor">
-            <TagEditor
-              tracks={selectedTracks}
-              suggestionTracks={tracks}
-              drafts={drafts}
-              hasLrc={hasLrc}
-              onMoreTags={(focusField) => setMoreTags({ paths: selectedTracks.map((track) => track.path), focusField })}
-            />
-          </aside>
+          <TrackWorkbench
+            api={api}
+            tracks={tracks}
+            suggestionTracks={tracks}
+            directoryNames={load.names}
+            coverDataUrl={load.coverDataUrl}
+            visibleColumns={visibleColumns}
+            selectedPaths={selected}
+            onSelectionChange={setSelected}
+            drafts={drafts}
+            onWritten={mergeWritten}
+          />
         </div>
-      )}
-      {moreTags && (
-        <MoreTagsDialog
-          api={api}
-          tracks={moreTags.paths
-            .map((path) => tracks.find((track) => track.path === path))
-            .filter((track): track is TrackData => Boolean(track))}
-          focusField={moreTags.focusField}
-          onClose={() => setMoreTags(null)}
-          onWritten={mergeWritten}
-          onApplied={(updated) => {
-            mergeWritten(updated);
-            drafts.noteSaved([...new Set(updated.map((track) => track.path))]);
-            setMoreTags(null);
-          }}
-        />
       )}
     </ToolDrawer>
   );

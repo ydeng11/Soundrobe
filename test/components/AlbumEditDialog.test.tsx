@@ -13,6 +13,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { AlbumEditDialog, type AlbumEditDialogProps } from "../../src/web/AlbumEditDialog";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
 import { installDialogPolyfill } from "../helpers/dialog";
+import { installMemoryStorage } from "../helpers/storage";
 
 beforeAll(installDialogPolyfill);
 afterEach(() => cleanup());
@@ -83,7 +84,7 @@ function makeApi(overrides: Partial<AlbumEditDialogProps["api"]> = {}): AlbumEdi
 
 async function openDialog(api = makeApi(), onClose = vi.fn()) {
   render(<AlbumEditDialog albumPath={ALBUM} api={api} onClose={onClose} />);
-  await screen.findByText("2 of 2 selected");
+  await screen.findByRole("heading", { name: "2 tracks selected" });
   return { api, onClose };
 }
 
@@ -113,9 +114,8 @@ describe("AlbumEditDialog", () => {
     await openDialog();
     fireEvent.click(within(screen.getAllByTestId("workspace-row")[1]).getByRole("button"));
 
-    expect(await screen.findByText("1 of 2 selected")).toBeTruthy();
     const title = screen.getByLabelText("Title") as HTMLInputElement;
-    expect(title.disabled).toBe(false);
+    await waitFor(() => expect(title.disabled).toBe(false));
     expect(title.value).toBe("Beta");
   });
 
@@ -204,12 +204,80 @@ describe("AlbumEditDialog", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("no such folder");
   });
 
-  it("selects all and none from the toolbar", async () => {
+  it("has no Select all or Select none buttons, because a click and the row menu do that work", async () => {
     await openDialog();
-    fireEvent.click(screen.getByRole("button", { name: "Select none" }));
-    expect(await screen.findByText("0 of 2 selected")).toBeTruthy();
-    expect(screen.getByTestId("editor-empty")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    expect(await screen.findByText("2 of 2 selected")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select none" })).toBeNull();
+  });
+
+  it("selects just one track when any cell of its row is clicked", async () => {
+    await openDialog();
+    const rows = screen.getAllByTestId("workspace-row");
+    fireEvent.click(rows[1].querySelector('td[data-column="genres"]')!);
+    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    expect(rows[0].getAttribute("aria-selected")).toBe("false");
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Beta");
+  });
+
+  it("adds a track to the selection on Cmd-click and keeps both on a double-click", async () => {
+    await openDialog();
+    const rows = screen.getAllByTestId("workspace-row");
+    fireEvent.click(rows[0].querySelector('td[data-column="genres"]')!);
+    fireEvent.click(rows[1].querySelector('td[data-column="genres"]')!, { metaKey: true });
+    expect(await screen.findByRole("heading", { name: "2 tracks selected" })).toBeTruthy();
+    fireEvent.doubleClick(rows[1].querySelector('td[data-column="genres"]')!);
+    expect(screen.getByRole("heading", { name: "2 tracks selected" })).toBeTruthy();
+  });
+
+  it("opens More tags for just the clicked track from the row's right-click menu", async () => {
+    const { api } = await openDialog();
+    const rows = screen.getAllByTestId("workspace-row");
+    fireEvent.click(rows[1].querySelector('td[data-column="genres"]')!);
+    fireEvent.contextMenu(rows[1], { clientX: 20, clientY: 20 });
+
+    const menu = await screen.findByRole("menu", { name: "Actions for 1 track" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /More tags/ }));
+    const dialog = await screen.findByRole("dialog", { name: "More tags" });
+    expect(await within(dialog).findByLabelText("MOOD: tense")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("MOOD: calm")).toBeNull();
+    expect(api.readExtraTags).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects every track again from the row menu", async () => {
+    await openDialog();
+    const rows = screen.getAllByTestId("workspace-row");
+    fireEvent.click(rows[0].querySelector('td[data-column="genres"]')!);
+    fireEvent.contextMenu(rows[0]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Select all tracks/ }));
+    expect(await screen.findByRole("heading", { name: "2 tracks selected" })).toBeTruthy();
+  });
+
+  it("closes the row menu on Escape without closing the album dialog", async () => {
+    const { onClose } = await openDialog();
+    fireEvent.contextMenu(screen.getAllByTestId("workspace-row")[0]);
+    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows the columns the workspace is set to show, with the # and Time columns", async () => {
+    const restore = installMemoryStorage({ "soundrobe.web.workspace.columns.v2": JSON.stringify(["fileName", "genres"]) });
+    try {
+      await openDialog();
+      const headers = screen.getAllByRole("columnheader").map((header) => header.textContent?.replace(/\s+/g, " ").trim());
+      expect(headers[0]).toContain("#");
+      expect(headers.some((text) => text?.startsWith("Genres"))).toBe(true);
+      expect(headers.some((text) => text?.startsWith("Year"))).toBe(false);
+      expect(headers[headers.length - 1]).toContain("Time");
+    } finally {
+      restore();
+    }
+  });
+
+  it("filters the album's rows from the header", async () => {
+    await openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Filter Track" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter Track" }), { target: { value: "beta" } });
+    expect(screen.getAllByTestId("workspace-row")).toHaveLength(1);
   });
 });

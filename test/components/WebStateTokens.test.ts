@@ -145,11 +145,11 @@ describe("browser workspace state-token contract", () => {
     );
   });
 
-  it("uses a denser row height only for the album workspace table", () => {
+  it("uses a denser row height only for the album workspace table and the album edit dialog's copy of it", () => {
     expect(tokens).toMatch(/--sr-row-h:\s*73px/);
     expect(tokens).toMatch(/--sr-album-row-h:\s*53px/);
     expect(web).toMatch(
-      /\.sr-pane--workspace \.sr-table tbody tr,\s*\.sr-pane--workspace \.sr-table tbody td\s*\{[^}]*height:\s*var\(--sr-album-row-h\)/s,
+      /\.sr-pane--workspace \.sr-table tbody tr,\s*\.sr-pane--workspace \.sr-table tbody td,\s*\.sr-album-edit \.sr-table tbody tr,\s*\.sr-album-edit \.sr-table tbody td\s*\{[^}]*height:\s*var\(--sr-album-row-h\)/s,
     );
   });
 

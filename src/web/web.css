@@ -1398,37 +1398,16 @@
   overflow: hidden;
 }
 
+/* The album editor is the workspace's table and editor in a frame of its own. */
 .sr-album-edit {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(var(--sr-workspace-inspector-min-w), var(--sr-workspace-inspector-max-w));
-  gap: var(--sr-gutter);
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.sr-album-edit__main,
-.sr-album-edit__editor {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   border: 1px solid var(--sr-border);
   border-radius: var(--sr-radius);
-}
-
-.sr-album-edit__main {
-  overflow: auto;
-}
-
-.sr-album-edit__editor {
-  overflow-y: auto;
-}
-
-.sr-album-edit__table {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
 }
 
 @media (max-width: 900px) {
@@ -1440,18 +1419,13 @@
   /* Stacked panes take their content height and the drawer scrolls as one;
      a squeezed grid row would let the table draw over the editor. */
   .sr-album-edit {
-    grid-template-columns: minmax(0, 1fr);
     flex: none;
-  }
-
-  .sr-album-edit__main,
-  .sr-album-edit__editor {
     overflow: visible;
   }
 
   /* The table scrolls inside itself so the editor stays a short scroll away. */
-  .sr-album-edit__table {
-    max-height: 50vh;
+  .sr-album-edit .sr-table-wrap {
+    max-height: min(38dvh, calc(var(--sr-album-row-h) * 5));
   }
 }
 
@@ -2155,7 +2129,9 @@
 .sr-folder-disclosure__content > .sr-field { flex: none; }
 .sr-folder-disclosure__content .sr-tree { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sr-pane--workspace .sr-table tbody tr,
-.sr-pane--workspace .sr-table tbody td { height: var(--sr-album-row-h); }
+.sr-pane--workspace .sr-table tbody td,
+.sr-album-edit .sr-table tbody tr,
+.sr-album-edit .sr-table tbody td { height: var(--sr-album-row-h); }
 .sr-pane--workspace > .sr-toolbar > .sr-input {
   width: var(--sr-workspace-filter-w);
   min-width: var(--sr-workspace-filter-min-w);
@@ -2644,6 +2620,11 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/* With every row filtered out, the header keeps its height and the message sits under it. */
+.sr-work__table .sr-table-wrap:has(+ .sr-empty) {
+  flex: none;
 }
 
 .sr-work > .sr-inspector {
