@@ -963,6 +963,13 @@
   font-weight: var(--sr-fw-heavy);
 }
 
+/* A word or a duration ("On", "in 23h 11m"), not a count: smaller so it stays on one line. */
+.sr-summary__value--text {
+  font-size: var(--sr-fs-lg);
+  line-height: var(--sr-lh-tight);
+  white-space: nowrap;
+}
+
 .sr-summary__label {
   font-size: var(--sr-fs-xs);
   line-height: var(--sr-lh-tight);

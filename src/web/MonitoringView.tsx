@@ -1370,7 +1370,9 @@ function Tile({
 }) {
   const body = (
     <>
-      <span className="sr-summary__value">{value}</span>
+      <span className={`sr-summary__value${typeof value === "number" ? "" : " sr-summary__value--text"}`}>
+        {value}
+      </span>
       <span className="sr-summary__label">{label}</span>
     </>
   );

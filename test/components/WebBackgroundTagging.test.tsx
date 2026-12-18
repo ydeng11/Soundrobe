@@ -69,6 +69,22 @@ describe("Monitoring", () => {
     expect(screen.getByText("Release status includes tag scans. Run details show what was verified during each recorded run.")).toBeTruthy();
   });
 
+  it("sets text tiles such as Next run apart from count tiles so the value stays on one line", async () => {
+    render(
+      <MonitoringView
+        refreshMs={0}
+        loadStatus={async () => ({ ...status(), nextRunAt: "2999-01-01T00:00:00.000Z" })}
+        loadReleases={async () => ({ releases: [{ path: "/library/A/B", status: "needs_review" }] })}
+        readLog={async () => emptyLog()}
+      />,
+    );
+
+    const nextRun = await screen.findByTestId("monitoring-tile-next-run");
+    expect(nextRun.querySelector(".sr-summary__value")?.classList.contains("sr-summary__value--text")).toBe(true);
+    const count = await screen.findByTestId("monitoring-tile-needs_review");
+    expect(count.querySelector(".sr-summary__value")?.classList.contains("sr-summary__value--text")).toBe(false);
+  });
+
   it("shows a retry for a failed refresh and keeps the last known context", async () => {
     const loadStatus = vi.fn(async () => status()).mockRejectedValueOnce(new Error("Status unavailable"));
     render(<MonitoringView refreshMs={0} loadStatus={loadStatus}
