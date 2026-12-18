@@ -117,6 +117,7 @@ async fn backing_style_held_preview_reaches_ordinary_model_as_unverified_genre_l
     assert_eq!(model_diagnostic["licensedStyleLeads"],packet["licensedStyleLeads"],"retain the actual safe lead context in native model provenance");
     let prompt=body["messages"][0]["content"].as_str().unwrap();
     assert!(prompt.contains("UNVERIFIED metadata-only")&&prompt.contains("Only a genre task without referenceRequired"));
+    assert!(prompt.contains("separate them with \"; \""),"album-wide genres must reach the writer \";\"-separated");
     assert!(packet.get("licensedStyleContexts").is_none());
     assert!(!packet["estimateReferences"].as_array().is_some_and(|rows|rows.iter().any(|r|r["source"]["kind"]=="licensed-backing-style")));
     let public=packet["licensedStyleLeads"].to_string();
