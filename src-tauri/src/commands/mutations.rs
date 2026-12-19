@@ -1809,7 +1809,14 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         }
     }
     tag.remove_comment();
-    let normalized = normalized_extra_tags(updates);
+    // A described comment whose row came back exactly as read keeps its frame
+    // untouched, so its row has nothing to write.
+    let written = updates
+        .iter()
+        .filter(|update| !(&*tag).into_iter().any(|frame| is_comment_row(frame, update)))
+        .cloned()
+        .collect::<Vec<_>>();
+    let normalized = normalized_extra_tags(&written);
     let comment = normalized
         .iter()
         .find(|tag| tag.key.eq_ignore_ascii_case("COMMENT"));
@@ -1834,12 +1841,27 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
     // Frames read back under their own id keep their bytes when their row is
     // unchanged, and go when their row was deleted or changed.
     let mut kept = Vec::new();
+    let mut replaced_comments = Vec::new();
     tag.retain(|frame| {
         let Some((key, value)) = crate::commands::tracks::id3_frame_row(frame) else {
             return true;
         };
         if value.is_empty() || crate::commands::tracks::is_metadata_editor_key(&key) {
             return true;
+        }
+        if let Frame::Comment(comment) = frame {
+            let unchanged = updates.iter().any(|update| is_comment_row(frame, update));
+            if !unchanged {
+                let mut owned = lofty::id3::v2::CommentFrame::new(
+                    comment.encoding,
+                    comment.language,
+                    comment.description.to_string(),
+                    comment.content.to_string(),
+                );
+                owned.set_flags(comment.flags());
+                replaced_comments.push(owned);
+            }
+            return unchanged;
         }
         let unchanged = groups
             .iter()
@@ -1872,12 +1894,7 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
             .filter(|prefix| prefix.eq_ignore_ascii_case("COMM:"))
             .map(|_| &description[5..])
         {
-            tag.insert(Frame::Comment(lofty::id3::v2::CommentFrame::new(
-                TextEncoding::UTF8,
-                *b"XXX",
-                comment.to_string(),
-                values.join("\0"),
-            )));
+            insert_described_comments(tag, &mut replaced_comments, comment, values);
             continue;
         }
         let content = if plural_tags::canonical_txxx(&description).is_some() {
@@ -1890,6 +1907,63 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         };
         tag.insert_user_text(description, content);
     }
+}
+
+/// Whether `update` is the More tags row of the described comment `frame`
+/// exactly as read. The browser upper-cases keys, so the description matches
+/// in any case; the value must match byte for byte.
+fn is_comment_row(frame: &Frame<'_>, update: &ExtraTagUpdate) -> bool {
+    matches!(frame, Frame::Comment(_))
+        && crate::commands::tracks::id3_frame_row(frame)
+            .is_some_and(|(key, value)| same_comment_key(&key, &update.key) && value == update.value)
+}
+
+fn same_comment_key(left: &str, right: &str) -> bool {
+    left.trim().to_uppercase() == right.trim().to_uppercase()
+}
+
+/// Writes a described comment's new values. Each value takes the place of a
+/// removed frame with that description, keeping its language, description,
+/// and encoding where the encoding can carry the text, so comments in two
+/// languages stay two frames. Values beyond those go into one `XXX` frame,
+/// after the text of an `XXX` frame already there, which the insert replaces.
+fn insert_described_comments(
+    tag: &mut Id3v2Tag,
+    replaced: &mut Vec<lofty::id3::v2::CommentFrame<'static>>,
+    description: &str,
+    values: Vec<String>,
+) {
+    let mut added = Vec::new();
+    for value in values {
+        let Some(position) = replaced
+            .iter()
+            .position(|frame| same_comment_key(&frame.description, description))
+        else {
+            added.push(value);
+            continue;
+        };
+        let mut frame = replaced.remove(position);
+        if frame.encoding == TextEncoding::Latin1 && value.chars().any(|c| c > '\u{ff}') {
+            frame.encoding = TextEncoding::UTF8;
+        }
+        frame.content = Cow::Owned(value);
+        tag.insert(Frame::Comment(frame));
+    }
+    if added.is_empty() {
+        return;
+    }
+    let existing = (&*tag).into_iter().find_map(|frame| match frame {
+        Frame::Comment(frame) if frame.language == *b"XXX" && frame.description == description => {
+            Some(frame.content.to_string())
+        }
+        _ => None,
+    });
+    tag.insert(Frame::Comment(lofty::id3::v2::CommentFrame::new(
+        TextEncoding::UTF8,
+        *b"XXX",
+        description.to_string(),
+        existing.into_iter().chain(added).collect::<Vec<_>>().join("\0"),
+    )));
 }
 
 /// A key that names an ID3v2 text frame (`TPE4`, `TPUB`) other than TXXX and
@@ -10469,6 +10543,210 @@ mod tests {
             "deleted row"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The tag version and each COMM frame exactly as stored: id, size, flags,
+    /// encoding, language, description and text.
+    fn stored_comment_frames(path: &Path) -> (u8, Vec<Vec<u8>>) {
+        let bytes = fs::read(path).unwrap();
+        let start = if path.extension().is_some_and(|ext| ext == "wav") {
+            bytes
+                .windows(4)
+                .position(|id| id.eq_ignore_ascii_case(b"id3 "))
+                .unwrap()
+                + 8
+        } else {
+            0
+        };
+        let header = &bytes[start..start + 10];
+        assert_eq!(&header[..3], b"ID3");
+        let syncsafe = |b: &[u8]| b.iter().fold(0usize, |n, &b| (n << 7) | usize::from(b));
+        let version = header[3];
+        let end = start + 10 + syncsafe(&header[6..10]);
+        let mut frames = Vec::new();
+        let mut at = start + 10;
+        while at + 10 <= end && bytes[at] != 0 {
+            let size = if version == 4 {
+                syncsafe(&bytes[at + 4..at + 8])
+            } else {
+                u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize
+            };
+            if &bytes[at..at + 4] == b"COMM" {
+                frames.push(bytes[at..at + 10 + size].to_vec());
+            }
+            at += 10 + size;
+        }
+        (version, frames)
+    }
+
+    /// Four described comments as other taggers leave them: Latin-1, a real
+    /// language, a value with trailing spaces, one description in two
+    /// languages, and a description with a trailing space. ID3v2.3 is what a
+    /// file with lyrics is saved as, so that variant carries lyrics.
+    fn seed_described_comments(name: &str, id3v23: bool) -> (PathBuf, PathBuf) {
+        use lofty::id3::v2::{CommentFrame, UnsynchronizedTextFrame};
+        let (root, path) = copy_to_temp(&media_fixture(name), name);
+        let mut tag = Id3v2Tag::new();
+        tag.set_title("Seed".into());
+        for (language, description, content) in [
+            (*b"eng", "ID3v1 Comment", "Ripped by EAC   "),
+            (*b"eng", "Notes", "english note"),
+            (*b"deu", "Notes", "deutsche notiz"),
+            (*b"eng", "Trailing ", "kept as written"),
+        ] {
+            tag.insert(Frame::Comment(CommentFrame::new(
+                TextEncoding::Latin1,
+                language,
+                description.to_string(),
+                content.to_string(),
+            )));
+        }
+        if id3v23 {
+            tag.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+                TextEncoding::Latin1,
+                *b"eng",
+                String::new(),
+                "First line".to_string(),
+            )));
+        }
+        tag.save_to_path(&path, WriteOptions::new().use_id3v23(id3v23)).unwrap();
+        let (version, frames) = stored_comment_frames(&path);
+        assert_eq!((version, frames.len()), (if id3v23 { 3 } else { 4 }, 4), "{name} seed");
+        (root, path)
+    }
+
+    /// The rows More tags sends back: every row as read, keys upper-cased the
+    /// way the browser files them.
+    fn more_tags_rows(path: &Path, upper: bool) -> Vec<ExtraTagUpdate> {
+        crate::commands::tracks::read_extra_tags(path)
+            .into_iter()
+            .map(|row| ExtraTagUpdate {
+                key: if upper { row.key.to_uppercase() } else { row.key },
+                value: row.value,
+            })
+            .collect()
+    }
+
+    /// A user who only adds a mood must not find other taggers' comments
+    /// rewritten: their language, encoding, description and spacing are
+    /// theirs, and two comments that share a description are two comments.
+    #[test]
+    fn more_tags_save_keeps_untouched_described_comments_byte_exact() {
+        for (name, id3v23) in [
+            ("minimal.mp3", false),
+            ("minimal.mp3", true),
+            ("minimal.wav", false),
+            ("minimal.wav", true),
+        ] {
+            for upper in [false, true] {
+                let (root, path) = seed_described_comments(name, id3v23);
+                let before = stored_comment_frames(&path);
+                let mut rows = more_tags_rows(&path, upper);
+                rows.push(ExtraTagUpdate { key: "MOOD".into(), value: "Calm".into() });
+                write_extra_tags_dispatch(&path, &rows).unwrap();
+                assert_eq!(
+                    stored_comment_frames(&path),
+                    before,
+                    "{name} id3v23={id3v23} upper={upper}"
+                );
+                assert!(
+                    crate::commands::tracks::read_extra_tags(&path)
+                        .iter()
+                        .any(|row| row.key.eq_ignore_ascii_case("MOOD") && row.value == "Calm"),
+                    "{name}: the mood is saved"
+                );
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+
+    /// Editing or deleting one described comment touches that comment's frame
+    /// alone: the German note keeps its language and description when its
+    /// text changes, and the other three frames keep their bytes.
+    #[test]
+    fn editing_one_described_comment_changes_only_its_frame() {
+        let comments = |path: &Path| {
+            let mut comments = read_any_id3v2(path)
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::Comment(frame) => Some(format!(
+                        "{}|{}|{}",
+                        String::from_utf8_lossy(&frame.language),
+                        frame.description,
+                        frame.content
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            comments.sort();
+            comments
+        };
+        for (name, id3v23) in [
+            ("minimal.mp3", false),
+            ("minimal.mp3", true),
+            ("minimal.wav", false),
+            ("minimal.wav", true),
+        ] {
+            let (root, path) = seed_described_comments(name, id3v23);
+            let (_, before) = stored_comment_frames(&path);
+            let german = |frame: &Vec<u8>| frame.windows(3).any(|w| w == b"deu");
+            let mut rows = more_tags_rows(&path, true);
+            rows.iter_mut()
+                .filter(|row| row.value == "deutsche notiz")
+                .for_each(|row| row.value = "neue notiz".into());
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(
+                comments(&path),
+                [
+                    "deu|Notes|neue notiz",
+                    "eng|ID3v1 Comment|Ripped by EAC   ",
+                    "eng|Notes|english note",
+                    "eng|Trailing |kept as written",
+                ],
+                "{name} id3v23={id3v23}: edited"
+            );
+            let (_, after) = stored_comment_frames(&path);
+            let untouched = |frames: &[Vec<u8>]| {
+                let mut frames = frames.iter().filter(|f| !german(f)).cloned().collect::<Vec<_>>();
+                frames.sort();
+                frames
+            };
+            assert_eq!(untouched(&after), untouched(&before), "{name} id3v23={id3v23}: edited");
+
+            let mut rows = more_tags_rows(&path, true);
+            rows.retain(|row| row.value != "english note");
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(
+                comments(&path),
+                [
+                    "deu|Notes|neue notiz",
+                    "eng|ID3v1 Comment|Ripped by EAC   ",
+                    "eng|Trailing |kept as written",
+                ],
+                "{name} id3v23={id3v23}: deleted"
+            );
+            let (_, deleted) = stored_comment_frames(&path);
+            let mut expected = after
+                .into_iter()
+                .filter(|frame| !frame.windows(12).any(|w| w == b"english note"))
+                .collect::<Vec<_>>();
+            expected.sort();
+            let mut deleted = deleted;
+            deleted.sort();
+            assert_eq!(deleted, expected, "{name} id3v23={id3v23}: deleted");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    fn read_any_id3v2(path: &Path) -> Id3v2Tag {
+        let bytes = fs::read(path).unwrap();
+        let options = ParseOptions::new().read_properties(false);
+        if path.extension().is_some_and(|ext| ext == "wav") {
+            WavFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
+        } else {
+            MpegFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
+        }
+        .unwrap()
     }
 
     /// Lofty writes a WXXX URL in the frame's text encoding although the URL
