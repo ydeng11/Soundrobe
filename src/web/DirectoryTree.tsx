@@ -22,6 +22,8 @@ export interface DirectoryTreeProps {
   visiblePaths?: ReadonlySet<string>;
   onToggle?: (path: string) => void;
   onNavigate: (path: string) => void;
+  /** Asks for the row menu: right-click, Shift+F10 or ContextMenu on a row. */
+  onOpenMenu?: (entry: DirEntry, kind: "artist" | "album", x: number, y: number) => void;
 }
 
 export function DirectoryTree({
@@ -33,6 +35,7 @@ export function DirectoryTree({
   visiblePaths,
   onToggle,
   onNavigate,
+  onOpenMenu,
 }: DirectoryTreeProps) {
   const shown = (entries: DirEntry[] | undefined) =>
     (entries ?? []).filter((entry) => !visiblePaths || visiblePaths.has(entry.path));
@@ -47,6 +50,19 @@ export function DirectoryTree({
           className={`sr-tree__node ${isActive ? "is-active" : ""}`}
           aria-expanded={hasAlbums && onToggle ? isExpanded : undefined}
           aria-current={isActive ? "true" : undefined}
+          aria-haspopup={onOpenMenu ? "menu" : undefined}
+          data-tree-path={entry.path}
+          onContextMenu={onOpenMenu ? (event) => {
+            event.preventDefault();
+            onOpenMenu(entry, depth === 0 ? "artist" : "album", event.clientX, event.clientY);
+          } : undefined}
+          onKeyDown={onOpenMenu ? (event) => {
+            if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+              event.preventDefault();
+              const box = event.currentTarget.getBoundingClientRect();
+              onOpenMenu(entry, depth === 0 ? "artist" : "album", box.left + 24, box.bottom);
+            }
+          } : undefined}
           onClick={() => {
             onNavigate(entry.path);
             if (depth === 0) onToggle?.(entry.path);

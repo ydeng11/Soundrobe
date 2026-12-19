@@ -722,6 +722,18 @@ export function markMonitoringRelease(
   return requestCommand(fetchImpl, baseUrl, "monitoring:mark-release", { albumPath, mark });
 }
 
+/**
+ * Move files or folders into the library's trash folder. They are removed for
+ * good after the retention period in Settings.
+ */
+export function deleteToTrash(
+  paths: string[],
+  options: WebRequestOptions = {},
+): Promise<{ trashed: { from: string; to: string }[] }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "library:delete", { paths });
+}
+
 export function readMonitoringLog(
   source: MonitoringLogSource,
   lines = 400,
