@@ -5288,9 +5288,11 @@ fn mpeg_payload(bytes: &[u8]) -> Option<&[u8]> {
 #[cfg(not(windows))]
 pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
     // The replacement keeps the track's permissions, and its bytes reach the
-    // disk before a rename can make them the track.
+    // disk before a rename can make them the track. Permissions are best
+    // effort: SMB and FAT volumes may refuse them, and that must not fail
+    // the save.
     if let Ok(existing) = std::fs::metadata(destination) {
-        std::fs::set_permissions(source, existing.permissions())?;
+        let _ = std::fs::set_permissions(source, existing.permissions());
     }
     File::open(source)?.sync_all()?;
     // Fast path: same-filesystem rename (atomic on Unix).
@@ -5325,11 +5327,12 @@ pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io:
     // 3. Only then remove the local scratch (the validated result).
     //    If anything fails between copy and rename, the original is untouched
     //    and we can retry.
-    if let Err(e) = copy_file_data(source, &staging)
-        .and_then(|_| std::fs::set_permissions(&staging, std::fs::metadata(source)?.permissions()))
-    {
+    if let Err(e) = copy_file_data(source, &staging) {
         let _ = fs::remove_file(&staging);
         return Err(e);
+    }
+    if let Ok(source_metadata) = std::fs::metadata(source) {
+        let _ = std::fs::set_permissions(&staging, source_metadata.permissions());
     }
     match fs::rename(&staging, destination) {
         Ok(()) => {
