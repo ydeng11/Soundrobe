@@ -2135,6 +2135,10 @@
 }
 .sr-side { overflow: hidden; }
 .sr-folder-disclosure { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+/* A <details> wraps everything after its summary in a ::details-content box
+   that is display:block, which cuts the flex chain: the tree grows to its full
+   height and .sr-side clips it instead of the tree scrolling. */
+.sr-folder-disclosure::details-content { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .sr-folder-disclosure__summary { display: none; }
 .sr-folder-disclosure__content {
   display: flex;
