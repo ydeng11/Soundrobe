@@ -4135,6 +4135,7 @@ dependencies = [
  "log",
  "md-5",
  "memchr",
+ "ogg_pager",
  "opencc-fmmseg",
  "regex",
  "reqwest 0.12.28",

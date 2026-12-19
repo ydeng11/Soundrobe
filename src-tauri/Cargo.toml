@@ -51,6 +51,8 @@ dirs = "6"
 # Reader plus format-by-format writer cores, enabled only behind differential
 # media-safety tests before command exposure.
 lofty = "0.24.0"
+# Lofty's own OGG pager, used to put back Vorbis comments Lofty cannot hold.
+ogg_pager = "0.7.2"
 libc = "0.2"
 memchr = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

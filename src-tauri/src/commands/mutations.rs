@@ -1104,14 +1104,9 @@ pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
             found(tag.remove(&frame_id("APIC")).count())
         }),
         "flac" => rewrite_flac_atomic(path, |temporary| {
-            let mut flac = read_flac(temporary)?;
-            let mut comments = flac.remove_vorbis_comments().unwrap_or_default();
-            found(flac.remove_pictures().len() + comments.remove_pictures().len())?;
-            // Keep a comment block so the writer replaces the PICTURE blocks
-            // even when the file had no comments.
-            flac.set_vorbis_comments(comments);
-            flac.save_to_path(temporary, WriteOptions::new())?;
-            Ok(())
+            rewrite_flac_at(temporary, |flac, comments| {
+                found(flac.remove_pictures().len() + comments.remove_pictures().len())
+            })
         }),
         "ogg" | "opus" => write_ogg_comments_atomic(path, |comments| {
             found(comments.remove_pictures().len())
@@ -2057,7 +2052,11 @@ fn read_flac_prefix_layout(path: &Path) -> Result<Option<FlacPrefixLayout>, ApiE
         prefix.extend_from_slice(&data);
         if block_type == 4 {
             vorbis_count += 1;
-            vorbis_valid &= valid_flac_vorbis_comments(&data);
+            // Comments Lofty drops are put back only by the full rewrite.
+            vorbis_valid &= valid_flac_vorbis_comments(&data)
+                && parse_raw_vorbis_comments(&data).is_some_and(|comments| {
+                    !comments.items.iter().any(|item| lofty_drops_vorbis_item(item))
+                });
         }
         blocks.push(FlacMetadataBlock { block_type, data });
         if last {
@@ -2154,77 +2153,280 @@ fn valid_flac_vorbis_comments(data: &[u8]) -> bool {
     remaining.is_empty()
 }
 
-/// Refuse a rewrite that would silently drop a comment: Lofty discards, on
-/// read, any comment with an invalid key or a value that is not UTF-8.
-fn refuse_comments_lofty_drops(comment_block: &[u8]) -> Result<(), ApiError> {
-    fn take<'a>(data: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
-        let (head, tail) = data.split_at_checked(len)?;
-        *data = tail;
-        Some(head)
-    }
-    fn take_len(data: &mut &[u8]) -> Option<usize> {
-        Some(u32::from_le_bytes(take(data, 4)?.try_into().ok()?) as usize)
-    }
-    let mut data = comment_block;
-    let Some(count) = take_len(&mut data)
-        .and_then(|vendor_len| take(&mut data, vendor_len))
-        .and_then(|_| take_len(&mut data))
-    else {
-        return Ok(());
-    };
-    for _ in 0..count {
-        let Some(item) = take_len(&mut data).and_then(|len| take(&mut data, len)) else {
-            return Ok(());
-        };
-        let Some(separator) = item.iter().position(|byte| *byte == b'=') else {
-            continue;
-        };
-        let (key, value) = (&item[..separator], &item[separator + 1..]);
-        if !key.iter().all(|byte| (b' '..=b'}').contains(byte)) || std::str::from_utf8(value).is_err()
-        {
-            return Err(ApiError::MediaSafety(format!(
-                "tag {} is not UTF-8 text and saving would delete it",
-                String::from_utf8_lossy(key)
-            )));
-        }
-    }
-    Ok(())
+/// A Vorbis comment block as stored: its raw `KEY=VALUE` items, where its
+/// item count sits, and where the items end (an OGG Vorbis framing bit follows).
+struct RawVorbisComments<'a> {
+    count_at: usize,
+    items: Vec<&'a [u8]>,
+    items_end: usize,
 }
 
-fn refuse_flac_comments_lofty_drops(bytes: &[u8]) -> Result<(), ApiError> {
-    let Some(marker) = bytes.windows(4).position(|window| window == b"fLaC") else {
-        return Ok(());
+fn parse_raw_vorbis_comments(block: &[u8]) -> Option<RawVorbisComments<'_>> {
+    let length_at = |at: usize| -> Option<usize> {
+        let bytes = block.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
     };
-    let mut offset = marker + 4;
-    while let Some(header) = bytes.get(offset..offset + 4) {
+    let count_at = 4_usize.checked_add(length_at(0)?)?;
+    let count = length_at(count_at)?;
+    let mut offset = count_at + 4;
+    let mut items = Vec::new();
+    for _ in 0..count {
+        let start = offset.checked_add(4)?;
+        let end = start.checked_add(length_at(offset)?)?;
+        items.push(block.get(start..end)?);
+        offset = end;
+    }
+    Some(RawVorbisComments {
+        count_at,
+        items,
+        items_end: offset,
+    })
+}
+
+fn split_vorbis_item(item: &[u8]) -> Option<(&[u8], &[u8])> {
+    let separator = memchr::memchr(b'=', item)?;
+    Some((&item[..separator], &item[separator + 1..]))
+}
+
+fn is_vorbis_picture_key(key: &[u8]) -> bool {
+    key.eq_ignore_ascii_case(b"METADATA_BLOCK_PICTURE") || key.eq_ignore_ascii_case(b"COVERART")
+}
+
+/// Whether Lofty's Vorbis comment reader discards this item: it has no `=`,
+/// a key outside 0x20..=0x7D, a value that is not UTF-8, or it is a
+/// METADATA_BLOCK_PICTURE that does not decode. A COVERART whose base64 does
+/// not decode is also discarded; it is not mirrored here.
+fn lofty_drops_vorbis_item(item: &[u8]) -> bool {
+    let Some((key, value)) = split_vorbis_item(item) else {
+        return true;
+    };
+    if key.eq_ignore_ascii_case(b"METADATA_BLOCK_PICTURE") {
+        let mode = lofty::config::ParsingMode::BestAttempt;
+        return lofty::picture::Picture::from_flac_bytes(value, true, mode).is_err();
+    }
+    if key.eq_ignore_ascii_case(b"COVERART") {
+        return false;
+    }
+    let valid_key = key.iter().all(|byte| (b' '..=b'}').contains(byte));
+    !valid_key || std::str::from_utf8(value).is_err()
+}
+
+/// The values Lofty reads for `key`, as it reads them.
+fn readable_vorbis_values<'a>(items: &[&'a [u8]], key: &[u8]) -> Vec<&'a [u8]> {
+    items
+        .iter()
+        .filter(|item| !lofty_drops_vorbis_item(item))
+        .filter_map(|item| split_vorbis_item(item))
+        .filter(|(item_key, _)| item_key.eq_ignore_ascii_case(key))
+        // Lofty trims trailing NULs from a value.
+        .map(|(_, value)| {
+            let end = value.iter().rposition(|byte| *byte != 0).map_or(0, |at| at + 1);
+            &value[..end]
+        })
+        .collect()
+}
+
+fn readable_vorbis_pictures(items: &[&[u8]]) -> usize {
+    items
+        .iter()
+        .filter(|item| !lofty_drops_vorbis_item(item))
+        .filter(|item| split_vorbis_item(item).is_some_and(|(key, _)| is_vorbis_picture_key(key)))
+        .count()
+}
+
+/// Lofty discards, on read, every comment it cannot hold, so a rewrite would
+/// silently delete it. Return `candidate` (the block Lofty wrote) with each
+/// such item of the `original` blocks put back as stored, unless the edit
+/// replaced it: the edit changed the readable values of its key, or, for a
+/// picture, the number of pictures. `None` when nothing needs putting back.
+/// The picture counts include pictures held outside the blocks.
+fn restore_vorbis_items(
+    original_blocks: &[&[u8]],
+    original_other_pictures: usize,
+    candidate: &[u8],
+    candidate_other_pictures: usize,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let original = original_blocks
+        .iter()
+        .filter_map(|block| parse_raw_vorbis_comments(block))
+        .flat_map(|comments| comments.items)
+        .collect::<Vec<_>>();
+    if !original.iter().any(|item| lofty_drops_vorbis_item(item)) {
+        return Ok(None);
+    }
+    let unreadable = || ApiError::MediaSafety("written Vorbis comments are unreadable".to_string());
+    let written = parse_raw_vorbis_comments(candidate).ok_or_else(unreadable)?;
+    let pictures_kept = original_other_pictures + readable_vorbis_pictures(&original)
+        == candidate_other_pictures + readable_vorbis_pictures(&written.items);
+    let restore = original
+        .iter()
+        .copied()
+        .filter(|item| lofty_drops_vorbis_item(item))
+        .filter(|item| match split_vorbis_item(item) {
+            None => true,
+            Some((key, _)) if is_vorbis_picture_key(key) => pictures_kept,
+            Some((key, _)) => {
+                let before = readable_vorbis_values(&original, key);
+                before == readable_vorbis_values(&written.items, key)
+            }
+        })
+        .collect::<Vec<_>>();
+    if restore.is_empty() {
+        return Ok(None);
+    }
+    let too_large = || ApiError::MediaSafety("Vorbis comments are too large".to_string());
+    let count = u32::try_from(written.items.len() + restore.len()).map_err(|_| too_large())?;
+    let mut block = candidate[..written.count_at].to_vec();
+    block.extend_from_slice(&count.to_le_bytes());
+    block.extend_from_slice(&candidate[written.count_at + 4..written.items_end]);
+    for item in restore {
+        let length = u32::try_from(item.len()).map_err(|_| too_large())?;
+        block.extend_from_slice(&length.to_le_bytes());
+        block.extend_from_slice(item);
+    }
+    block.extend_from_slice(&candidate[written.items_end..]);
+    Ok(Some(block))
+}
+
+/// Each FLAC metadata block's type and data range.
+type FlacBlockRanges = Vec<(u8, Range<usize>)>;
+
+/// The metadata blocks of a FLAC: where they start, and each block's type
+/// and data range. The audio starts where the last range ends.
+fn flac_metadata_blocks(bytes: &[u8]) -> Option<(usize, FlacBlockRanges)> {
+    let metadata_start = bytes.windows(4).position(|window| window == b"fLaC")? + 4;
+    let mut blocks = Vec::new();
+    let mut offset = metadata_start;
+    loop {
+        let header = bytes.get(offset..offset.checked_add(4)?)?;
         let length =
             (usize::from(header[1]) << 16) | (usize::from(header[2]) << 8) | usize::from(header[3]);
-        let Some(data) = bytes.get(offset + 4..offset + 4 + length) else {
-            break;
-        };
-        if header[0] & 0x7f == 4 {
-            refuse_comments_lofty_drops(data)?;
-        }
+        let data = offset + 4..offset.checked_add(4 + length)?;
+        bytes.get(data.clone())?;
+        blocks.push((header[0] & 0x7f, data.clone()));
+        offset = data.end;
         if header[0] & 0x80 != 0 {
-            break;
+            return Some((metadata_start, blocks));
         }
-        offset += 4 + length;
     }
-    Ok(())
 }
 
-fn refuse_ogg_comments_lofty_drops(bytes: &[u8]) -> Result<(), ApiError> {
-    let Some(packet) = ogg_audio_packet_ranges(bytes, 0)
-        .and_then(|packets| packets.into_iter().nth(1))
-        .map(|ranges| ranges.into_iter().flat_map(|range| bytes[range].iter().copied()))
-        .map(Vec::from_iter)
+/// After Lofty rewrote the FLAC at `path` from `original`, put back the
+/// comments Lofty dropped that the edit left alone.
+fn restore_flac_comments_lofty_drops(original: &[u8], path: &Path) -> Result<(), ApiError> {
+    const COMMENTS: u8 = 4;
+    const PICTURE: u8 = 6;
+    let Some((_, original_blocks)) = flac_metadata_blocks(original) else {
+        return Ok(());
+    };
+    let original_comments = original_blocks
+        .iter()
+        .filter(|(block_type, _)| *block_type == COMMENTS)
+        .map(|(_, data)| &original[data.clone()])
+        .collect::<Vec<_>>();
+    let candidate = fs::read(path)?;
+    let invalid = || ApiError::MediaSafety("invalid written FLAC metadata".to_string());
+    let (metadata_start, mut blocks) = flac_metadata_blocks(&candidate).ok_or_else(invalid)?;
+    let audio_offset = blocks.last().map_or(metadata_start, |(_, data)| data.end);
+    let pictures =
+        |blocks: &[(u8, Range<usize>)]| blocks.iter().filter(|(kind, _)| *kind == PICTURE).count();
+    let comment_at = blocks.iter().position(|(block_type, _)| *block_type == COMMENTS);
+    // Lofty writes no comment block when it holds no comments; start from an
+    // empty block with the original vendor.
+    let empty = original_comments
+        .first()
+        .and_then(|block| parse_raw_vorbis_comments(block))
+        .map(|comments| [&original_comments[0][..comments.count_at], &[0; 4]].concat())
+        .unwrap_or_default();
+    let written = comment_at.map_or(empty.as_slice(), |at| &candidate[blocks[at].1.clone()]);
+    let Some(restored) = restore_vorbis_items(
+        &original_comments,
+        pictures(&original_blocks),
+        written,
+        pictures(&blocks),
+    )?
     else {
         return Ok(());
     };
-    match packet.strip_prefix(b"\x03vorbis").or_else(|| packet.strip_prefix(b"OpusTags")) {
-        Some(comments) => refuse_comments_lofty_drops(comments),
-        None => Ok(()),
+    let restored_range = candidate.len()..candidate.len() + restored.len();
+    match comment_at {
+        Some(at) => blocks[at].1 = restored_range,
+        None => blocks.insert(1.min(blocks.len()), (COMMENTS, restored_range)),
     }
+    let source = [candidate.as_slice(), &restored].concat();
+    let mut output = candidate[..metadata_start].to_vec();
+    for (index, (block_type, data)) in blocks.iter().enumerate() {
+        let last = index + 1 == blocks.len();
+        push_flac_block(&mut output, *block_type, &source[data.clone()], last).ok_or_else(|| {
+            ApiError::MediaSafety("FLAC Vorbis comment block is too large".to_string())
+        })?;
+    }
+    output.extend_from_slice(&candidate[audio_offset..]);
+    fs::write(path, output)?;
+    Ok(())
+}
+
+/// After Lofty rewrote the OGG Vorbis or Opus file at `path` from `original`,
+/// put back the comments Lofty dropped that the edit left alone, paginating
+/// the header packets the way Lofty's own writer does.
+fn restore_ogg_comments_lofty_drops(
+    original: &[u8],
+    path: &Path,
+    header_packets: usize,
+) -> Result<(), ApiError> {
+    use ogg_pager::{Packets, Page, PageHeader, CONTAINS_FIRST_PAGE_OF_BITSTREAM};
+    let header_packets = isize::try_from(header_packets).unwrap_or(isize::MAX);
+    let signature = |packet: &[u8]| {
+        [b"\x03vorbis".as_slice(), b"OpusTags"]
+            .into_iter()
+            .find(|signature| packet.starts_with(signature))
+            .map(<[u8]>::len)
+    };
+    let Some(original_packet) = Packets::read_count(&mut Cursor::new(original), header_packets)
+        .ok()
+        .and_then(|packets| packets.get(1).map(<[u8]>::to_vec))
+    else {
+        return Ok(());
+    };
+    let Some(original_signature) = signature(&original_packet) else {
+        return Ok(());
+    };
+    let pager = |error: ogg_pager::PageError| {
+        ApiError::MediaSafety(format!("OGG comment header rewrite failed: {error}"))
+    };
+    let candidate = fs::read(path)?;
+    let mut cursor = Cursor::new(candidate.as_slice());
+    let serial = PageHeader::read(&mut cursor).map_err(pager)?.stream_serial;
+    cursor.set_position(0);
+    let mut packets = Packets::read_count(&mut cursor, header_packets).map_err(pager)?;
+    let written = packets.get(1).unwrap_or_default();
+    let written_signature = signature(written).ok_or_else(|| {
+        ApiError::MediaSafety("written OGG comment header is unreadable".to_string())
+    })?;
+    let Some(restored) = restore_vorbis_items(
+        &[&original_packet[original_signature..]],
+        0,
+        &written[written_signature..],
+        0,
+    )?
+    else {
+        return Ok(());
+    };
+    let packet = [&written[..written_signature], restored.as_slice()].concat();
+    packets.set(1, packet);
+    let mut output = Vec::with_capacity(candidate.len());
+    let pages = packets
+        .write_to(&mut output, serial, 0, CONTAINS_FIRST_PAGE_OF_BITSTREAM)
+        .map_err(pager)?;
+    let mut sequence = u32::try_from(pages).unwrap_or(u32::MAX);
+    while let Ok(mut page) = Page::read(&mut cursor) {
+        page.header_mut().sequence_number = sequence;
+        page.gen_crc();
+        output.extend_from_slice(&page.as_bytes());
+        sequence = sequence.wrapping_add(1);
+    }
+    fs::write(path, output)?;
+    Ok(())
 }
 
 fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
@@ -2519,7 +2721,6 @@ fn rewrite_flac_atomic(
     let original = fs::read(path)?;
     let (prepared, repairs) = prepare_flac_source(&original)
         .ok_or_else(|| ApiError::MediaSafety("invalid FLAC metadata boundary".to_string()))?;
-    refuse_flac_comments_lofty_drops(&prepared)?;
     let payload = flac_audio_payload(&prepared).ok_or_else(|| {
         ApiError::MediaSafety("invalid prepared FLAC metadata boundary".to_string())
     })?;
@@ -2572,7 +2773,6 @@ fn write_ogg_comments_atomic(
     let original = fs::read(path)?;
     let original_audio = ogg_audio_packet_ranges(&original, header_packets)
         .ok_or_else(|| ApiError::MediaSafety("invalid OGG packet structure".to_string()))?;
-    refuse_ogg_comments_lofty_drops(&original)?;
     let temporary = sibling_temp_path(path);
     let result = (|| {
         write_loaded_file_data(&original, &temporary)?;
@@ -2588,6 +2788,7 @@ fn write_ogg_comments_atomic(
             edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         }
+        restore_ogg_comments_lofty_drops(&original, &temporary, header_packets)?;
         let candidate = fs::read(&temporary)?;
         let candidate_audio =
             ogg_audio_packet_ranges(&candidate, header_packets).ok_or_else(|| {
@@ -2960,7 +3161,6 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let original_bytes = fs::read(path)?;
     let original_audio = ogg_audio_packet_ranges(&original_bytes, header_packets)
         .ok_or_else(|| ApiError::MediaSafety("invalid OGG packet structure".to_string()))?;
-    refuse_ogg_comments_lofty_drops(&original_bytes)?;
     let before = read_track_metadata(path)?;
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -2976,6 +3176,7 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
             apply_vorbis_patch(parsed.vorbis_comments_mut(), patch);
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         }
+        restore_ogg_comments_lofty_drops(&original_bytes, &temporary, header_packets)?;
         let candidate_bytes = fs::read(&temporary)?;
         let candidate_audio = ogg_audio_packet_ranges(&candidate_bytes, header_packets)
             .ok_or_else(|| {
@@ -3021,7 +3222,6 @@ pub fn write_flac_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOu
     let original_bytes = fs::read(path)?;
     let (prepared, repairs) = prepare_flac_source(&original_bytes)
         .ok_or_else(|| ApiError::MediaSafety("invalid FLAC metadata boundary".to_string()))?;
-    refuse_flac_comments_lofty_drops(&prepared)?;
     let original_payload = flac_audio_payload(&prepared)
         .ok_or_else(|| ApiError::MediaSafety("invalid prepared FLAC boundary".to_string()))?;
     let original_audio_offset = prepared.len() - original_payload.len();
@@ -3307,12 +3507,26 @@ fn rewrite_flac_comments_at(
     path: &Path,
     edit: impl FnOnce(&mut lofty::ogg::VorbisComments),
 ) -> Result<(), ApiError> {
+    rewrite_flac_at(path, |_, comments| {
+        edit(comments);
+        Ok(())
+    })
+}
+
+/// Rewrite the FLAC at `path` in place through Lofty. `edit` receives the
+/// file and its comments, always present so the writer replaces every
+/// comment and PICTURE block. Comments Lofty cannot hold are put back.
+fn rewrite_flac_at(
+    path: &Path,
+    edit: impl FnOnce(&mut FlacFile, &mut lofty::ogg::VorbisComments) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let original = fs::read(path)?;
     let mut flac = read_flac(path)?;
     let mut comments = flac.remove_vorbis_comments().unwrap_or_default();
-    edit(&mut comments);
+    edit(&mut flac, &mut comments)?;
     flac.set_vorbis_comments(comments);
     flac.save_to_path(path, WriteOptions::new())?;
-    Ok(())
+    restore_flac_comments_lofty_drops(&original, path)
 }
 
 /// Writers read Vorbis comments exactly as stored. Lofty's implicit
@@ -8082,61 +8296,147 @@ mod tests {
         data
     }
 
-    /// Lofty discards a comment whose value is not UTF-8, so any edit would
-    /// write the file without it. The writers must refuse instead.
-    #[test]
-    fn flac_edit_refuses_to_drop_a_non_utf8_comment() {
-        let (root, path) = copy_to_temp(&writer_fixture("padded.flac"), "latin1.flac");
-        let layout = read_flac_prefix_layout(&path).unwrap().unwrap();
-        let block = &layout
+    /// Comments Lofty cannot hold: a Latin-1 value, a GBK key, an item with no
+    /// `=`, and a picture that does not decode.
+    const UNREADABLE_COMMENTS: [&[u8]; 4] = [
+        b"LABEL=Caf\xe9 Records",
+        b"\xb1\xea\xcc\xe2=GBK key",
+        b"RIPPED BY EAC",
+        b"METADATA_BLOCK_PICTURE=not a picture",
+    ];
+
+    /// Add raw items to the comment packet of an OGG Vorbis or Opus file.
+    fn seed_raw_ogg_comments(path: &Path, items: &[&[u8]]) {
+        use ogg_pager::{Packets, Page, PageHeader, CONTAINS_FIRST_PAGE_OF_BITSTREAM};
+        let vorbis = path.extension().is_some_and(|ext| ext == "ogg");
+        let bytes = fs::read(path).unwrap();
+        let mut cursor = Cursor::new(bytes.as_slice());
+        let serial = PageHeader::read(&mut cursor).unwrap().stream_serial;
+        cursor.set_position(0);
+        let mut packets = Packets::read_count(&mut cursor, if vorbis { 3 } else { 2 }).unwrap();
+        let packet = packets.get(1).unwrap();
+        let signature = if vorbis { 7 } else { 8 };
+        let framing = usize::from(vorbis);
+        let mut block = packet[signature..packet.len() - framing].to_vec();
+        for item in items {
+            block = with_raw_vorbis_item(&block, item);
+        }
+        let mut seeded = packet[..signature].to_vec();
+        seeded.extend_from_slice(&block);
+        seeded.extend_from_slice(&packet[packet.len() - framing..]);
+        packets.set(1, seeded);
+        let mut output = Vec::new();
+        let pages = packets
+            .write_to(&mut output, serial, 0, CONTAINS_FIRST_PAGE_OF_BITSTREAM)
+            .unwrap() as u32;
+        let mut sequence = pages;
+        while let Ok(mut page) = Page::read(&mut cursor) {
+            page.header_mut().sequence_number = sequence;
+            page.gen_crc();
+            output.extend_from_slice(&page.as_bytes());
+            sequence += 1;
+        }
+        fs::write(path, output).unwrap();
+    }
+
+    fn seed_raw_flac_comments(path: &Path, items: &[&[u8]]) {
+        let layout = read_flac_prefix_layout(path).unwrap().unwrap();
+        let mut block = layout
             .blocks
             .iter()
             .find(|block| block.block_type == 4)
             .unwrap()
-            .data;
-        let seeded = with_raw_vorbis_item(block, b"LABEL=Caf\xe9 Records");
-        let prefix = rebuild_flac_prefix(&layout, &seeded).unwrap();
-        commit_flac_metadata_prefix(&path, &layout.prefix, &prefix, layout.file_len, |_| Ok(()))
+            .data
+            .clone();
+        for item in items {
+            block = with_raw_vorbis_item(&block, item);
+        }
+        let prefix = rebuild_flac_prefix(&layout, &block).unwrap();
+        commit_flac_metadata_prefix(path, &layout.prefix, &prefix, layout.file_len, |_| Ok(()))
             .unwrap();
-        let before = fs::read(&path).unwrap();
-
-        let patch: TrackPatch =
-            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
-        let error = write_flac_atomic(&path, &patch).unwrap_err();
-        assert!(error.to_string().contains("LABEL"), "{error}");
-        assert_eq!(fs::read(&path).unwrap(), before);
-
-        let mood = [ExtraTagUpdate {
-            key: "MOOD".to_string(),
-            value: "Calm".to_string(),
-        }];
-        assert!(write_flac_extra_tags_atomic(&path, &mood).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before);
-        fs::remove_dir_all(root).unwrap();
     }
 
+    fn raw_item_count(path: &Path, item: &[u8]) -> usize {
+        let mut needle = (item.len() as u32).to_le_bytes().to_vec();
+        needle.extend_from_slice(item);
+        let bytes = fs::read(path).unwrap();
+        bytes.windows(needle.len()).filter(|window| *window == needle).count()
+    }
+
+    /// Lofty discards, on read, a comment it cannot hold, so every rewrite
+    /// would delete it; legacy GBK and Latin-1 comments are common. Saves put
+    /// each one back as stored, unless the edit itself sets that tag: then
+    /// the new value replaces it, which is how such a tag gets fixed.
     #[test]
-    fn ogg_edit_refuses_to_drop_a_non_utf8_comment() {
-        for name in ["vorbis.ogg", "opus.opus"] {
-            let (root, path) = copy_ogg_fixture(name);
-            let mood = [ExtraTagUpdate {
-                key: "LABEL".to_string(),
-                value: "Cafe Records".to_string(),
-            }];
-            write_extra_tags_dispatch(&path, &mood).unwrap();
-            let mut bytes = fs::read(&path).unwrap();
-            let at = bytes
-                .windows(12)
-                .position(|window| window == b"Cafe Records")
+    fn vorbis_saves_keep_comments_lofty_cannot_read() {
+        for name in ["keep.flac", "vorbis.ogg", "opus.opus"] {
+            let (root, path) = if name.ends_with(".flac") {
+                let (root, path, _) = copy_flac_with_front_cover(name);
+                seed_raw_flac_comments(&path, &UNREADABLE_COMMENTS);
+                (root, path)
+            } else {
+                let (root, path) = copy_ogg_fixture(name);
+                let cover = Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(MimeType::Jpeg)
+                    .build();
+                write_ogg_comments_atomic(&path, |comments| {
+                    comments.insert_picture(cover, Some(PictureInformation::default()))?;
+                    Ok(())
+                })
                 .unwrap();
-            bytes[at + 3] = 0xe9;
-            fs::write(&path, &bytes).unwrap();
+                seed_raw_ogg_comments(&path, &UNREADABLE_COMMENTS);
+                (root, path)
+            };
+            let kept = |step: &str, items: &[&[u8]]| {
+                for item in items {
+                    let shown = String::from_utf8_lossy(item);
+                    assert_eq!(raw_item_count(&path, item), 1, "{name} {step}: {shown}");
+                }
+            };
+            kept("seeded", &UNREADABLE_COMMENTS);
 
             let patch: TrackPatch =
                 serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
-            let error = write_ogg_atomic(&path, &patch).unwrap_err();
-            assert!(error.to_string().contains("LABEL"), "{name}: {error}");
-            assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+            assert_eq!(
+                write_track_dispatch(&path, &patch).unwrap(),
+                TrackWriteOutcome::Replaced,
+                "{name}"
+            );
+            assert_eq!(
+                read_track_metadata(&path).unwrap().title.as_deref(),
+                Some("Changed")
+            );
+            kept("track write", &UNREADABLE_COMMENTS);
+
+            let mood = ExtraTagUpdate {
+                key: "MOOD".to_string(),
+                value: "Calm".to_string(),
+            };
+            write_extra_tags_dispatch(&path, std::slice::from_ref(&mood)).unwrap();
+            kept("more tags", &UNREADABLE_COMMENTS);
+
+            let label = ExtraTagUpdate {
+                key: "LABEL".to_string(),
+                value: "Caf\u{e9} Records".to_string(),
+            };
+            write_extra_tags_dispatch(&path, &[mood, label]).unwrap();
+            assert_eq!(raw_item_count(&path, UNREADABLE_COMMENTS[0]), 0, "{name}");
+            assert_eq!(
+                raw_item_count(&path, "LABEL=Caf\u{e9} Records".as_bytes()),
+                1,
+                "{name}: the edit replaces the unreadable label"
+            );
+            kept("label fixed", &UNREADABLE_COMMENTS[1..]);
+
+            remove_embedded_cover_at(&path).unwrap();
+            assert!(!read_track_metadata(&path).unwrap().has_cover, "{name}");
+            assert_eq!(
+                raw_item_count(&path, UNREADABLE_COMMENTS[3]),
+                0,
+                "{name}: cover removal removes the broken picture too"
+            );
+            kept("cover removal", &UNREADABLE_COMMENTS[1..3]);
             fs::remove_dir_all(root).unwrap();
         }
     }
