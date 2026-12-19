@@ -3324,12 +3324,14 @@ fn vorbis_writer_parse_options() -> ParseOptions {
         .implicit_conversions(false)
 }
 
+/// Read a FLAC for rewriting. Lofty cannot write an ID3v2 tag in a FLAC, so a
+/// save of the parsed file fails while it holds one; without it, the save
+/// leaves the leading ID3v2 bytes exactly as they are.
 fn read_flac(path: &Path) -> Result<FlacFile, ApiError> {
     let mut file = File::open(path)?;
-    Ok(FlacFile::read_from(
-        &mut file,
-        vorbis_writer_parse_options(),
-    )?)
+    let mut flac = FlacFile::read_from(&mut file, vorbis_writer_parse_options())?;
+    drop(flac.remove_id3v2());
+    Ok(flac)
 }
 
 fn read_id3v2(path: &Path) -> Result<Id3v2Tag, ApiError> {
@@ -7927,6 +7929,63 @@ mod tests {
             flac_audio_payload(&fs::read(&path).unwrap()).unwrap(),
             before_audio
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Some rippers put an ID3v2 tag before a FLAC's `fLaC` marker. Lofty
+    /// cannot write that tag, so every full rewrite must leave it exactly as
+    /// it was, along with the audio and the Vorbis comments.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn flac_with_leading_id3v2_survives_full_rewrites_and_cover_removal() {
+        let (root, path, _) = copy_flac_with_front_cover("id3-prefixed.flac");
+        let mut id3 = Id3v2Tag::default();
+        // A field Soundrobe does not read, so the edits below are not masked.
+        id3.insert_user_text("Ripper".into(), "EAC".into());
+        let mut prefix = Vec::new();
+        id3.dump_to(&mut prefix, WriteOptions::new()).unwrap();
+        let mut bytes = prefix.clone();
+        bytes.extend_from_slice(&fs::read(&path).unwrap());
+        fs::write(&path, &bytes).unwrap();
+        let audio = flac_audio_payload(&bytes).unwrap().to_vec();
+        let comment = |path: &Path, key: &str| {
+            read_flac(path)
+                .unwrap()
+                .vorbis_comments()
+                .and_then(|comments| comments.get(key).map(str::to_string))
+        };
+        let album = comment(&path, "ALBUM");
+        assert!(album.is_some(), "fixture has an album comment");
+        let assert_intact = |step: &str| {
+            let written = fs::read(&path).unwrap();
+            assert_eq!(&written[..prefix.len()], prefix.as_slice(), "{step}: ID3v2");
+            assert_eq!(&written[prefix.len()..prefix.len() + 4], b"fLaC", "{step}");
+            assert_eq!(flac_audio_payload(&written).unwrap(), audio, "{step}: audio");
+            assert_eq!(comment(&path, "ALBUM"), album, "{step}: comments");
+        };
+
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "x".repeat(40_000)})).unwrap();
+        assert_eq!(
+            write_flac_atomic(&path, &patch).unwrap(),
+            TrackWriteOutcome::Replaced
+        );
+        assert_intact("track write");
+        assert_eq!(comment(&path, "TITLE").map(|title| title.len()), Some(40_000));
+        assert_eq!(flac_cover_bytes(&path).len(), 1, "track write keeps the cover");
+
+        let notes = [ExtraTagUpdate {
+            key: "NOTES".to_string(),
+            value: "y".repeat(80_000),
+        }];
+        let report = write_flac_extra_tags_atomic(&path, &notes).unwrap();
+        assert_eq!(report.strategy, ExtraTagWriteStrategy::FullRewrite);
+        assert_intact("more tags");
+        assert_eq!(comment(&path, "NOTES").map(|notes| notes.len()), Some(80_000));
+
+        remove_embedded_cover_at(&path).unwrap();
+        assert_intact("cover removal");
+        assert!(flac_cover_bytes(&path).is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
