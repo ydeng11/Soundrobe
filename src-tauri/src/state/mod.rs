@@ -8,6 +8,10 @@
 
 pub mod paths;
 
+/// Hidden per-library trash folder: move-aside deletes and retention purge.
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod trash;
+
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod album;
 #[cfg(feature = "desktop")]

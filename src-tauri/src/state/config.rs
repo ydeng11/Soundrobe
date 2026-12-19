@@ -50,6 +50,8 @@ pub struct AutoTagConfig {
     /// lower values can avoid I/O thrashing on external/spinning volumes.
     /// Set to `0` or omit for the measured default (4).
     pub write_concurrency: Option<usize>,
+    /// Days a trashed item stays in `.soundrobe-trash` before purge (1..=3650).
+    pub trash_retention_days: Option<u32>,
 }
 
 /// Environment accessor used by [`load_from`] and [`ConfigState`]. Tests
@@ -195,6 +197,10 @@ fn parse_bool_or_null(v: &str) -> Option<bool> {
     }
 }
 
+fn valid_trash_retention(n: &u32) -> bool {
+    (1..=3650).contains(n)
+}
+
 fn parse_string_or_null(v: &str) -> Option<String> {
     (!v.is_empty() && v != "null").then(|| v.to_string())
 }
@@ -276,6 +282,11 @@ fn apply_yaml_key(config: &mut AutoTagConfig, key: &str, value: &str) {
                 config.write_concurrency = Some(n);
             }
         }
+        "trash_retention_days" => {
+            if let Some(n) = value.parse::<u32>().ok().filter(valid_trash_retention) {
+                config.trash_retention_days = Some(n);
+            }
+        }
         _ => {} // unknown keys ignored, never partially written
     }
 }
@@ -301,6 +312,7 @@ pub fn yaml_key_for(camel_key: &str) -> Option<&'static str> {
         "clearTagsEnabled" => Some("clear_tags_enabled"),
         "clearTags" => Some("clear_tags"),
         "writeConcurrency" => Some("write_concurrency"),
+        "trashRetentionDays" => Some("trash_retention_days"),
         _ => None,
     }
 }
@@ -440,6 +452,7 @@ pub fn redacted(config: &AutoTagConfig) -> Value {
         "clearTagsEnabled": config.clear_tags_enabled.unwrap_or(false),
         "clearTags": config.clear_tags.clone().unwrap_or_default(),
         "writeConcurrency": config.write_concurrency.map(Value::from).unwrap_or(Value::Null),
+        "trashRetentionDays": config.trash_retention_days.unwrap_or(crate::state::trash::DEFAULT_RETENTION_DAYS),
     })
 }
 
@@ -635,6 +648,16 @@ impl ConfigState {
                 let canonical =
                     canonicalize_clear_tags(&values).map_err(ConfigSetError::InvalidValue)?;
                 Value::Array(canonical.into_iter().map(Value::String).collect())
+            }
+            "trashRetentionDays"
+                if !value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .is_some_and(|n| valid_trash_retention(&n)) =>
+            {
+                return Err(ConfigSetError::InvalidValue(
+                    "trashRetentionDays must be an integer from 1 to 3650".to_string(),
+                ));
             }
             "acoustidEnabled" if !value.is_boolean() => {
                 return Err(ConfigSetError::InvalidValue(
@@ -975,6 +998,31 @@ mod tests {
 
     /// Intent: cleanup settings persist only canonical catalog IDs, so aliases
     /// entered by the renderer cannot cause an unsupported tag write later.
+    /// Intent: a trashed item is purged by the retention setting, so a value
+    /// outside 1..=3650 (zero would purge today's deletes) must never be stored.
+    #[test]
+    fn trash_retention_days_defaults_to_30_and_rejects_out_of_range_values() {
+        let parsed = load_from("trash_retention_days: 7\n", &EnvMap::new());
+        assert_eq!(parsed.trash_retention_days, Some(7));
+        for bad in ["0", "3651", "-1", "abc"] {
+            let parsed = load_from(&format!("trash_retention_days: {bad}\n"), &EnvMap::new());
+            assert_eq!(parsed.trash_retention_days, None, "{bad}");
+        }
+
+        let home = cfg_home();
+        let state = ConfigState::init_with_env(home, Arc::new(EnvMap::new()));
+        assert_eq!(state.redacted()["trashRetentionDays"], json!(30));
+        state.try_set("trashRetentionDays", &json!(90)).unwrap();
+        assert_eq!(state.redacted()["trashRetentionDays"], json!(90));
+        assert_eq!(state.raw().trash_retention_days, Some(90));
+        state.try_set("trashRetentionDays", &json!(3650)).unwrap();
+        state.try_set("trashRetentionDays", &json!(1)).unwrap();
+        for bad in [json!(0), json!(3651), json!(-5), json!(1.5), json!("30"), json!(null)] {
+            assert!(state.try_set("trashRetentionDays", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(state.redacted()["trashRetentionDays"], json!(1));
+    }
+
     #[test]
     fn clear_tags_round_trip_and_validation() {
         let parsed = load_from(
@@ -1170,7 +1218,8 @@ mod tests {
             "chineseScript": "traditional",
             "clearTagsEnabled": false,
             "clearTags": [],
-            "writeConcurrency": null
+            "writeConcurrency": null,
+            "trashRetentionDays": 30
         });
         assert_eq!(state.redacted(), expected);
     }
