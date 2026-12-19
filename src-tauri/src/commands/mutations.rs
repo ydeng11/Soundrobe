@@ -28,7 +28,6 @@ use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
 #[cfg(feature = "desktop")]
-use lofty::probe::Probe;
 #[cfg(feature = "desktop")]
 use lofty::tag::TagType;
 use lofty::tag::{Accessor, ItemValue, TagExt};
@@ -1063,40 +1062,54 @@ pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-/// Remove all embedded cover art pictures from a single audio track file.
-/// Uses lofty's unified `Probe` + `TaggedFile` API to handle all formats.
+/// Remove all embedded cover art from a single audio track file. Each format
+/// edits only its own picture storage, through the same validated sibling and
+/// atomic replace as tag writes, so every other tag and the audio stay intact.
 #[cfg(feature = "desktop")]
 pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
-    let mut tagged_file = Probe::open(path)
-        .map_err(|e| ApiError::WriteTask(format!("Failed to open track for cover removal: {e}")))?
-        .options(ParseOptions::new().read_properties(false))
-        .read()
-        .map_err(|e| ApiError::WriteTask(format!("Failed to read track for cover removal: {e}")))?;
-
-    // Collect tag types first to avoid borrow conflicts with tag_mut.
-    let tag_types: Vec<TagType> = tagged_file.tags().iter().map(|t| t.tag_type()).collect();
-    let mut removed_any = false;
-    for tag_type in &tag_types {
-        if let Some(tag) = tagged_file.tag_mut(*tag_type) {
-            while !tag.pictures().is_empty() {
-                tag.remove_picture(0);
-                removed_any = true;
-            }
+    use lofty::ogg::OggPictureStorage;
+    fn found(removed: usize) -> Result<(), ApiError> {
+        if removed == 0 {
+            return Err(ApiError::Message(
+                "No embedded cover art found in this track".into(),
+            ));
         }
+        Ok(())
     }
-
-    if !removed_any {
-        return Err(ApiError::Message(
-            "No embedded cover art found in this track".into(),
-        ));
-    }
-
-    tagged_file
-        .save_to_path(path, WriteOptions::new())
-        .map_err(|e| {
-            ApiError::WriteTask(format!("Failed to save track after cover removal: {e}"))
-        })?;
-
+    match validated_track_extension(path)?.as_str() {
+        extension @ ("mp3" | "wav") => write_id3_tag_atomic(path, extension == "wav", |tag| {
+            found(tag.remove(&frame_id("APIC")).count())
+        }),
+        "flac" => rewrite_flac_atomic(path, |temporary| {
+            let mut flac = read_flac(temporary)?;
+            let mut comments = flac.remove_vorbis_comments().unwrap_or_default();
+            found(flac.remove_pictures().len() + comments.remove_pictures().len())?;
+            // Keep a comment block so the writer replaces the PICTURE blocks
+            // even when the file had no comments.
+            flac.set_vorbis_comments(comments);
+            flac.save_to_path(temporary, WriteOptions::new())?;
+            Ok(())
+        }),
+        "ogg" | "opus" => write_ogg_comments_atomic(path, |comments| {
+            found(comments.remove_pictures().len())
+        }),
+        "m4a" | "mp4" => write_mp4_ilst_atomic(path, |ilst| {
+            found(ilst.pictures().map_or(0, Iterator::count))?;
+            ilst.remove_pictures();
+            Ok(())
+        }),
+        _ => write_ape_tag_atomic(path, |tag| {
+            let removed = lofty::ape::APE_PICTURE_TYPES
+                .iter()
+                .filter(|key| tag.get(key).is_some())
+                .count();
+            found(removed)?;
+            for key in lofty::ape::APE_PICTURE_TYPES {
+                tag.remove(key);
+            }
+            Ok(())
+        }),
+    }?;
     Ok(())
 }
 
@@ -1582,11 +1595,16 @@ fn write_extra_tags_dispatch(
         crate::infra::mock_run_authority::storage::stop_unsupported();
     }
     let outcome = match validate_extra_tag_extension(path)?.as_str() {
-        "mp3" => write_id3_extra_tags_atomic(path, tags, false),
-        "wav" => write_id3_extra_tags_atomic(path, tags, true),
+        extension @ ("mp3" | "wav") => write_id3_tag_atomic(path, extension == "wav", |tag| {
+            apply_id3_extra_tags(tag, tags);
+            Ok(())
+        }),
         "flac" => return write_flac_extra_tags_atomic(path, tags),
-        "ogg" | "opus" => write_ogg_extra_tags_atomic(path, tags),
-        _ => write_ape_extra_tags_atomic(path, tags),
+        "ogg" | "opus" => write_ogg_comments_atomic(path, |comments| {
+            apply_vorbis_extra_tags(comments, tags);
+            Ok(())
+        }),
+        _ => write_ape_tag_atomic(path, |tag| apply_ape_extra_tags(tag, tags)),
     }?;
     Ok(ExtraTagWriteReport::from_full_rewrite(outcome))
 }
@@ -2253,10 +2271,11 @@ where
     Ok(())
 }
 
-fn write_id3_extra_tags_atomic(
+/// Edit the native ID3v2 tag of an MP3 or WAV through a validated sibling.
+fn write_id3_tag_atomic(
     path: &Path,
-    updates: &[ExtraTagUpdate],
     wav: bool,
+    edit: impl FnOnce(&mut Id3v2Tag) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let mut original = fs::read(path)?;
     if wav {
@@ -2280,7 +2299,7 @@ fn write_id3_extra_tags_atomic(
             .cloned()
             .unwrap_or_default()
     };
-    apply_id3_extra_tags(&mut tag, updates);
+    edit(&mut tag)?;
     let use_id3v23 = tag_has_lyrics(&tag);
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
     let original_wav_ranges = if wav {
@@ -2318,7 +2337,7 @@ fn write_id3_extra_tags_atomic(
         };
         if !payload_equal {
             return Err(ApiError::MediaSafety(
-                "audio payload changed during extra-tag write".to_string(),
+                "audio payload changed during tag write".to_string(),
             ));
         }
         read_track_metadata(&temporary)?;
@@ -2341,7 +2360,21 @@ fn write_flac_extra_tags_atomic(
     if let Some(report) = try_flac_extra_tags_inplace(path, updates)? {
         return Ok(report);
     }
+    rewrite_flac_atomic(path, |temporary| {
+        rewrite_flac_comments_at(temporary, |comments| {
+            apply_vorbis_extra_tags(comments, updates)
+        })
+    })
+    .map(ExtraTagWriteReport::from_full_rewrite)
+}
 
+/// Rewrite a FLAC's metadata through a validated sibling. `edit` rewrites the
+/// sibling in place; the audio frames and, unless repairs need otherwise, the
+/// audio offset stay exactly as they were.
+fn rewrite_flac_atomic(
+    path: &Path,
+    edit: impl FnOnce(&Path) -> Result<(), ApiError>,
+) -> Result<TrackWriteOutcome, ApiError> {
     let original = fs::read(path)?;
     let (prepared, repairs) = prepare_flac_source(&original)
         .ok_or_else(|| ApiError::MediaSafety("invalid FLAC metadata boundary".to_string()))?;
@@ -2351,17 +2384,14 @@ fn write_flac_extra_tags_atomic(
     let target_offset = prepared.len() - payload.len();
     let payload = payload.to_vec();
 
-    // Fallback: full rewrite via local scratch → atomic rename.
     let temporary = sibling_temp_path(path);
     let result = (|| {
         fs::write(&temporary, &prepared)?;
-        rewrite_flac_comments_at(&temporary, |comments| {
-            apply_vorbis_extra_tags(comments, updates)
-        })?;
+        edit(&temporary)?;
         let candidate = fs::read(&temporary)?;
         if flac_audio_payload(&candidate) != Some(payload.as_slice()) {
             return Err(ApiError::MediaSafety(
-                "FLAC audio payload changed during extra-tag write".to_string(),
+                "FLAC audio payload changed during tag write".to_string(),
             ));
         }
         if !repairs.force_full_rewrite {
@@ -2379,12 +2409,14 @@ fn write_flac_extra_tags_atomic(
     if fs::metadata(&temporary).is_ok() {
         let _ = fs::remove_file(&temporary);
     }
-    result.map(ExtraTagWriteReport::from_full_rewrite)
+    result
 }
 
-fn write_ogg_extra_tags_atomic(
+/// Edit the comment header of an OGG Vorbis or Opus file through a validated
+/// sibling.
+fn write_ogg_comments_atomic(
     path: &Path,
-    updates: &[ExtraTagUpdate],
+    edit: impl FnOnce(&mut lofty::ogg::VorbisComments) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let extension = path
         .extension()
@@ -2405,12 +2437,12 @@ fn write_ogg_extra_tags_atomic(
         if extension.eq_ignore_ascii_case("opus") {
             let mut parsed =
                 OpusFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
-            apply_vorbis_extra_tags(parsed.vorbis_comments_mut(), updates);
+            edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         } else {
             let mut parsed =
                 VorbisFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
-            apply_vorbis_extra_tags(parsed.vorbis_comments_mut(), updates);
+            edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         }
         let candidate = fs::read(&temporary)?;
@@ -2420,7 +2452,7 @@ fn write_ogg_extra_tags_atomic(
             })?;
         if !payload_range_groups_equal(&original, &original_audio, &candidate, &candidate_audio) {
             return Err(ApiError::MediaSafety(
-                "OGG audio packets changed during extra-tag write".to_string(),
+                "OGG audio packets changed during tag write".to_string(),
             ));
         }
         read_track_metadata(&temporary)?;
@@ -2436,9 +2468,11 @@ fn write_ogg_extra_tags_atomic(
     result
 }
 
-fn write_ape_extra_tags_atomic(
+/// Edit the APEv2 tag of a Monkey's Audio file, written after the exact audio
+/// core through a validated sibling.
+fn write_ape_tag_atomic(
     path: &Path,
-    updates: &[ExtraTagUpdate],
+    edit: impl FnOnce(&mut ApeTag) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let original = fs::read(path)?;
     let core = ape_audio_core(&original)
@@ -2446,7 +2480,7 @@ fn write_ape_extra_tags_atomic(
     let mut file = File::open(path)?;
     let parsed = ApeFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
     let mut tag = parsed.ape().cloned().unwrap_or_default();
-    apply_ape_extra_tags(&mut tag, updates)?;
+    edit(&mut tag)?;
     let temporary = sibling_temp_path(path);
     let result = (|| {
         fs::write(&temporary, core)?;
@@ -2454,7 +2488,7 @@ fn write_ape_extra_tags_atomic(
         let candidate = fs::read(&temporary)?;
         if ape_audio_core(&candidate) != Some(core) {
             return Err(ApiError::MediaSafety(
-                "Monkey audio core changed during extra-tag write".to_string(),
+                "Monkey audio core changed during tag write".to_string(),
             ));
         }
         read_track_metadata(&temporary)?;
@@ -2713,6 +2747,18 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
 /// Write M4A/MP4 ilst metadata through a validated sibling. Container atom
 /// offsets may change, but every top-level `mdat` payload must remain exact.
 pub fn write_mp4_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOutcome, ApiError> {
+    write_mp4_ilst_atomic(path, |ilst| {
+        apply_mp4_patch(ilst, patch);
+        Ok(())
+    })
+}
+
+/// Edit the `ilst` atom of an MP4 through a validated sibling; every `mdat`
+/// payload must stay exact.
+fn write_mp4_ilst_atomic(
+    path: &Path,
+    edit: impl FnOnce(&mut Ilst) -> Result<(), ApiError>,
+) -> Result<TrackWriteOutcome, ApiError> {
     let original_bytes = fs::read(path)?;
     let original_media = mp4_mdat_payload_ranges(&original_bytes)
         .ok_or_else(|| ApiError::MediaSafety("invalid MP4 atom structure".to_string()))?;
@@ -2722,7 +2768,7 @@ pub fn write_mp4_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let ilst = parsed
         .ilst_mut()
         .ok_or_else(|| ApiError::MediaSafety("MP4 has no ilst metadata atom".to_string()))?;
-    apply_mp4_patch(ilst, patch);
+    edit(ilst)?;
 
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -5704,15 +5750,15 @@ mod tests {
         let before = fs::read(&path).unwrap();
 
         assert_eq!(
-            write_id3_extra_tags_atomic(
+            write_extra_tags_dispatch(
                 &path,
                 &[ExtraTagUpdate {
                     key: "MOOD".to_string(),
                     value: "Bright".to_string(),
                 }],
-                false,
             )
-            .unwrap(),
+            .unwrap()
+            .outcome,
             TrackWriteOutcome::Replaced
         );
         let written = read_id3v2(&path).unwrap();
@@ -6299,15 +6345,15 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
 
         assert_eq!(
-            write_id3_extra_tags_atomic(
+            write_extra_tags_dispatch(
                 &path,
                 &[ExtraTagUpdate {
                     key: "MOOD".to_string(),
                     value: "Bright".to_string(),
                 }],
-                true,
             )
-            .unwrap(),
+            .unwrap()
+            .outcome,
             TrackWriteOutcome::Replaced
         );
         let written = fs::read(&path).unwrap();
@@ -7526,6 +7572,158 @@ mod tests {
         assert_eq!(report.strategy, ExtraTagWriteStrategy::FullRewrite);
         assert_eq!(flac_cover_bytes(&path), vec![cover]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Removing a cover must not cost the file its provider IDs or the tags
+    /// Soundrobe has no field for.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn mp3_cover_removal_keeps_user_text_and_audio() {
+        let (root, path) = copy_valid_mpeg_fixture();
+        let mut tag = Id3v2Tag::default();
+        tag.set_title("Kept".to_string());
+        tag.insert_user_text("MusicBrainz Album Id".into(), "mb-album".into());
+        tag.insert_user_text("CUSTOM_KEY".into(), "keep".into());
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            frame_id("TPUB"),
+            TextEncoding::UTF8,
+            "Label".to_string(),
+        )));
+        tag.insert_picture(
+            Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Jpeg)
+                .build(),
+        );
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        remove_embedded_cover_at(&path).unwrap();
+
+        let after = fs::read(&path).unwrap();
+        assert_eq!(mpeg_payload(&after), mpeg_payload(&before));
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(tag.get_user_text("MusicBrainz Album Id"), Some("mb-album"));
+        assert_eq!(tag.get_user_text("CUSTOM_KEY"), Some("keep"));
+        assert_eq!(tag.get_text(&frame_id("TPUB")), Some("Label"));
+        assert!(!tag.into_iter().any(|frame| frame.id_str() == "APIC"));
+        assert!(!read_track_metadata(&path).unwrap().has_cover);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn flac_cover_removal_keeps_every_comment_exactly() {
+        let (root, path, _) = copy_flac_with_front_cover("remove-cover.flac");
+        let mut flac = read_flac(&path).unwrap();
+        let comments = flac.vorbis_comments_mut().unwrap();
+        comments.push("UNRELATED".into(), "keep-me".into());
+        comments.push("MUSICBRAINZ_ALBUMID".into(), "mb-album".into());
+        flac.save_to_path(&path, WriteOptions::new()).unwrap();
+        let items = |path: &Path| {
+            read_flac(path)
+                .unwrap()
+                .vorbis_comments()
+                .unwrap()
+                .items()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let before_items = items(&path);
+        let before_audio = flac_audio_payload(&fs::read(&path).unwrap())
+            .unwrap()
+            .to_vec();
+
+        remove_embedded_cover_at(&path).unwrap();
+
+        assert!(flac_cover_bytes(&path).is_empty());
+        assert_eq!(items(&path), before_items);
+        assert_eq!(
+            flac_audio_payload(&fs::read(&path).unwrap()).unwrap(),
+            before_audio
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Every writable format loses only its pictures: the other tags and the
+    /// encoded audio read back the same.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn cover_removal_changes_only_pictures_in_every_writable_format() {
+        for (source, name) in [
+            (writer_fixture("vorbis.ogg"), "track.ogg"),
+            (writer_fixture("opus.opus"), "track.opus"),
+            (media_fixture("minimal.m4a"), "track.m4a"),
+            (media_fixture("minimal.wav"), "track.wav"),
+            (media_fixture("ape-id3v1-fallback.ape"), "track.ape"),
+        ] {
+            let (root, path) = copy_to_temp(&source, name);
+            let cover = Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Jpeg)
+                .build();
+            if name.ends_with(".ape") {
+                let mut file = File::open(&path).unwrap();
+                let mut tag = ApeFile::read_from(&mut file, ParseOptions::new())
+                    .unwrap()
+                    .ape()
+                    .cloned()
+                    .unwrap();
+                let mut value = b"cover.jpg\0".to_vec();
+                value.extend_from_slice(cover.data());
+                tag.insert(
+                    ApeItem::new("Cover Art (Front)".into(), ItemValue::Binary(value)).unwrap(),
+                );
+                // Write the tag after the bare audio core: the fixture's footer
+                // claims a header it lacks, which Lofty would overwrite audio for.
+                let core = ape_audio_core(&fs::read(&path).unwrap()).unwrap().to_vec();
+                fs::write(&path, core).unwrap();
+                tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            } else {
+                let mut tagged = lofty::read_from_path(&path).unwrap();
+                if tagged.primary_tag().is_none() {
+                    tagged.insert_tag(lofty::tag::Tag::new(tagged.primary_tag_type()));
+                }
+                tagged.primary_tag_mut().unwrap().push_picture(cover);
+                tagged.save_to_path(&path, WriteOptions::new()).unwrap();
+            }
+            // Lofty's generic APE view has no pictures; count its cover items.
+            let pictures = |path: &Path| {
+                if name.ends_with(".ape") {
+                    let mut file = File::open(path).unwrap();
+                    let parsed = ApeFile::read_from(&mut file, ParseOptions::new()).unwrap();
+                    let tag = parsed.ape().unwrap();
+                    return lofty::ape::APE_PICTURE_TYPES
+                        .iter()
+                        .filter(|key| tag.get(key).is_some())
+                        .count();
+                }
+                lofty::read_from_path(path)
+                    .unwrap()
+                    .tags()
+                    .iter()
+                    .map(|tag| tag.pictures().len())
+                    .sum::<usize>()
+            };
+            assert_eq!(pictures(&path), 1, "{name}: seeded cover");
+            let before = read_track_metadata(&path).unwrap();
+            let before_audio = track_payload_digest(&path).unwrap();
+
+            remove_embedded_cover_at(&path).unwrap();
+
+            assert_eq!(pictures(&path), 0, "{name}: cover removed");
+            let mut after = read_track_metadata(&path).unwrap();
+            assert!(!after.has_cover, "{name}: cover removed");
+            after.has_cover = before.has_cover;
+            assert!(same_metadata(before, after), "{name}: other tags kept");
+            assert_eq!(track_payload_digest(&path).unwrap(), before_audio, "{name}");
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                1,
+                "{name}: no temp file left"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -8754,7 +8952,7 @@ mod tests {
         }
         fn ape_seed(path: &Path) {
             let legacy = ExtraTagUpdate { key: "MixArtist".into(), value: "Old Remixer".into() };
-            write_ape_extra_tags_atomic(path, &[legacy]).unwrap();
+            write_extra_tags_dispatch(path, &[legacy]).unwrap();
         }
         fn ape_legacy(path: &Path) -> Vec<String> {
             let tagged = lofty::read_from_path(path).unwrap();
