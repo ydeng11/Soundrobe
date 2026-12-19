@@ -6257,6 +6257,7 @@ mod tests {
                  INSERT INTO review_flags (path, reason, run_id, created_at) VALUES ('{album}','artist_folder_misspelt','run',1);
                  INSERT INTO release_marks VALUES ('{album}','stems',1);
                  INSERT INTO deleted_albums VALUES ('{album}');
+                 INSERT INTO existing_albums VALUES ('{album}');
                  INSERT INTO field_review_obligations VALUES ('{track}','genre','run','1','1','1','[]','open',1,NULL);
                  INSERT INTO write_intents VALUES ('run','{track}',NULL,NULL,NULL,NULL,'{{}}','verified',1);
                  INSERT INTO authority_write_bindings VALUES ('run','{track}','lib','owner','{relative}');

@@ -126,6 +126,9 @@ pub enum ReleaseHealth {
     Failed,
     /// The operator marked it as having no catalogue release to match.
     Marked,
+    /// In the library before Soundrobe first served it; automatic runs leave
+    /// it alone.
+    Existing,
 }
 
 impl ReleaseHealth {
@@ -134,7 +137,8 @@ impl ReleaseHealth {
     /// A healthy release is deliberately excluded: a retry that included it
     /// would re-tag the whole library instead of the part that failed.
     pub fn is_retryable(self) -> bool {
-        !matches!(self, Self::Healthy | Self::Unlisted | Self::Tagging | Self::Marked)
+        !matches!(self, Self::Healthy | Self::Unlisted | Self::Tagging | Self::Marked | Self::Existing
+        )
     }
 }
 

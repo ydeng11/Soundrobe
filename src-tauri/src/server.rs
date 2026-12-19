@@ -353,13 +353,35 @@ fn release_tags(path: &Path) -> Result<ReleaseTags, String> {
 /// An album's state from its tags and the operator's verdicts. A complete
 /// album no catalogue lists can never carry a release id, so a closed review
 /// is what separates one the operator accepted from one nobody has checked.
-fn release_health(path: &Path, reviewed: &HashSet<PathBuf>) -> ReleaseHealth {
+fn release_health(path: &Path, records: &AlbumRecords) -> ReleaseHealth {
+    let existing = |health| {
+        if records.existing.contains(path) {
+            ReleaseHealth::Existing
+        } else {
+            health
+        }
+    };
     match release_tags(path) {
         Ok(ReleaseTags::Catalogued) => ReleaseHealth::Healthy,
-        Ok(ReleaseTags::Uncatalogued) if reviewed.contains(path) => ReleaseHealth::Unlisted,
-        Ok(ReleaseTags::Uncatalogued) => ReleaseHealth::Unverified,
-        Ok(ReleaseTags::Incomplete) => ReleaseHealth::NeedsTagging,
+        Ok(ReleaseTags::Uncatalogued) if records.reviewed.contains(path) => ReleaseHealth::Unlisted,
+        Ok(ReleaseTags::Uncatalogued) => existing(ReleaseHealth::Unverified),
+        Ok(ReleaseTags::Incomplete) => existing(ReleaseHealth::NeedsTagging),
         Err(_) => ReleaseHealth::Unreadable,
+    }
+}
+
+/// What the worker remembers about albums, consulted when judging one.
+#[derive(Default)]
+struct AlbumRecords {
+    /// Albums whose review the operator closed.
+    reviewed: HashSet<PathBuf>,
+    /// Albums in the library before Soundrobe first served it.
+    existing: HashSet<PathBuf>,
+}
+
+impl AlbumRecords {
+    fn load(worker: &WorkerStore) -> Result<Self, String> {
+        Ok(Self { reviewed: worker.reviewed_albums()?, existing: worker.existing_albums()? })
     }
 }
 
@@ -413,7 +435,7 @@ fn background_directories(state: &ServerState) -> Vec<PathBuf> {
 fn background_albums(
     directories: &[PathBuf],
     skip_unchanged: bool,
-    reviewed: &HashSet<PathBuf>,
+    records: &AlbumRecords,
 ) -> Vec<PathBuf> {
     let mut albums = directories
         .iter()
@@ -423,7 +445,7 @@ fn background_albums(
     albums.sort();
     albums.dedup();
     if skip_unchanged {
-        albums = needing_tags(albums, reviewed);
+        albums = needing_tags(albums, records);
     }
     albums
 }
@@ -432,11 +454,11 @@ fn background_albums(
 /// by a catalogue. "Skip fully tagged" runs over these alone. An album whose
 /// review the operator closed is left alone: its tags were accepted as they
 /// are, and a lookup would only reach the same verdict and reopen the review.
-fn needing_tags(mut albums: Vec<PathBuf>, reviewed: &HashSet<PathBuf>) -> Vec<PathBuf> {
+fn needing_tags(mut albums: Vec<PathBuf>, records: &AlbumRecords) -> Vec<PathBuf> {
     albums.retain(|album| {
-        !reviewed.contains(album)
+        !records.reviewed.contains(album)
             && matches!(
-                release_health(album, reviewed),
+                release_health(album, records),
                 ReleaseHealth::NeedsTagging | ReleaseHealth::Unverified
             )
     });
@@ -465,13 +487,25 @@ fn start_background_run(state: &ServerState, trigger: RunTrigger) -> Result<Stri
     if directories.is_empty() {
         return Err("no directories are available for background tagging".to_string());
     }
-    let reviewed = state.worker.reviewed_albums()?;
-    let found = background_albums(&directories, false, &reviewed);
+    let records = AlbumRecords::load(&state.worker)?;
+    let found = background_albums(&directories, false, &records);
     if found.is_empty() {
         return Err("no album folders were found in the covered directories".to_string());
     }
+    // Automatic runs never touch what the library held when it was first
+    // served, whatever Skip fully tagged says.
+    let found = found
+        .into_iter()
+        .filter(|album| !records.existing.contains(album))
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        return Err(
+            "every album was already in the library when Soundrobe first served it; tag one from its own page to run it anyway"
+                .to_string(),
+        );
+    }
     let albums = if settings.skip_unchanged {
-        needing_tags(found, &reviewed)
+        needing_tags(found, &records)
     } else {
         found
     };
@@ -1094,7 +1128,10 @@ fn watched_albums(
             }
         }
     }
-    changed_albums(scanned, seen, baseline)
+    let existing = state.worker.existing_albums().unwrap_or_default();
+    let mut changed = changed_albums(scanned, seen, baseline);
+    changed.retain(|album| !existing.contains(album));
+    changed
 }
 
 /// Albums the watcher has discovered but has not started a run for yet.
@@ -1145,6 +1182,36 @@ impl WatchQueue {
     }
 }
 
+/// Record, once per served library root, the albums it holds right now. They
+/// were here before Soundrobe, so automatic runs leave them alone; whatever
+/// arrives later is tagged as usual. Runs even when background tagging is off.
+async fn take_library_baselines(state: &ServerState) {
+    let Ok(libraries) = &state.libraries else { return };
+    for library in libraries.roots() {
+        let (worker, root) = (state.worker.clone(), PathBuf::from(&library.path));
+        let taken = tokio::task::spawn_blocking(move || {
+            let albums = crate::state::library::scan_directory(&root)
+                .into_iter()
+                .map(|album| PathBuf::from(album.path))
+                .collect::<Vec<_>>();
+            worker.take_library_baseline(&root, &albums).map(|taken| taken.then_some(albums.len()))
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+        match taken {
+            Ok(Some(count)) => tracing::info!(
+                library = %library.path,
+                albums = count,
+                "recorded the albums already in the library; automatic runs leave them alone"
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(library = %library.path, %error, "the library's existing albums were not recorded")
+            }
+        }
+    }
+}
+
 /// Keep background tagging running: one sweep at startup (the behaviour that
 /// predates any settings), then every due schedule slot, plus watched
 /// directories when that is enabled.
@@ -1158,18 +1225,19 @@ fn start_background_library_tagging(state: ServerState) {
             return;
         }
         reconnect_renamed_folders(&state).await;
+        take_library_baselines(&state).await;
         // Record what every covered release looks like before touching
         // anything, so Monitoring can show which ones need tagging even when a
         // run has nothing to do.
         let directories = background_directories(&state);
-        let reviewed = state.worker.reviewed_albums().unwrap_or_default();
+        let records = AlbumRecords::load(&state.worker).unwrap_or_default();
         let surveyed = tokio::task::spawn_blocking(move || {
             directories
                 .iter()
                 .flat_map(|directory| crate::state::library::scan_directory(directory))
                 .map(|album| {
                     let path = PathBuf::from(&album.path);
-                    let status = release_health(&path, &reviewed);
+                    let status = release_health(&path, &records);
                     (path.to_string_lossy().into_owned(), status)
                 })
                 .collect::<Vec<_>>()
@@ -1270,6 +1338,10 @@ fn start_background_library_tagging(state: ServerState) {
 /// settings itself, so this does. A busy tag operation leaves the release
 /// durably pending for the scheduler's next pass.
 fn queue_staged_release(state: &ServerState, dest: &Path) {
+    // Whatever stood at this path before, this release is new.
+    if let Err(error) = state.worker.forget_existing(dest) {
+        tracing::warn!(dest = %dest.display(), %error, "an imported release could not be told apart from the albums already in the library");
+    }
     if !state.background.settings().enabled {
         tracing::info!(dest = %dest.display(), "staged release imported; background tagging is disabled");
         return;
@@ -2296,8 +2368,7 @@ fn resolve_album_folder(state: &ServerState, path: &str) -> Result<PathBuf, Box<
 }
 
 async fn refresh_release_health(state: &ServerState, album: &Path) -> ReleaseHealth {
-    let reviewed = state.worker.reviewed_albums().unwrap_or_default();
-    let status = release_health(album, &reviewed);
+    let status = release_health(album, &AlbumRecords::load(&state.worker).unwrap_or_default());
     state
         .health
         .write()
@@ -9762,8 +9833,7 @@ mod tests {
         crate::commands::mutations::write_track_queued(&WriteQueue::default(), album.join("01.mp3"), patch)
             .await
             .unwrap();
-        let reviewed = HashSet::new();
-        assert_eq!(release_health(&album, &reviewed), ReleaseHealth::Healthy);
+        assert_eq!(release_health(&album, &AlbumRecords::default()), ReleaseHealth::Healthy);
 
         let run_now_over = |directory: &Path| {
             let mut settings = state.background.settings();
@@ -10041,7 +10111,7 @@ mod tests {
         assert_eq!(shown(&accepted), Some(json!("unlisted")));
 
         // What a restart's survey and the next scheduled run conclude.
-        let reviewed = worker.reviewed_albums().unwrap();
+        let reviewed = AlbumRecords::load(&worker).unwrap();
         assert_eq!(release_health(&accepted, &reviewed), ReleaseHealth::Unlisted);
         assert_eq!(release_health(&unverified, &reviewed), ReleaseHealth::Unverified);
         assert_eq!(
@@ -10049,6 +10119,118 @@ mod tests {
             [unverified],
             "a run looks up what no catalogue has confirmed, not what the operator accepted"
         );
+        fs::remove_dir_all(config.data_dir).unwrap();
+    }
+
+    fn served_library(tag: &str) -> (ServerConfig, PathBuf) {
+        let mut config = isolated_config(tag);
+        config.library_root_dir = config.data_dir.join("libraries");
+        let library = config.library_root_dir.join("Library");
+        (config, library)
+    }
+
+    fn state_for(config: &ServerConfig) -> ServerState {
+        let mut state = test_server_state(
+            config,
+            Arc::new(EnvMap::new()),
+            Arc::new(
+                crate::commands::auto_tag::eval_tests::offline_eval_providers("http://127.0.0.1:9")
+                    .expect("offline provider service"),
+            ),
+        );
+        assert!(state.cache.initialize(None));
+        state.libraries = config.libraries().map_err(|error| error.to_string());
+        state
+    }
+
+    fn incomplete_album(library: &Path, name: &str) -> PathBuf {
+        let album = library.join(name);
+        fs::create_dir_all(&album).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/fixtures/tauri/media-corpus/minimal.mp3"),
+            album.join("01.mp3"),
+        )
+        .unwrap();
+        fs::canonicalize(album).unwrap()
+    }
+
+    // The operator mounts a big library so staging can add to it. What was
+    // there is not Soundrobe's to retag, whatever Skip fully tagged says.
+    #[tokio::test]
+    async fn albums_in_a_library_when_first_served_are_left_alone_by_automatic_runs() {
+        let (config, library) = served_library("baseline-existing");
+        let (uncatalogued, incomplete) =
+            (uncatalogued_album(&library, "Complete").await, incomplete_album(&library, "Partial"));
+        let state = state_for(&config);
+        take_library_baselines(&state).await;
+        assert!(state.worker.existing_albums().unwrap().is_superset(&HashSet::from([
+            uncatalogued.clone(),
+            incomplete.clone()
+        ])));
+
+        for skip_unchanged in [true, false] {
+            let mut settings = state.background.settings();
+            settings.skip_unchanged = skip_unchanged;
+            state.background.set_settings(settings).unwrap();
+            let error = start_background_run(&state, RunTrigger::Manual).unwrap_err();
+            assert!(error.contains("already in the library when Soundrobe first served it"), "{error}");
+        }
+        let records = AlbumRecords::load(&state.worker).unwrap();
+        // Editing an existing album's tags touches its folder; the watcher
+        // must not take that for new music.
+        assert!(watched_albums(&state, &mut HashMap::new(), false).is_empty());
+        assert_eq!(release_health(&uncatalogued, &records), ReleaseHealth::Existing);
+        assert_eq!(release_health(&incomplete, &records), ReleaseHealth::Existing);
+
+        let app = router(config.clone());
+        let cookie = signed_in(app.clone()).await;
+        let started = std::time::Instant::now();
+        loop {
+            let (_, value) = post_command(app.clone(), cookie.clone(), "monitoring:releases", json!({})).await;
+            let shown = |album: &Path| {
+                value["releases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|release| release["path"] == json!(album))
+                    .map(|release| release["status"].clone())
+            };
+            if shown(&uncatalogued) == Some(json!("existing")) && shown(&incomplete) == Some(json!("existing")) {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "never reported existing: {value}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        fs::remove_dir_all(config.data_dir).unwrap();
+    }
+
+    // Only the first serving of a root is a baseline. Staging adds albums
+    // afterwards and those must be tagged like any other.
+    #[tokio::test]
+    async fn an_album_added_after_the_baseline_is_tagged_and_a_staged_import_replaces_the_record() {
+        let (config, library) = served_library("baseline-late");
+        let old = incomplete_album(&library, "Old");
+        let state = state_for(&config);
+        take_library_baselines(&state).await;
+        let late = incomplete_album(&library, "Late");
+        take_library_baselines(&state).await;
+        assert_eq!(state.worker.existing_albums().unwrap(), HashSet::from([old.clone()]));
+
+        let records = AlbumRecords::load(&state.worker).unwrap();
+        let root = fs::canonicalize(&library).unwrap();
+        assert_eq!(
+            background_albums(std::slice::from_ref(&root), true, &records),
+            [late.clone()]
+        );
+
+        // A release imported over an existing path is new.
+        let mut settings = state.background.settings();
+        settings.enabled = false;
+        state.background.set_settings(settings).unwrap();
+        queue_staged_release(&state, &old);
+        assert!(state.worker.existing_albums().unwrap().is_empty());
+        let records = AlbumRecords::load(&state.worker).unwrap();
+        assert_eq!(needing_tags(vec![old.clone()], &records), [old.clone()]);
         fs::remove_dir_all(config.data_dir).unwrap();
     }
 
@@ -10075,7 +10257,7 @@ mod tests {
         let worker = WorkerStore::new_in(config.data_dir.clone());
         assert!(worker.initialize());
         worker.record_review_flag(&done, "provider_unavailable", "run-1").unwrap();
-        assert_eq!(release_health(&done, &HashSet::new()), ReleaseHealth::NeedsTagging);
+        assert_eq!(release_health(&done, &AlbumRecords::default()), ReleaseHealth::NeedsTagging);
 
         let app = router(config.clone());
         let cookie = signed_in(app.clone()).await;
@@ -10083,7 +10265,7 @@ mod tests {
             post_command(app, cookie, "monitoring:mark-reviewed", json!({"albumPath": done})).await;
         assert_eq!(status, StatusCode::OK, "{response}");
 
-        let reviewed = worker.reviewed_albums().unwrap();
+        let reviewed = AlbumRecords::load(&worker).unwrap();
         assert_eq!(
             background_albums(&[fs::canonicalize(&library).unwrap()], true, &reviewed),
             [waiting]
