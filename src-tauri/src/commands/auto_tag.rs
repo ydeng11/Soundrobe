@@ -5690,6 +5690,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
                     album_path,
                     &request,
                     result,
+                    config,
                     services.queue,
                     &mut review_intent,
                 )
@@ -6104,7 +6105,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             return Ok(AutoTagRunResult {reason_code:Some("recording_conflict".into()), provider_attempts,
                 diagnostics:provider_diagnostics, ..AutoTagRunResult::default()});
         }
-        let mut partial = apply_recording_resolution(album_path, &request, recordings, services.queue, &mut review_intent).await?;
+        let mut partial = apply_recording_resolution(album_path, &request, recordings, config, services.queue, &mut review_intent).await?;
         partial.provider_attempts.splice(0..0, provider_attempts);
         partial.diagnostics.splice(0..0, provider_diagnostics);
         return Ok(partial);
@@ -6185,6 +6186,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 album_path,
                 &request,
                 result,
+                config,
                 services.queue,
                 &mut review_intent,
             )
@@ -6478,11 +6480,13 @@ async fn resolve_and_apply_album_with_acoustid_override(
             }
             #[cfg(test)]
             crate::infra::bounded_eval::paired_event(serde_json::json!({"kind":"branch", "name":"country_independent_recordings", "releaseIds":release_ids})).map_err(ApiError::Message)?;
+            let shared = convert_candidate_chinese(&shared, config.chinese_script.as_deref());
             #[cfg(test)]
             paired_review_intent(&shared, true)?;
             review_intent(&shared)?;
+            let clear = recording_clear_tag_ids(config);
             let (written, _) =
-                apply_recording_tags(album_path, &shared.tracks, services.queue, None).await?;
+                apply_recording_tags(album_path, &shared.tracks, services.queue, None, &clear).await?;
             provider_diagnostics.push(serde_json::json!({"stage":"shared_edition_fields", "reason":"recording fields agree across countries; conflicting edition evidence remains unresolved", "releaseIds":release_ids}));
             return Ok(AutoTagRunResult {
                 written,
@@ -6491,6 +6495,8 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 reason_code: Some("ambiguous_edition".into()),
                 provider_attempts,
                 diagnostics: provider_diagnostics,
+                kept_tags: kept_tag_labels(&clear),
+                cleared_tags: clear_tag_labels(clear),
                 ..AutoTagRunResult::default()
             });
         }
@@ -6661,11 +6667,13 @@ async fn resolve_and_apply_album_with_acoustid_override(
                 }
                 #[cfg(test)]
                 crate::infra::bounded_eval::paired_event(serde_json::json!({"kind":"branch", "name":"common_recording_fields", "releaseIds":editions})).map_err(ApiError::Message)?;
+                let shared = convert_candidate_chinese(&shared, config.chinese_script.as_deref());
                 #[cfg(test)]
                 paired_review_intent(&shared, true)?;
                 review_intent(&shared)?;
+                let clear = recording_clear_tag_ids(config);
                 let (written, _) =
-                    apply_recording_tags(album_path, &shared.tracks, services.queue, None).await?;
+                    apply_recording_tags(album_path, &shared.tracks, services.queue, None, &clear).await?;
                 provider_diagnostics.push(serde_json::json!({"stage":"shared_edition_fields", "reason":"recording fields agree across editions; edition-specific fields remain unchanged", "releaseIds":editions}));
                 return Ok(AutoTagRunResult {
                     written,
@@ -6674,6 +6682,8 @@ async fn resolve_and_apply_album_with_acoustid_override(
                     reason_code: Some("ambiguous_edition".into()),
                     provider_attempts,
                     diagnostics: provider_diagnostics,
+                    kept_tags: kept_tag_labels(&clear),
+                    cleared_tags: clear_tag_labels(clear),
                     ..AutoTagRunResult::default()
                 });
             }
@@ -7477,6 +7487,7 @@ async fn apply_recording_resolution(
     album_path: &Path,
     request: &LookupRequest,
     resolution: super::auto_tag_acoustid::AcoustidResolution,
+    config: &AutoTagConfig,
     queue: &WriteQueue,
     review_intent: &mut impl FnMut(&AlbumCandidate) -> Result<(), ApiError>,
 ) -> Result<AutoTagRunResult, ApiError> {
@@ -7493,17 +7504,19 @@ async fn apply_recording_resolution(
     };
     let complete_core = complete_recording_core(request, &tracks, &evidence);
     let shared_album = shared_album.filter(|_| tracks.iter().all(|track| track.title.is_some()));
+    let clear = recording_clear_tag_ids(config);
     let candidate = AlbumCandidate {
         tracks,
         verification: Some("recording_only".into()),
         source: LookupSource::Musicbrainz,
         ..shared_album.as_deref().cloned().unwrap_or_default()
     };
+    let candidate = convert_candidate_chinese(&candidate, config.chinese_script.as_deref());
     if candidate.tracks.iter().any(|track| track.title.is_some()) {
         review_intent(&candidate)?;
     }
     let (written, core_receipts) =
-        apply_recording_tags(album_path, &candidate.tracks, queue, Some(&evidence)).await?;
+        apply_recording_tags(album_path, &candidate.tracks, queue, Some(&evidence), &clear).await?;
     let core_readback = complete_core.then(|| {
         core_receipts.len() == candidate.tracks.len()
             && recording_core_readback_matches(album_path, &candidate.tracks)
@@ -7544,6 +7557,8 @@ async fn apply_recording_resolution(
             retryable,
             retry_after_seconds,
         }],
+        kept_tags: kept_tag_labels(&clear),
+        cleared_tags: clear_tag_labels(clear),
         ..AutoTagRunResult::default()
     })
 }
@@ -7628,6 +7643,7 @@ async fn apply_recording_tags(
     tracks: &[TrackCandidate],
     queue: &WriteQueue,
     proof: Option<&super::auto_tag_acoustid::AcoustidEvidence>,
+    clear_tags: &[String],
 ) -> Result<(usize, Vec<CoreReceipt>), ApiError> {
     let files = collect_audio_files(album_path);
     if files.len() != tracks.len() {
@@ -7655,6 +7671,9 @@ async fn apply_recording_tags(
         }
         if let Some(id) = &track.musicbrainz_track_id {
             fields["musicbrainzTrackId"] = id.clone().into();
+        }
+        if let serde_json::Value::Object(map) = &mut fields {
+            apply_clear_tag_fields(map, clear_tags);
         }
         #[cfg(test)]
         if crate::infra::bounded_eval::paired_event(serde_json::json!({
@@ -7989,9 +8008,26 @@ fn configured_clear_tag_ids(config: &AutoTagConfig) -> Vec<String> {
     }
 }
 
-fn configured_clear_tag_labels(config: &AutoTagConfig) -> Vec<String> {
+/// Recording-only writes carry no edition evidence, so of the selected tags they
+/// clear only free text; album, position and release fields stay as they were.
+fn recording_clear_tag_ids(config: &AutoTagConfig) -> Vec<String> {
     configured_clear_tag_ids(config)
         .into_iter()
+        .filter(|id| {
+            matches!(
+                id.as_str(),
+                "comment" | "description" | "lyrics" | "composer" | "remixers" | "genre"
+            )
+        })
+        .collect()
+}
+
+fn configured_clear_tag_labels(config: &AutoTagConfig) -> Vec<String> {
+    clear_tag_labels(configured_clear_tag_ids(config))
+}
+
+fn clear_tag_labels(ids: Vec<String>) -> Vec<String> {
+    ids.into_iter()
         .map(|id| {
             crate::infra::tag_catalog::suggestions(&id)
                 .into_iter()
@@ -8171,6 +8207,7 @@ mod tests {
                     retryable: false,
                     retry_after_seconds: None,
                 },
+                &AutoTagConfig::default(),
                 &WriteQueue::default(),
                 &mut |_| Ok(()),
             )
@@ -8313,7 +8350,7 @@ mod tests {
         .unwrap();
         let baseline = fs::read(&file).unwrap();
         assert_eq!(
-            plan.run(apply_recording_tags(&album, &tracks, &queue, None))
+            plan.run(apply_recording_tags(&album, &tracks, &queue, None, &[]))
                 .await
                 .unwrap()
                 .0,
@@ -8328,7 +8365,7 @@ mod tests {
         let mut wrong = tracks.clone();
         wrong[0].title = Some("Song".into());
         assert!(changed
-            .run(apply_recording_tags(&album, &wrong, &queue, None))
+            .run(apply_recording_tags(&album, &wrong, &queue, None, &[]))
             .await
             .is_err());
         assert_eq!(
@@ -8338,7 +8375,7 @@ mod tests {
         );
         let replay = plan.replay();
         let first = replay
-            .run(apply_recording_tags(&album, &tracks, &queue, None))
+            .run(apply_recording_tags(&album, &tracks, &queue, None, &[]))
             .await
             .unwrap();
         replay.complete().unwrap();
@@ -8355,7 +8392,7 @@ mod tests {
         assert_eq!(after.tracks[0].title.as_deref(), Some("Song (Demo)"));
         let once = fs::read(&file).unwrap();
         tracks[0].source = Some(RecordingSource::capture(&file).unwrap());
-        let (written, _) = apply_recording_tags(&album, &tracks, &queue, None)
+        let (written, _) = apply_recording_tags(&album, &tracks, &queue, None, &[])
             .await
             .unwrap();
         // Callers check that every file now holds the accepted tags, so a file
@@ -8388,7 +8425,7 @@ mod tests {
         fs::rename(&first, &renamed).unwrap();
         let queue = WriteQueue::default();
         assert!(
-            apply_recording_tags(&album, std::slice::from_ref(&track), &queue, None)
+            apply_recording_tags(&album, std::slice::from_ref(&track), &queue, None, &[])
                 .await
                 .is_err()
         );
@@ -8399,7 +8436,7 @@ mod tests {
             .await
             .unwrap();
         let replacement = fs::read(&first).unwrap();
-        assert!(apply_recording_tags(&album, &[track], &queue, None)
+        assert!(apply_recording_tags(&album, &[track], &queue, None, &[])
             .await
             .is_err());
         assert_eq!(fs::read(&first).unwrap(), replacement);

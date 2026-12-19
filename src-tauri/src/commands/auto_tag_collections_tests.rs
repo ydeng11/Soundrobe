@@ -1890,7 +1890,7 @@ async fn copied_66_folder_recording_patch_preserves_audio_unresolved_fields_and_
             });
             before.push((track, audio));
         }
-        verified_fields += apply_recording_tags(&path, &rows, &queue, None)
+        verified_fields += apply_recording_tags(&path, &rows, &queue, None, &[])
             .await
             .unwrap()
             .0;
@@ -1919,7 +1919,7 @@ async fn copied_66_folder_recording_patch_preserves_audio_unresolved_fields_and_
             once.push(file_hash(Path::new(file)));
             total += 1;
         }
-        apply_recording_tags(&path, &rows, &queue, None)
+        apply_recording_tags(&path, &rows, &queue, None, &[])
             .await
             .unwrap();
         for (file, expected) in files.iter().zip(once) {
@@ -2528,6 +2528,7 @@ async fn recording_only_consensus_preserves_grouping_without_claiming_an_edition
         &album,
         &request,
         resolution,
+        &AutoTagConfig::default(),
         &WriteQueue::default(),
         &mut |_| Ok(()),
     )

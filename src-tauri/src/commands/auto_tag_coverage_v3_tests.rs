@@ -449,6 +449,7 @@ async fn coverage_v3_timeout_keeps_progress_but_never_patches_before_duplicate_v
                 &album,
                 &request,
                 result,
+                &AutoTagConfig::default(),
                 &WriteQueue::default(),
                 &mut |_| Ok(()),
             )

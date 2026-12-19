@@ -941,6 +941,16 @@ fn readback_matches(
     let Ok(detail) = crate::commands::tracks::read_album(album) else {
         return false;
     };
+    let cleared = |id: &str| {
+        let label = crate::infra::tag_catalog::suggestions(id)
+            .into_iter()
+            .find(|suggestion| suggestion.id == id)
+            .map(|suggestion| suggestion.label);
+        result
+            .cleared_tags
+            .iter()
+            .any(|field| field == id || Some(field) == label.as_ref())
+    };
     if candidate.verification.as_deref() == Some("recording_only") {
         if !candidate_track_count_matches(candidate, detail.tracks.len())
             || baseline.len() != detail.tracks.len()
@@ -974,6 +984,22 @@ fn readback_matches(
                     if let Some(id) = &track.musicbrainz_track_id {
                         expected.musicbrainz_track_id = Some(id.clone());
                     }
+                    for (id, value) in [
+                        ("comment", &mut expected.comment),
+                        ("description", &mut expected.description),
+                        ("composer", &mut expected.composer),
+                        ("genre", &mut expected.genre),
+                    ] {
+                        if cleared(id) {
+                            *value = None;
+                        }
+                    }
+                    if cleared("lyrics") {
+                        expected.lyrics = None;
+                    }
+                    if cleared("remixers") {
+                        expected.remixers.clear();
+                    }
                 }
                 // Tag size can change container-derived bitrate; audio is hashed separately.
                 expected.size_bytes = actual.size_bytes;
@@ -1001,15 +1027,7 @@ fn readback_matches(
         return false;
     }
     let preserves = |id: &str, after: &Option<String>, before: &Option<String>| {
-        let label = crate::infra::tag_catalog::suggestions(id)
-            .into_iter()
-            .find(|suggestion| suggestion.id == id)
-            .map(|suggestion| suggestion.label);
-        let cleared = result
-            .cleared_tags
-            .iter()
-            .any(|field| field == id || Some(field) == label.as_ref());
-        after.as_ref() == before.as_ref().filter(|_| !cleared)
+        after.as_ref() == before.as_ref().filter(|_| !cleared(id))
     };
     detail
         .tracks
@@ -3107,6 +3125,60 @@ async fn edition_readback_does_not_impose_another_editions_disc_layout() {
 }
 
 #[tokio::test]
+async fn recording_only_readback_accepts_the_tags_the_run_cleared() {
+    // The live eval runs with the operator's config, whose cleanup setting
+    // clears free-text tags in recording writes; that is the intended write,
+    // not a readback regression. Only patched files are cleared.
+    let root = super::tests::temp_root();
+    let album = root.join("Collection");
+    fs::create_dir_all(&album).unwrap();
+    let queue = WriteQueue::default();
+    for name in ["01.wav", "02.wav"] {
+        let file = album.join(name);
+        fs::copy(super::tests::corpus_wav(), &file).unwrap();
+        let tags = json!({"title":"Personal edit", "comment":"ripped by X"});
+        write_track_queued(&queue, file, serde_json::from_value(tags).unwrap())
+            .await
+            .unwrap();
+    }
+    let baseline = crate::commands::tracks::read_album(&album).unwrap().tracks;
+    let candidate = AlbumCandidate {
+        verification: Some("recording_only".into()),
+        tracks: vec![
+            TrackCandidate {
+                title: Some("Verified".into()),
+                artist: Some("Singer".into()),
+                artists: vec!["Singer".into()],
+                musicbrainz_track_id: Some("verified-recording".into()),
+                ..Default::default()
+            },
+            TrackCandidate::default(),
+        ],
+        ..Default::default()
+    };
+    let clear = vec!["comment".to_string()];
+    let (written, _) = apply_recording_tags(&album, &candidate.tracks, &queue, None, &clear)
+        .await
+        .unwrap();
+    assert_eq!(written, 1);
+    let after = crate::commands::tracks::read_album(&album).unwrap().tracks;
+    assert_eq!(after[1].comment.as_deref(), Some("ripped by X"), "unpatched file keeps its comment");
+    let mut result = AutoTagRunResult {
+        candidate: Some(candidate),
+        written,
+        cleared_tags: vec!["Comment".into()],
+        ..Default::default()
+    };
+    assert!(readback_matches(&album, Some(&result), &baseline));
+    result.cleared_tags.clear();
+    assert!(
+        !readback_matches(&album, Some(&result), &baseline),
+        "a clear the run did not report is still a readback mismatch"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn recording_only_readback_verifies_partial_writes_without_blessing_an_edition() {
     let root = super::tests::temp_root();
     let album = root.join("Collection");
@@ -3147,7 +3219,7 @@ async fn recording_only_readback_verifies_partial_writes_without_blessing_an_edi
         ],
         ..Default::default()
     };
-    let (written, _) = apply_recording_tags(&album, &candidate.tracks, &queue, None)
+    let (written, _) = apply_recording_tags(&album, &candidate.tracks, &queue, None, &[])
         .await
         .unwrap();
     assert_eq!(written, 1);

@@ -29,6 +29,7 @@ async fn receipt_payload_uses_established_writer_preparation() {
             &album,
             &request,
             recognized(&request, false),
+            &AutoTagConfig::default(),
             &queue,
             &mut |_| Ok(()),
         )
@@ -107,6 +108,7 @@ async fn background_lock_failure_retains_actual_receipt_without_publishing_it() 
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -181,6 +183,7 @@ async fn desktop_completion_publishes_source_bound_receipts() {
                     &album,
                     &request,
                     recognized(&request, false),
+                    &AutoTagConfig::default(),
                     &queue,
                     &mut |_| Ok(()),
                 ),
@@ -246,6 +249,7 @@ async fn terminal_publication_waits_for_queued_mutation_and_revalidates() {
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -320,6 +324,7 @@ async fn durable_receipts_cannot_certify_mismatched_evidence_or_nonterminal_runs
             &album,
             &request,
             recognized(&request, false),
+            &AutoTagConfig::default(),
             &queue,
             &mut |_| Ok(()),
         )
@@ -604,6 +609,7 @@ async fn native_core_receipt_preserves_complete_pcm_and_is_idempotent() {
             &album,
             &request,
             recognized(&request, false),
+            &AutoTagConfig::default(),
             &queue,
             &mut |_| Ok(()),
         )
@@ -636,6 +642,7 @@ async fn complete_recording_core_finishes_without_a_catalog_edition() {
             &album,
             &request,
             recognized(&request, consensus),
+            &AutoTagConfig::default(),
             &queue,
             &mut |_| Ok(()),
         )
@@ -660,6 +667,7 @@ async fn recording_core_keeps_the_existing_grouping_and_positions() {
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -675,6 +683,64 @@ async fn recording_core_keeps_the_existing_grouping_and_positions() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The Tag writing settings bind every auto-tag write, an AcoustID
+/// recording-only match included: the selected free-text tags are cleared in
+/// the same write and provider text follows the chosen Chinese script. The
+/// recording still has no authority over the album edition, so selected
+/// album fields stay as they were and Monitoring reports them as kept.
+#[tokio::test]
+async fn recording_write_honours_tag_writing_settings_but_keeps_album_fields() {
+    let (root, album, queue) = fixture(1).await;
+    let file = album.join("0.wav");
+    let extras = serde_json::json!({"comment":"ripped by X", "description":"promo copy", "composer":"Old Credit"});
+    write_track_queued(&queue, file.clone(), serde_json::from_value(extras).unwrap())
+        .await
+        .unwrap();
+    let request = bound_request(&album);
+    let mut resolution = recognized(&request, false);
+    let AcoustidResolution::Recordings { tracks, .. } = &mut resolution else { unreachable!() };
+    tracks[0].title = Some("愛的歌".into());
+    tracks[0].artist = Some("張三 feat. Guest".into());
+    tracks[0].artists = vec!["張三".into(), "Guest".into()];
+    let config = AutoTagConfig {
+        clear_tags_enabled: Some(true),
+        clear_tags: Some(["comment", "description", "album", "year"].map(String::from).to_vec()),
+        chinese_script: Some("simplified".into()),
+        ..AutoTagConfig::default()
+    };
+    let result = apply_recording_resolution(&album, &request, resolution, &config, &queue, &mut |_| Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, AutoTagOutcome::Applied, "{:?}", result.reason_code);
+    let after = read_track_metadata(&file).unwrap();
+    assert_eq!(after.title.as_deref(), Some("爱的歌"));
+    assert_eq!(after.artist.as_deref(), Some("张三 feat. Guest"));
+    assert_eq!(after.artists, ["张三", "Guest"]);
+    assert_eq!(after.comment, None, "selected comment is cleared in the recording write");
+    assert_eq!(after.description, None, "selected description is cleared in the recording write");
+    assert_eq!(after.composer.as_deref(), Some("Old Credit"), "unselected tags are untouched");
+    assert_eq!(after.album.as_deref(), Some("Personal Collection"), "recording evidence never clears the album");
+    assert_eq!(after.year.as_deref(), Some("1999"), "recording evidence never clears the year");
+    assert_eq!(result.cleared_tags, ["Comment", "Description"], "Monitoring lists only what was cleared");
+    assert!(result.kept_tags.iter().any(|tag| tag == "Album"), "{:?}", result.kept_tags);
+
+    let once = fs::read(&file).unwrap();
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let request = bound_request(&album);
+    let mut resolution = recognized(&request, false);
+    let AcoustidResolution::Recordings { tracks, .. } = &mut resolution else { unreachable!() };
+    tracks[0].title = Some("愛的歌".into());
+    tracks[0].artist = Some("張三 feat. Guest".into());
+    tracks[0].artists = vec!["張三".into(), "Guest".into()];
+    let retry = apply_recording_resolution(&album, &request, resolution, &config, &queue, &mut |_| Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(retry.outcome, AutoTagOutcome::Applied, "{:?}", retry.reason_code);
+    assert_eq!(fs::read(&file).unwrap(), once, "a retry with cleanup on does not rewrite settled media");
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn unchanged_recording_retry_remains_complete_without_rewriting_media() {
     let (root, album, queue) = fixture(1).await;
@@ -683,6 +749,7 @@ async fn unchanged_recording_retry_remains_complete_without_rewriting_media() {
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -696,6 +763,7 @@ async fn unchanged_recording_retry_remains_complete_without_rewriting_media() {
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -796,6 +864,7 @@ async fn final_coverage_uses_the_verified_physical_manifest_instead_of_an_earlie
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -836,6 +905,7 @@ async fn strict_core_requires_ordered_credit_readback_in_the_actual_format() {
         &album,
         &request,
         recognized(&request, false),
+        &AutoTagConfig::default(),
         &queue,
         &mut |_| Ok(()),
     )
@@ -869,10 +939,12 @@ async fn replacement_while_waiting_for_queue_admission_receives_no_verified_tags
     });
     entered.notified().await;
     let mut intent = |_: &AlbumCandidate| -> Result<(), ApiError> { Ok(()) };
+    let config = AutoTagConfig::default();
     let mut writer = Box::pin(apply_recording_resolution(
         &album,
         &request,
         resolution,
+        &config,
         &queue,
         &mut intent,
     ));
