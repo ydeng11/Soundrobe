@@ -10220,7 +10220,7 @@ mod tests {
         let root = fs::canonicalize(&library).unwrap();
         assert_eq!(
             background_albums(std::slice::from_ref(&root), true, &records),
-            [late.clone()]
+            std::slice::from_ref(&late)
         );
 
         // A release imported over an existing path is new.
@@ -10230,7 +10230,7 @@ mod tests {
         queue_staged_release(&state, &old);
         assert!(state.worker.existing_albums().unwrap().is_empty());
         let records = AlbumRecords::load(&state.worker).unwrap();
-        assert_eq!(needing_tags(vec![old.clone()], &records), [old.clone()]);
+        assert_eq!(needing_tags(vec![old.clone()], &records), std::slice::from_ref(&old));
         fs::remove_dir_all(config.data_dir).unwrap();
     }
 
