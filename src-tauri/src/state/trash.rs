@@ -51,14 +51,22 @@ pub fn move_to_trash(root: &Path, path: &Path, day: Date) -> Result<PathBuf, Str
     Ok(target)
 }
 
-/// `target`, or `target (2)`, `target (3)` ... on the last component until unused.
+/// `target`, or `target (2)`, `target (3)` ... until unused. A file keeps its
+/// extension (`01 (2).flac`); a folder's whole name is numbered.
 fn free_name(target: &Path) -> PathBuf {
     if fs::symlink_metadata(target).is_err() {
         return target.to_path_buf();
     }
     let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, extension) = match target.extension() {
+        Some(extension) if !target.is_dir() => (
+            target.file_stem().unwrap_or_default().to_string_lossy(),
+            format!(".{}", extension.to_string_lossy()),
+        ),
+        _ => (name, String::new()),
+    };
     (2..)
-        .map(|n| target.with_file_name(format!("{name} ({n})")))
+        .map(|n| target.with_file_name(format!("{stem} ({n}){extension}")))
         .find(|candidate| fs::symlink_metadata(candidate).is_err())
         .expect("an unused name exists")
 }
@@ -164,6 +172,22 @@ mod tests {
         assert_eq!(first, day_dir.join("Album"));
         assert_eq!(second, day_dir.join("Album (2)"));
         assert_eq!(third, day_dir.join("Album (3)"));
+    }
+
+    // A track renamed past its extension would no longer open as audio once
+    // the user moves it back out of the trash.
+    #[test]
+    fn a_track_taken_the_same_day_keeps_its_extension() {
+        let lib = library();
+        let track = lib.path().join("Artist/Album/01.flac");
+        let when = on(2026, 12, 19);
+        move_to_trash(lib.path(), &track, when).unwrap();
+        fs::write(&track, b"again").unwrap();
+        let second = move_to_trash(lib.path(), &track, when).unwrap();
+        assert_eq!(
+            second,
+            lib.path().join(".soundrobe-trash/2026-12-19/Artist/Album/01 (2).flac")
+        );
     }
 
     #[test]
