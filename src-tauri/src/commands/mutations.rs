@@ -4550,7 +4550,13 @@ fn ape_trailing_tags_start(bytes: &[u8]) -> Option<usize> {
     const ID3V1_BYTES: usize = 128;
     const APE_HEADER_BYTES: usize = 32;
     let mut end = bytes.len();
-    if end >= ID3V1_BYTES && bytes[end - ID3V1_BYTES..].starts_with(b"TAG") {
+    // An APE footer at the very end means no ID3v1 follows, whatever bytes
+    // its items hold 128 bytes before the end.
+    let ends_in_ape_footer = bytes
+        .get(end.saturating_sub(APE_HEADER_BYTES)..)
+        .is_some_and(|footer| footer.len() == APE_HEADER_BYTES && footer.starts_with(b"APETAGEX"));
+    let ends_in_id3v1 = end >= ID3V1_BYTES && bytes[end - ID3V1_BYTES..].starts_with(b"TAG");
+    if ends_in_id3v1 && !ends_in_ape_footer {
         end -= ID3V1_BYTES;
     }
     let Some(footer) = end
@@ -9528,6 +9534,40 @@ mod tests {
         let mut large_frame_data = fixture.clone();
         large_frame_data[28..32].copy_from_slice(&1_u32.to_le_bytes());
         assert_eq!(ape_audio_core(&large_frame_data), None);
+    }
+
+    /// An ID3v1 tag can only follow the APE tag, so a file that ends in an APE
+    /// footer has none, even when an item value holds "TAG" 128 bytes from
+    /// the end.
+    #[test]
+    fn ape_audio_core_ignores_tag_text_inside_a_trailing_ape_tag() {
+        let root = std::env::temp_dir().join(format!(
+            "soundrobe-ape-tag-text-{}",
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("track.ape");
+        let core = ape_fixture_bytes()[..4172].to_vec();
+        fs::write(&path, &core).unwrap();
+        let mut tag = ApeTag::default();
+        tag.insert(ApeItem::new("NOTES".into(), ItemValue::Text("a".repeat(200))).unwrap());
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.len() - 128;
+        assert_eq!(&bytes[at..at + 3], b"aaa", "128 bytes from the end is item text");
+        bytes[at..at + 3].copy_from_slice(b"TAG");
+        fs::write(&path, &bytes).unwrap();
+
+        assert_eq!(ape_audio_core(&bytes).map(<[u8]>::len), Some(core.len()));
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        write_ape_atomic(&path, &patch).unwrap();
+        assert_eq!(&fs::read(&path).unwrap()[..core.len()], core.as_slice());
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.as_deref(),
+            Some("Changed")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Monkey's Audio before 3.98 has no descriptor: offsets 8..36 hold format
