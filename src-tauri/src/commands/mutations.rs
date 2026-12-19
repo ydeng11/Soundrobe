@@ -2237,7 +2237,7 @@ fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
 
 fn read_flac_prefix_comments(prefix: &[u8]) -> Option<lofty::ogg::VorbisComments> {
     let mut cursor = Cursor::new(prefix);
-    FlacFile::read_from(&mut cursor, ParseOptions::new().read_properties(false))
+    FlacFile::read_from(&mut cursor, vorbis_writer_parse_options())
         .ok()
         .map(|flac| flac.vorbis_comments().cloned().unwrap_or_default())
 }
@@ -2579,12 +2579,12 @@ fn write_ogg_comments_atomic(
         let mut file = File::open(path)?;
         if extension.eq_ignore_ascii_case("opus") {
             let mut parsed =
-                OpusFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
+                OpusFile::read_from(&mut file, vorbis_writer_parse_options())?;
             edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         } else {
             let mut parsed =
-                VorbisFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
+                VorbisFile::read_from(&mut file, vorbis_writer_parse_options())?;
             edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         }
@@ -2668,10 +2668,13 @@ fn try_ape_inplace_update(
     apply_ape_patch(&mut tag, patch)?;
 
     let scratch = sibling_temp_path(path);
-    fs::write(&scratch, original_core)?;
-    tag.save_to_path(&scratch, WriteOptions::new())?;
-    let candidate = fs::read(&scratch)?;
+    let candidate = (|| -> Result<Vec<u8>, ApiError> {
+        fs::write(&scratch, original_core)?;
+        tag.save_to_path(&scratch, WriteOptions::new())?;
+        Ok(fs::read(&scratch)?)
+    })();
     let _ = fs::remove_file(&scratch);
+    let candidate = candidate?;
 
     // Verify audio core unchanged.
     let candidate_core = ape_audio_core(&candidate).ok_or_else(|| {
@@ -2963,7 +2966,7 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let result = (|| {
         write_loaded_file_data(&original_bytes, &temporary)?;
         let mut file = File::open(path)?;
-        let options = ParseOptions::new().read_properties(false);
+        let options = vorbis_writer_parse_options();
         if extension == "opus" {
             let mut parsed = OpusFile::read_from(&mut file, options)?;
             apply_vorbis_patch(parsed.vorbis_comments_mut(), patch);
@@ -3312,11 +3315,20 @@ fn rewrite_flac_comments_at(
     Ok(())
 }
 
+/// Writers read Vorbis comments exactly as stored. Lofty's implicit
+/// conversions would rewrite TRACKNUMBER "03" as "3" and split "3/12" on any
+/// unrelated save.
+fn vorbis_writer_parse_options() -> ParseOptions {
+    ParseOptions::new()
+        .read_properties(false)
+        .implicit_conversions(false)
+}
+
 fn read_flac(path: &Path) -> Result<FlacFile, ApiError> {
     let mut file = File::open(path)?;
     Ok(FlacFile::read_from(
         &mut file,
-        ParseOptions::new().read_properties(false),
+        vorbis_writer_parse_options(),
     )?)
 }
 
@@ -7312,7 +7324,10 @@ mod tests {
             serde_json::from_value(serde_json::json!({"title": "RealTitle"})).unwrap();
         write_flac_atomic(&path, &patch).unwrap();
         let after = fs::read(&path).unwrap();
-        assert!(after.len() > before.len());
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.as_deref(),
+            Some("RealTitle")
+        );
         assert_eq!(flac_audio_payload(&after).unwrap(), expected_audio);
         fs::remove_dir_all(root).unwrap();
     }
@@ -8031,6 +8046,56 @@ mod tests {
             let error = write_ogg_atomic(&path, &patch).unwrap_err();
             assert!(error.to_string().contains("LABEL"), "{name}: {error}");
             assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Lofty's default read parses TRACKNUMBER, so an unrelated save rewrote
+    /// "03" as "3" and split "1/2" into two tags.
+    #[test]
+    fn unrelated_vorbis_edits_keep_track_numbers_as_stored() {
+        let raw_numbers = |path: &Path| {
+            let bytes = fs::read(path).unwrap();
+            ["TRACKNUMBER=03", "DISCNUMBER=1/2", "DISCTOTAL="]
+                .map(|needle| bytes.windows(needle.len()).any(|window| window == needle.as_bytes()))
+        };
+        for (fixture, name) in [
+            (writer_fixture("padded.flac"), "numbers.flac"),
+            (writer_fixture("padded.flac"), "numbers-rewrite.flac"),
+            (writer_fixture("vorbis.ogg"), "numbers.ogg"),
+            (writer_fixture("opus.opus"), "numbers.opus"),
+        ] {
+            let (root, path) = copy_to_temp(&fixture, name);
+            let seed = |comments: &mut lofty::ogg::VorbisComments| {
+                comments.remove("DISCTOTAL").for_each(drop);
+                comments.insert("TRACKNUMBER".into(), "03".into());
+                comments.insert("DISCNUMBER".into(), "1/2".into());
+            };
+            if name.ends_with(".flac") {
+                rewrite_flac_comments_at(&path, seed).unwrap();
+            } else {
+                write_ogg_comments_atomic(&path, |comments| {
+                    seed(comments);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert_eq!(raw_numbers(&path), [true, true, false], "{name}: seeded");
+
+            // A long title forces the FLAC full rewrite for the second copy.
+            let title = if name == "numbers-rewrite.flac" {
+                "x".repeat(40_000)
+            } else {
+                "Changed".into()
+            };
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": title})).unwrap();
+            write_track_dispatch(&path, &patch).unwrap();
+            assert_eq!(raw_numbers(&path), [true, true, false], "{name}: track write");
+
+            let mood = [ExtraTagUpdate { key: "MOOD".into(), value: "Calm".into() }];
+            write_extra_tags_dispatch(&path, &mood).unwrap();
+            assert_eq!(raw_numbers(&path), [true, true, false], "{name}: extra tags");
             fs::remove_dir_all(root).unwrap();
         }
     }
