@@ -1184,20 +1184,29 @@ impl WatchQueue {
 
 /// Record, once per served library root, the albums it holds right now. They
 /// were here before Soundrobe, so automatic runs leave them alone; whatever
-/// arrives later is tagged as usual. Runs even when background tagging is off.
-async fn take_library_baselines(state: &ServerState) {
+/// arrives later is tagged as usual. Runs while the router is built, before any
+/// request or background task, and whether or not background tagging is on. A
+/// root that already has its record is not scanned again.
+fn take_library_baselines(state: &ServerState) {
+    if state.worker_error.is_some() {
+        return;
+    }
     let Ok(libraries) = &state.libraries else { return };
     for library in libraries.roots() {
-        let (worker, root) = (state.worker.clone(), PathBuf::from(&library.path));
-        let taken = tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&library.path);
+        let taken = state.worker.has_library_baseline(&root).and_then(|taken| {
+            if taken {
+                return Ok(None);
+            }
             let albums = crate::state::library::scan_directory(&root)
                 .into_iter()
                 .map(|album| PathBuf::from(album.path))
                 .collect::<Vec<_>>();
-            worker.take_library_baseline(&root, &albums).map(|taken| taken.then_some(albums.len()))
-        })
-        .await
-        .unwrap_or_else(|error| Err(error.to_string()));
+            state
+                .worker
+                .take_library_baseline(&root, &albums)
+                .map(|taken| taken.then_some(albums.len()))
+        });
         match taken {
             Ok(Some(count)) => tracing::info!(
                 library = %library.path,
@@ -1225,7 +1234,6 @@ fn start_background_library_tagging(state: ServerState) {
             return;
         }
         reconnect_renamed_folders(&state).await;
-        take_library_baselines(&state).await;
         // Record what every covered release looks like before touching
         // anything, so Monitoring can show which ones need tagging even when a
         // run has nothing to do.
@@ -5120,6 +5128,7 @@ fn router_with_runtime_and_events(
     event_bus: EventBus,
 ) -> Router {
     let state = build_server_state(&config, lifecycle, write_queue, event_bus);
+    take_library_baselines(&state);
     start_background_library_tagging(state.clone());
     start_trash_purge(state.clone());
     router_for_state(state, &config)
@@ -10080,6 +10089,10 @@ mod tests {
         let mut config = isolated_config("uncatalogued-health");
         config.library_root_dir = config.data_dir.join("libraries");
         let library = config.library_root_dir.join("Library");
+        // Both albums arrive after the library was first served, so neither is
+        // one of the albums it already held.
+        fs::create_dir_all(&library).unwrap();
+        take_library_baselines(&state_for(&config));
         let accepted = uncatalogued_album(&library, "Accepted").await;
         let unverified = uncatalogued_album(&library, "Unverified").await;
         let worker = WorkerStore::new_in(config.data_dir.clone());
@@ -10162,7 +10175,7 @@ mod tests {
         let (uncatalogued, incomplete) =
             (uncatalogued_album(&library, "Complete").await, incomplete_album(&library, "Partial"));
         let state = state_for(&config);
-        take_library_baselines(&state).await;
+        take_library_baselines(&state);
         assert!(state.worker.existing_albums().unwrap().is_superset(&HashSet::from([
             uncatalogued.clone(),
             incomplete.clone()
@@ -10211,9 +10224,9 @@ mod tests {
         let (config, library) = served_library("baseline-late");
         let old = incomplete_album(&library, "Old");
         let state = state_for(&config);
-        take_library_baselines(&state).await;
+        take_library_baselines(&state);
         let late = incomplete_album(&library, "Late");
-        take_library_baselines(&state).await;
+        take_library_baselines(&state);
         assert_eq!(state.worker.existing_albums().unwrap(), HashSet::from([old.clone()]));
 
         let records = AlbumRecords::load(&state.worker).unwrap();
@@ -10242,6 +10255,10 @@ mod tests {
         let mut config = isolated_config("reviewed-incomplete");
         config.library_root_dir = config.data_dir.join("libraries");
         let library = config.library_root_dir.join("Library");
+        // Both albums arrive after the library was first served, so neither is
+        // one of the albums it already held.
+        fs::create_dir_all(&library).unwrap();
+        take_library_baselines(&state_for(&config));
         let untagged = |name: &str| {
             let album = library.join(name);
             fs::create_dir_all(&album).unwrap();

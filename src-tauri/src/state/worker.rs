@@ -2846,6 +2846,20 @@ impl WorkerStore {
             .collect()
     }
 
+    /// Whether the albums of `root` were already recorded.
+    #[cfg(feature = "server")]
+    pub fn has_library_baseline(&self, root: &Path) -> Result<bool, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_baselines WHERE root = ?1)",
+                [storage_key(root)],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    }
+
     /// Record the albums a library root held when it was first served, so
     /// automatic runs leave them alone. Taken once per root: a later call
     /// changes nothing and returns `false`. Albums with queued or running work
