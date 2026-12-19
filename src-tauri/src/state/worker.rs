@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS release_marks (
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS deleted_albums (path TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS library_baselines (root TEXT PRIMARY KEY, taken_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS existing_albums (path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS field_review_obligations (
   path TEXT NOT NULL,
   field TEXT NOT NULL,
@@ -126,6 +128,7 @@ const PATH_KEYED_TABLES: &[&str] = &[
     "review_flags",
     "release_marks",
     "deleted_albums",
+    "existing_albums",
     "field_review_obligations",
     "write_intents",
     "authority_write_bindings",
@@ -2843,6 +2846,76 @@ impl WorkerStore {
             .collect()
     }
 
+    /// Record the albums a library root held when it was first served, so
+    /// automatic runs leave them alone. Taken once per root: a later call
+    /// changes nothing and returns `false`. Albums with queued or running work
+    /// are left out, since that work must still finish.
+    #[cfg(feature = "server")]
+    pub fn take_library_baseline(&self, root: &Path, albums: &[PathBuf]) -> Result<bool, String> {
+        let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let transaction = guard
+            .as_mut()
+            .ok_or("worker state not initialized")?
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let root = storage_key(root);
+        let taken: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_baselines WHERE root = ?1)",
+                [&root],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if taken {
+            return Ok(false);
+        }
+        for album in albums {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO existing_albums (path) SELECT ?1 WHERE NOT EXISTS (
+                       SELECT 1 FROM worker_items
+                       WHERE path = ?1 AND status IN ('pending', 'running', 'deferred'))",
+                    [storage_key(album)],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO library_baselines (root, taken_at) VALUES (?1, ?2)",
+                params![root, now_epoch()],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    /// Albums that were in the library before it was first served.
+    #[cfg(feature = "server")]
+    pub fn existing_albums(&self) -> Result<HashSet<PathBuf>, String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut statement = connection
+            .prepare("SELECT path FROM existing_albums")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(rows.into_iter().map(PathBuf::from).collect())
+    }
+
+    /// A release imported at this path is new, whatever stood there before.
+    #[cfg(feature = "server")]
+    pub fn forget_existing(&self, path: &Path) -> Result<(), String> {
+        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        connection
+            .execute("DELETE FROM existing_albums WHERE path = ?1", [storage_key(path)])
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Close the album's open layout finding, leaving any other review open.
     pub fn settle_layout_finding(&self, path: &Path) -> Result<(), String> {
         let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
@@ -2866,6 +2939,7 @@ impl WorkerStore {
                    SELECT path, CASE WHEN status = 'running' THEN owner END AS owner FROM worker_items
                    UNION ALL SELECT path, NULL FROM review_flags
                    UNION ALL SELECT path, NULL FROM release_marks
+                   UNION ALL SELECT path, NULL FROM existing_albums
                  ) GROUP BY path ORDER BY path",
             )
             .map_err(|error| error.to_string())?;
@@ -5939,6 +6013,27 @@ mod tests {
 
     // Closing a review is the operator accepting the album's tags; only a
     // closed review says so, an open one is still a question.
+    // A library is mounted once; what it held then is not Soundrobe's to
+    // re-tag, but albums that arrive later must still be.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_library_baseline_is_taken_once_and_leaves_out_queued_work() {
+        let root = root();
+        let (old, queued, late) = (root.join("Old"), root.join("Queued"), root.join("Late"));
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        store.enqueue(std::slice::from_ref(&queued), "manual").unwrap();
+        assert!(store
+            .take_library_baseline(&root, &[old.clone(), queued.clone()])
+            .unwrap());
+        assert_eq!(store.existing_albums().unwrap(), HashSet::from([old.clone()]));
+        assert!(!store.take_library_baseline(&root, &[old.clone(), late.clone()]).unwrap());
+        assert_eq!(store.existing_albums().unwrap(), HashSet::from([old.clone()]));
+        store.forget_existing(&old).unwrap();
+        assert!(store.existing_albums().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn reviewed_albums_are_the_ones_whose_review_was_closed() {
         let root = root();

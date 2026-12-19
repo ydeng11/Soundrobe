@@ -442,6 +442,24 @@ mod tests {
         assert!(reconnect(&worker, &library.0).unwrap().moves.is_empty(), "nothing is left to follow");
     }
 
+    // A library's baseline is recorded by path. Renaming an artist folder must
+    // not make its albums look new, or they would be tagged after all.
+    #[test]
+    fn existing_albums_follow_an_artist_folder_renamed_outside_the_app() {
+        let library = Library::with(&["The killer/Hot Fuss", "Blur/Parklife"]);
+        let worker = library.worker();
+        let (fuss, parklife) = (library.at("The killer/Hot Fuss"), library.at("Blur/Parklife"));
+        assert!(worker.take_library_baseline(&library.0, &[fuss, parklife.clone()]).unwrap());
+        fs::rename(library.at("The killer"), library.at("The killers")).unwrap();
+
+        let followed = reconnect(&worker, &library.0).unwrap();
+        assert_eq!(followed.moves.len(), 1, "the rename is followed, not read as new albums");
+        assert_eq!(
+            worker.existing_albums().unwrap(),
+            std::collections::HashSet::from([library.at("The killers/Hot Fuss"), parklife])
+        );
+    }
+
     // On a case-insensitive disk the old name still opens the folder, but the
     // scan reports the new one and would start the album's history over.
     #[test]
