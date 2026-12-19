@@ -2976,31 +2976,39 @@ impl WorkerStore {
         transaction.commit().map_err(|error| error.to_string())
     }
 
+    /// Close an album's review. A review a run left only on its worker row
+    /// gets a reviewed flag too: `reviewed_albums` is what later runs consult,
+    /// so without one the next run re-tags the album and reopens the review.
     pub fn mark_reviewed(&self, path: &Path) -> Result<(), String> {
-        let guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
-        let connection = guard.as_ref().ok_or("worker state not initialized")?;
+        let mut guard = self.inner.lock().map_err(|_| "worker state unavailable")?;
+        let transaction = guard
+            .as_mut()
+            .ok_or("worker state not initialized")?
+            .transaction()
+            .map_err(|error| error.to_string())?;
         let requested = path.to_string_lossy().into_owned();
         let canonical = path
             .canonicalize()
             .unwrap_or_else(|_| path.to_path_buf())
             .to_string_lossy()
             .into_owned();
-        connection
-            .execute(
-                "UPDATE review_flags SET reviewed_at = ?3
-                 WHERE path IN (?1, ?2) AND reviewed_at IS NULL",
-                params![requested, canonical, now_epoch()],
-            )
-            .map_err(|error| error.to_string())?;
-        connection
-            .execute(
-                "UPDATE worker_items
-                 SET status = 'completed', reason = NULL, updated_at = ?3
-                 WHERE path IN (?1, ?2) AND status IN ('needs_review', 'deferred')",
-                params![requested, canonical, now_epoch()],
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        for statement in [
+            "INSERT INTO review_flags (path, reason, run_id, created_at, reviewed_at)
+             SELECT path, COALESCE(reason, 'reviewed'), COALESCE(run_id, ''), ?3, ?3
+             FROM worker_items
+             WHERE path IN (?1, ?2) AND status IN ('needs_review', 'deferred')
+             ON CONFLICT(path) DO NOTHING",
+            "UPDATE review_flags SET reviewed_at = ?3
+             WHERE path IN (?1, ?2) AND reviewed_at IS NULL",
+            "UPDATE worker_items
+             SET status = 'completed', reason = NULL, updated_at = ?3
+             WHERE path IN (?1, ?2) AND status IN ('needs_review', 'deferred')",
+        ] {
+            transaction
+                .execute(statement, params![requested, canonical, now_epoch()])
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
     }
 }
 
@@ -5941,6 +5949,37 @@ mod tests {
         store.record_review_flag(&open, "recording_identity", "run-1").unwrap();
         store.mark_reviewed(&closed).unwrap();
         assert_eq!(store.reviewed_albums().unwrap(), HashSet::from([closed]));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A run that could not reach a provider leaves its review on the worker
+    // row alone. Closing it must still be remembered, or the next startup run
+    // re-tags the album and the review the operator closed comes back.
+    #[test]
+    fn closing_a_run_only_review_is_remembered_as_reviewed() {
+        let root = root();
+        let album = root.join("Album");
+        let store = WorkerStore::new_in(root.clone());
+        assert!(store.initialize());
+        store.enqueue(std::slice::from_ref(&album), "manual").unwrap();
+        store.mark_running(&album, "run-1").unwrap();
+        store
+            .finish_with_layout(
+                &album,
+                "run-1",
+                "needs_review",
+                Some("provider_unavailable"),
+                None,
+                &serde_json::json!({}),
+                LayoutFlag::Keep,
+            )
+            .unwrap();
+        assert_eq!(store.actionable_reviews().unwrap().len(), 1);
+
+        store.mark_reviewed(&album).unwrap();
+
+        assert!(store.actionable_reviews().unwrap().is_empty());
+        assert_eq!(store.reviewed_albums().unwrap(), HashSet::from([album]));
         fs::remove_dir_all(root).unwrap();
     }
 

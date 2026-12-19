@@ -429,13 +429,16 @@ fn background_albums(
 }
 
 /// The albums a lookup could still improve: missing tags, or not yet confirmed
-/// by a catalogue. "Skip fully tagged" runs over these alone.
+/// by a catalogue. "Skip fully tagged" runs over these alone. An album whose
+/// review the operator closed is left alone: its tags were accepted as they
+/// are, and a lookup would only reach the same verdict and reopen the review.
 fn needing_tags(mut albums: Vec<PathBuf>, reviewed: &HashSet<PathBuf>) -> Vec<PathBuf> {
     albums.retain(|album| {
-        matches!(
-            release_health(album, reviewed),
-            ReleaseHealth::NeedsTagging | ReleaseHealth::Unverified
-        )
+        !reviewed.contains(album)
+            && matches!(
+                release_health(album, reviewed),
+                ReleaseHealth::NeedsTagging | ReleaseHealth::Unverified
+            )
     });
     albums
 }
@@ -10045,6 +10048,45 @@ mod tests {
             background_albums(&[fs::canonicalize(&library).unwrap()], true, &reviewed),
             [unverified],
             "a run looks up what no catalogue has confirmed, not what the operator accepted"
+        );
+        fs::remove_dir_all(config.data_dir).unwrap();
+    }
+
+    // Every restart starts a "skip fully tagged" run. An album the operator
+    // marked done would otherwise be looked up again, reach the same verdict,
+    // and reopen the review they closed, so a redeploy undoes Mark done.
+    #[tokio::test]
+    async fn a_run_skipping_tagged_albums_leaves_albums_marked_done_alone() {
+        let mut config = isolated_config("reviewed-incomplete");
+        config.library_root_dir = config.data_dir.join("libraries");
+        let library = config.library_root_dir.join("Library");
+        let untagged = |name: &str| {
+            let album = library.join(name);
+            fs::create_dir_all(&album).unwrap();
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../test/fixtures/tauri/media-corpus/minimal.mp3"),
+                album.join("01.mp3"),
+            )
+            .unwrap();
+            fs::canonicalize(album).unwrap()
+        };
+        let (done, waiting) = (untagged("Done"), untagged("Waiting"));
+        let worker = WorkerStore::new_in(config.data_dir.clone());
+        assert!(worker.initialize());
+        worker.record_review_flag(&done, "provider_unavailable", "run-1").unwrap();
+        assert_eq!(release_health(&done, &HashSet::new()), ReleaseHealth::NeedsTagging);
+
+        let app = router(config.clone());
+        let cookie = signed_in(app.clone()).await;
+        let (status, response) =
+            post_command(app, cookie, "monitoring:mark-reviewed", json!({"albumPath": done})).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+
+        let reviewed = worker.reviewed_albums().unwrap();
+        assert_eq!(
+            background_albums(&[fs::canonicalize(&library).unwrap()], true, &reviewed),
+            [waiting]
         );
         fs::remove_dir_all(config.data_dir).unwrap();
     }
