@@ -16,8 +16,6 @@ use crate::state::write_queue::WriteQueue;
 use lofty::ape::{ApeFile, ApeItem, ApeTag};
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::AudioFile;
-#[cfg(feature = "desktop")]
-use lofty::file::TaggedFileExt;
 use lofty::flac::FlacFile;
 use lofty::id3::v2::{
     BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
@@ -27,9 +25,6 @@ use lofty::iff::wav::WavFile;
 use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
-#[cfg(feature = "desktop")]
-#[cfg(feature = "desktop")]
-use lofty::tag::TagType;
 use lofty::tag::{Accessor, ItemValue, TagExt};
 use lofty::TextEncoding;
 use memchr::memmem::Finder;
@@ -754,6 +749,7 @@ pub(crate) async fn rename_track_queued(
                 if let Some(parent) = new_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                refuse_rename_onto_other_file(&old_path, &new_path)?;
                 fs::rename(old_path, new_path)?;
                 Ok::<(), ApiError>(())
             })
@@ -763,6 +759,33 @@ pub(crate) async fn rename_track_queued(
         .await
         .map_err(ApiError::WriteQueue)??;
     read_track_metadata(&readback_path)
+}
+
+/// `rename` silently replaces an existing destination, which would destroy
+/// another track. A destination that is the source itself, as a case-only
+/// rename on a case-insensitive volume is, may proceed.
+fn refuse_rename_onto_other_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let Ok(existing) = std::fs::symlink_metadata(destination) else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt;
+        let source = std::fs::symlink_metadata(source)?;
+        (source.dev(), source.ino()) == (existing.dev(), existing.ino())
+    };
+    #[cfg(not(unix))]
+    let same_file = {
+        let _ = existing;
+        fs::canonicalize(source)? == fs::canonicalize(destination)?
+    };
+    if same_file {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("rename target already exists: {}", destination.display()),
+    ))
 }
 
 #[cfg(feature = "desktop")]
@@ -1067,7 +1090,6 @@ pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
 /// atomic replace as tag writes, so every other tag and the audio stay intact.
 #[cfg(feature = "desktop")]
 pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
-    use lofty::ogg::OggPictureStorage;
     fn found(removed: usize) -> Result<(), ApiError> {
         if removed == 0 {
             return Err(ApiError::Message(
@@ -4990,7 +5012,9 @@ fn on_different_filesystem(path: &Path) -> bool {
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
+    use lofty::file::TaggedFileExt;
     use lofty::id3::v2::BinaryFrame;
+    use lofty::tag::TagType;
     use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
 
     #[tokio::test]
@@ -8349,19 +8373,38 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(unix)]
+    /// A rename onto another file would destroy that track with no undo, so
+    /// it is refused and both files stay as they were.
     #[tokio::test]
-    async fn rename_matches_unix_collision_replacement_semantics() {
+    async fn rename_refuses_to_replace_another_file() {
         let (root, source) = copy_to_temp(&media_fixture("minimal.mp3"), "source.mp3");
+        let source_bytes = fs::read(&source).unwrap();
         let target = root.join("target.mp3");
-        fs::write(&target, b"old target").unwrap();
-        rename_track_queued(&WriteQueue::default(), source, target.clone())
+        fs::write(&target, b"another track").unwrap();
+        let error = rename_track_queued(&WriteQueue::default(), source.clone(), target.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(fs::read(&target).unwrap(), b"another track");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// On a case-insensitive volume the new name already "exists" as the
+    /// same file; changing only the case must still work.
+    #[tokio::test]
+    async fn rename_changes_only_the_case_of_a_name() {
+        let (root, source) = copy_to_temp(&media_fixture("minimal.mp3"), "source.mp3");
+        let target = root.join("Source.mp3");
+        let track = rename_track_queued(&WriteQueue::default(), source, target.clone())
             .await
             .unwrap();
-        assert_eq!(
-            read_track_metadata(&target).unwrap().title.as_deref(),
-            Some("Corpus MP3")
-        );
+        assert_eq!(track.path, target.to_string_lossy());
+        let names = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Source.mp3"]);
         fs::remove_dir_all(root).unwrap();
     }
 

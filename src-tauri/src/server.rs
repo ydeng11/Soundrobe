@@ -3008,6 +3008,9 @@ fn media_error(error: crate::error::ApiError) -> Response {
         | crate::error::ApiError::Message(_) => {
             error_response(StatusCode::BAD_REQUEST, "unsupported media operation")
         }
+        crate::error::ApiError::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            error_response(StatusCode::CONFLICT, "destination already exists")
+        }
         crate::error::ApiError::Io(_)
         | crate::error::ApiError::Lofty(_)
         | crate::error::ApiError::MediaSafety(_)
