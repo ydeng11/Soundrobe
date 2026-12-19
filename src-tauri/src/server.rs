@@ -500,7 +500,7 @@ fn start_background_run(state: &ServerState, trigger: RunTrigger) -> Result<Stri
         .collect::<Vec<_>>();
     if found.is_empty() {
         return Err(
-            "every album was already in the library when Soundrobe first served it; tag one from its own page to run it anyway"
+            "every album was already in the library when Soundrobe first served it; open one in the Workspace and use Search to tag it"
                 .to_string(),
         );
     }

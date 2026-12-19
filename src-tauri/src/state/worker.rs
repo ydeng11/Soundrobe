@@ -6011,8 +6011,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    // Closing a review is the operator accepting the album's tags; only a
-    // closed review says so, an open one is still a question.
     // A library is mounted once; what it held then is not Soundrobe's to
     // re-tag, but albums that arrive later must still be.
     #[cfg(feature = "server")]
@@ -6034,6 +6032,8 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // Closing a review is the operator accepting the album's tags; only a
+    // closed review says so, an open one is still a question.
     #[test]
     fn reviewed_albums_are_the_ones_whose_review_was_closed() {
         let root = root();

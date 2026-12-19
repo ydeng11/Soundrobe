@@ -406,10 +406,11 @@ staging add to it without a retag of everything in it. An album that arrives
 later, whether imported from staging or copied in, is tagged as usual, and a
 release staging imports to a recorded path counts as new.
 
-Tagging one of these albums on request still works: auto-tag run on the album
-itself, and **Retry** through the `monitoring:retry-release` command, name the
-album and are not filtered. If **Tag now** finds only recorded albums it says
-so. The record is taken once per root and is never refreshed, so albums added
+To tag one of these albums anyway, open it in the Workspace and use **Search**.
+The `album:auto-tag` and `monitoring:retry-release` commands also tag a single
+album they name and are not filtered; Monitoring does not offer **Retry** for an
+album that is already in the library. If **Tag now** finds only recorded albums
+it says so. The record is taken once per root and is never refreshed, so albums added
 to a root before its first start with this version are recorded then. Renaming
 an artist folder outside Soundrobe keeps its albums recorded, but renaming an
 album folder is not followed: Soundrobe sees a new album and tags it.
