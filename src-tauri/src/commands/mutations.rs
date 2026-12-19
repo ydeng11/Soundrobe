@@ -2355,10 +2355,9 @@ fn write_flac_extra_tags_atomic(
     let temporary = sibling_temp_path(path);
     let result = (|| {
         fs::write(&temporary, &prepared)?;
-        let flac = read_flac(&temporary)?;
-        let mut comments = flac.vorbis_comments().cloned().unwrap_or_default();
-        apply_vorbis_extra_tags(&mut comments, updates);
-        comments.save_to_path(&temporary, WriteOptions::new())?;
+        rewrite_flac_comments_at(&temporary, |comments| {
+            apply_vorbis_extra_tags(comments, updates)
+        })?;
         let candidate = fs::read(&temporary)?;
         if flac_audio_payload(&candidate) != Some(payload.as_slice()) {
             return Err(ApiError::MediaSafety(
@@ -2840,16 +2839,7 @@ pub fn write_flac_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOu
     let result = (|| {
         fs::write(&temporary, &prepared)?;
         let before = read_track_metadata(&temporary)?;
-        let flac = read_flac(&temporary)?;
-        let mut comments = flac.vorbis_comments().cloned().unwrap_or_default();
-        apply_vorbis_patch(&mut comments, patch);
-        comments.save_to(
-            &mut fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&temporary)?,
-            WriteOptions::new(),
-        )?;
+        rewrite_flac_comments_at(&temporary, |comments| apply_vorbis_patch(comments, patch))?;
         let candidate_bytes = fs::read(&temporary)?;
         let candidate_payload = flac_audio_payload(&candidate_bytes).ok_or_else(|| {
             ApiError::MediaSafety("invalid written FLAC metadata boundary".to_string())
@@ -3114,6 +3104,20 @@ fn preserve_unchanged_user_text(original: &[u8], candidate: &[u8]) -> Option<Vec
     Some(result)
 }
 
+
+/// Rewrite a FLAC's comments through `FlacFile`, which owns its PICTURE
+/// blocks. Saving a bare `VorbisComments` would drop every embedded picture.
+fn rewrite_flac_comments_at(
+    path: &Path,
+    edit: impl FnOnce(&mut lofty::ogg::VorbisComments),
+) -> Result<(), ApiError> {
+    let mut flac = read_flac(path)?;
+    let mut comments = flac.remove_vorbis_comments().unwrap_or_default();
+    edit(&mut comments);
+    flac.set_vorbis_comments(comments);
+    flac.save_to_path(path, WriteOptions::new())?;
+    Ok(())
+}
 
 fn read_flac(path: &Path) -> Result<FlacFile, ApiError> {
     let mut file = File::open(path)?;
@@ -7461,6 +7465,66 @@ mod tests {
                     .unwrap_or_default(),
             1
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn copy_flac_with_front_cover(name: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+        let (root, path) = copy_to_temp(&writer_fixture("padded.flac"), name);
+        let cover = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+        let mut flac = read_flac(&path).unwrap();
+        flac.insert_picture(
+            Picture::unchecked(cover.clone())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+            Some(PictureInformation::default()),
+        )
+        .unwrap();
+        flac.save_to_path(&path, WriteOptions::new()).unwrap();
+        (root, path, cover)
+    }
+
+    fn flac_cover_bytes(path: &Path) -> Vec<Vec<u8>> {
+        read_flac(path)
+            .unwrap()
+            .pictures()
+            .iter()
+            .map(|(picture, _)| picture.data().to_vec())
+            .collect()
+    }
+
+    /// An edit too large for the padding takes the full-rewrite fallback; the
+    /// user's embedded cover must still be there afterwards.
+    #[test]
+    fn flac_full_rewrite_keeps_embedded_cover() {
+        let (root, path, cover) = copy_flac_with_front_cover("rewrite-cover.flac");
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "x".repeat(40_000)})).unwrap();
+        assert_eq!(
+            write_flac_atomic(&path, &patch).unwrap(),
+            TrackWriteOutcome::Replaced
+        );
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.map(|t| t.len()),
+            Some(40_000)
+        );
+        assert_eq!(flac_cover_bytes(&path), vec![cover]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn flac_extra_tags_full_rewrite_keeps_embedded_cover() {
+        let (root, path, cover) = copy_flac_with_front_cover("extra-rewrite-cover.flac");
+        let report = write_flac_extra_tags_atomic(
+            &path,
+            &[ExtraTagUpdate {
+                key: "NOTES".to_string(),
+                value: "y".repeat(40_000),
+            }],
+        )
+        .unwrap();
+        assert_eq!(report.strategy, ExtraTagWriteStrategy::FullRewrite);
+        assert_eq!(flac_cover_bytes(&path), vec![cover]);
         fs::remove_dir_all(root).unwrap();
     }
 
