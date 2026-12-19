@@ -4061,17 +4061,51 @@ fn same_metadata_ignoring_container_size(before: TrackData, mut after: TrackData
     before == after
 }
 
+/// The Monkey's Audio stream before its trailing tags. Only the descriptor of
+/// version 3.98 and later declares every section's size, and the declared end
+/// must be exactly where the trailing tags begin, or the writer would cut audio.
 fn ape_audio_core(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() < 52 || bytes.get(..4)? != b"MAC " {
         return None;
     }
-    let fields = [8_usize, 12, 16, 20, 24, 32];
-    let mut audio_end = 0_usize;
-    for offset in fields {
-        let value = u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize;
-        audio_end = audio_end.checked_add(value)?;
+    if u16::from_le_bytes(bytes.get(4..6)?.try_into().ok()?) < 3980 {
+        return None;
     }
-    (audio_end > 0).then(|| bytes.get(..audio_end)).flatten()
+    let field = |offset: usize| -> Option<u64> {
+        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?).into())
+    };
+    // Descriptor, header, seek table, WAV header, frame data (low and high
+    // words) and terminating data.
+    let frame_data = field(24)? | (field(28)? << 32);
+    let audio_end = [8, 12, 16, 20, 32]
+        .into_iter()
+        .try_fold(frame_data, |sum, offset| sum.checked_add(field(offset)?))?;
+    let audio_end = usize::try_from(audio_end).ok()?;
+    (audio_end > 0 && audio_end == ape_trailing_tags_start(bytes)?).then(|| &bytes[..audio_end])
+}
+
+/// Where the trailing tags of a Monkey's Audio file begin: an optional APE tag,
+/// with or without its header, then an optional ID3v1 tag.
+fn ape_trailing_tags_start(bytes: &[u8]) -> Option<usize> {
+    const ID3V1_BYTES: usize = 128;
+    const APE_HEADER_BYTES: usize = 32;
+    let mut end = bytes.len();
+    if end >= ID3V1_BYTES && bytes[end - ID3V1_BYTES..].starts_with(b"TAG") {
+        end -= ID3V1_BYTES;
+    }
+    let Some(footer) = end
+        .checked_sub(APE_HEADER_BYTES)
+        .and_then(|start| bytes.get(start..end))
+        .filter(|footer| footer.starts_with(b"APETAGEX"))
+    else {
+        return Some(end);
+    };
+    // The footer's size counts the items and the footer, never the header.
+    let items_start = end.checked_sub(u32::from_le_bytes(footer[12..16].try_into().ok()?) as usize)?;
+    let has_header = items_start
+        .checked_sub(APE_HEADER_BYTES)
+        .is_some_and(|start| bytes[start..].starts_with(b"APETAGEX"));
+    Some(if has_header { items_start - APE_HEADER_BYTES } else { items_start })
 }
 
 /// If the last declared WAV chunk (typically `data`) is followed by orphan
@@ -8583,6 +8617,59 @@ mod tests {
             .to_string()
             .contains("other than MP3/FLAC/OGG/Opus/M4A/MP4/WAV/APE"));
         assert_eq!(fs::read(&path).unwrap(), b"unchanged");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn ape_fixture_bytes() -> Vec<u8> {
+        fs::read(media_fixture("ape-id3v1-fallback.ape")).unwrap()
+    }
+
+    /// The writer keeps exactly the audio core and rewrites what follows, so a
+    /// core that ends anywhere but where the tags begin would cut audio off.
+    #[test]
+    fn ape_audio_core_ends_where_the_trailing_tags_begin() {
+        let fixture = ape_fixture_bytes();
+        // Footer claims a header the file lacks; the core still ends at the items.
+        assert_eq!(ape_audio_core(&fixture).map(<[u8]>::len), Some(4172));
+        let core = fixture[..4172].to_vec();
+        assert_eq!(ape_audio_core(&core).map(<[u8]>::len), Some(4172));
+
+        let mut trailing_junk = core.clone();
+        trailing_junk.extend_from_slice(&[0x55; 64]);
+        assert_eq!(ape_audio_core(&trailing_junk), None);
+
+        let mut large_frame_data = fixture.clone();
+        large_frame_data[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(ape_audio_core(&large_frame_data), None);
+    }
+
+    /// Monkey's Audio before 3.98 has no descriptor: offsets 8..36 hold format
+    /// fields, not section sizes, and summing them truncates the audio.
+    #[test]
+    fn ape_audio_core_refuses_pre_descriptor_versions() {
+        let mut old = vec![0_u8; 300_000];
+        old[..4].copy_from_slice(b"MAC ");
+        old[4..6].copy_from_slice(&3950_u16.to_le_bytes());
+        old[6..8].copy_from_slice(&2000_u16.to_le_bytes()); // compression level
+        old[8..10].copy_from_slice(&0_u16.to_le_bytes()); // format flags
+        old[10..12].copy_from_slice(&2_u16.to_le_bytes()); // channels
+        old[12..16].copy_from_slice(&44_100_u32.to_le_bytes()); // sample rate
+        old[16..20].copy_from_slice(&44_u32.to_le_bytes()); // WAV header bytes
+        old[24..28].copy_from_slice(&20_u32.to_le_bytes()); // total frames
+        old[28..32].copy_from_slice(&50_000_u32.to_le_bytes()); // final frame blocks
+        assert_eq!(ape_audio_core(&old), None);
+
+        let root = std::env::temp_dir().join(format!(
+            "soundrobe-old-ape-{}",
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("old.ape");
+        fs::write(&path, &old).unwrap();
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        assert!(write_ape_atomic(&path, &patch).is_err());
+        assert_eq!(fs::read(&path).unwrap(), old);
         fs::remove_dir_all(root).unwrap();
     }
 
