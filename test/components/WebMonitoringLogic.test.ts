@@ -523,4 +523,10 @@ describe("placeTooltip", () => {
     expect(phone.left).toBeGreaterThanOrEqual(0);
     expect(phone.left + phone.width).toBeLessThanOrEqual(390);
   });
+
+  it("keeps a narrower tooltip on screen at its own width", () => {
+    const right = placeTooltip({ top: 300, bottom: 316, left: 1880 }, viewport, 240);
+    expect(right.width).toBe(240);
+    expect(right.left + right.width).toBeLessThanOrEqual(1920);
+  });
 });

@@ -185,7 +185,7 @@ describe("TrackTable row actions", () => {
       return this.classList.contains("sr-fit") ? 100 : 0;
     });
     setup({ tracks: [track("/m/a.flac", { artists: ["Lead", "Guest", "Other"] })] });
-    expect(screen.getByText("+2").getAttribute("title")).toBe("Guest, Other");
+    expect(screen.getByText("+2").getAttribute("aria-label")).toBe("2 more: Guest, Other");
     vi.restoreAllMocks();
   });
 });

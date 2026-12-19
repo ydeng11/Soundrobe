@@ -3089,6 +3089,17 @@
   content: attr(data-text);
 }
 
+/* Every name of a collapsed cell, one per line, in the Details tooltip's body;
+   tighter, since it holds a short list rather than prose. */
+.sr-fit__tip {
+  gap: var(--sr-space-2);
+  padding: var(--sr-space-6) var(--sr-space-10);
+  font-size: var(--sr-fs-xs);
+  font-weight: var(--sr-fw-normal);
+  line-height: var(--sr-lh-tight);
+  pointer-events: none;
+}
+
 /* Message on its own line, actions under it: the outcome sits where Save was pressed. */
 .sr-tags__foot {
   position: sticky;

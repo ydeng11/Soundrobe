@@ -6,6 +6,10 @@
  */
 
 import React from "react";
+import { placeTooltip, type TooltipPlace } from "./ReleaseReview";
+
+/** 15rem: room for a long credit on one line without covering the row's other columns. */
+const TIP_WIDTH = 240;
 
 type Listener = () => void;
 
@@ -36,6 +40,7 @@ export function FitList({ values, separator }: FitListProps) {
   const box = React.useRef<HTMLSpanElement>(null);
   const full = React.useRef<HTMLSpanElement>(null);
   const [truncated, setTruncated] = React.useState(false);
+  const [place, setPlace] = React.useState<TooltipPlace | null>(null);
   const text = values.join(separator);
 
   const measure = React.useCallback(() => {
@@ -48,23 +53,53 @@ export function FitList({ values, separator }: FitListProps) {
     return box.current ? watch(box.current, measure) : undefined;
   }, [measure, text]);
 
+  // The tooltip is pinned to the window, so it closes rather than drift away
+  // from its cell when the table scrolls.
+  React.useEffect(() => {
+    if (!place) return;
+    const close = () => setPlace(null);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [place]);
+
+  const show = () => {
+    const rect = box.current?.getBoundingClientRect();
+    if (!truncated || !rect) return;
+    setPlace(placeTooltip(rect, { width: window.innerWidth, height: window.innerHeight }, TIP_WIDTH));
+  };
+
   if (values.length === 0) return null;
   if (values.length === 1) return <>{values[0]}</>;
 
   const others = values.slice(1);
   const hidden = others.join(", ");
   return (
-    <span ref={box} className="sr-fit" title={truncated ? text : undefined}>
+    <span ref={box} className="sr-fit" onMouseEnter={show} onMouseLeave={() => setPlace(null)}>
       <span ref={full} className="sr-fit__probe" aria-hidden="true" data-text={text} />
       {truncated ? (
         <>
           <span className="sr-fit__text">{values[0]}</span>
-          <span className="sr-credit-count" title={hidden} aria-label={`${others.length} more: ${hidden}`}>
+          <span className="sr-credit-count" aria-label={`${others.length} more: ${hidden}`}>
             +{others.length}
           </span>
         </>
       ) : (
         <span className="sr-fit__text">{text}</span>
+      )}
+      {truncated && place && (
+        <span
+          role="tooltip"
+          className="sr-release-tip__body sr-fit__tip"
+          style={{ top: place.top, bottom: place.bottom, left: place.left, maxWidth: place.width, maxHeight: place.maxHeight }}
+        >
+          {values.map((value, index) => (
+            <span key={index}>{value}</span>
+          ))}
+        </span>
       )}
     </span>
   );

@@ -8,7 +8,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { FitList, genreValues } from "../../src/web/FitList";
 
 afterEach(() => {
@@ -39,19 +39,35 @@ describe("FitList", () => {
     expect(container.querySelector(".sr-fit__text")?.textContent).toBe("Lead");
     const pill = screen.getByLabelText("2 more: Guest, Third");
     expect(pill.textContent).toBe("+2");
-    expect(pill.getAttribute("title")).toBe("Guest, Third");
   });
 
-  it("reveals every name when hovering anywhere on a collapsed cell, not only the small pill", () => {
+  // The browser's own title popup ignores the workspace tokens, so the names
+  // open in the app's styled tooltip instead, one name per line.
+  it("reveals every name in the styled tooltip when hovering anywhere on a collapsed cell", () => {
     stubWidths(300, 200);
     const { container } = render(<FitList values={["Lead", "Guest", "Third"]} separator=", " />);
-    expect(container.querySelector(".sr-fit")?.getAttribute("title")).toBe("Lead, Guest, Third");
+    const cell = container.querySelector(".sr-fit")!;
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.mouseEnter(cell);
+    const tip = screen.getByRole("tooltip");
+    expect(tip.classList.contains("sr-fit__tip")).toBe(true);
+    expect(Array.from(tip.children, (line) => line.textContent)).toEqual(["Lead", "Guest", "Third"]);
+    fireEvent.mouseLeave(cell);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("adds no tooltip to a cell that already shows every name", () => {
+  it("never falls back to the browser's unstyled title popup", () => {
+    stubWidths(300, 200);
+    const { container } = render(<FitList values={["Lead", "Guest", "Third"]} separator=", " />);
+    fireEvent.mouseEnter(container.querySelector(".sr-fit")!);
+    expect(container.querySelector("[title]")).toBeNull();
+  });
+
+  it("opens no tooltip on a cell that already shows every name", () => {
     stubWidths(120, 200);
     const { container } = render(<FitList values={["Lead", "Guest"]} separator=", " />);
-    expect(container.querySelector(".sr-fit")?.hasAttribute("title")).toBe(false);
+    fireEvent.mouseEnter(container.querySelector(".sr-fit")!);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("joins genres with a semicolon while they fit", () => {

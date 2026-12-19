@@ -42,8 +42,9 @@ export interface TooltipPlace {
 export function placeTooltip(
   trigger: { top: number; bottom: number; left: number },
   viewport: { width: number; height: number },
+  tipWidth = TIP_WIDTH,
 ): TooltipPlace {
-  const width = Math.min(TIP_WIDTH, viewport.width - 2 * TIP_MARGIN);
+  const width = Math.min(tipWidth, viewport.width - 2 * TIP_MARGIN);
   const left = Math.max(TIP_MARGIN, Math.min(trigger.left, viewport.width - TIP_MARGIN - width));
   const below = viewport.height - trigger.bottom - TIP_GAP - TIP_MARGIN;
   const above = trigger.top - TIP_GAP - TIP_MARGIN;
