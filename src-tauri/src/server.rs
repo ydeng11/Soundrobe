@@ -2050,6 +2050,12 @@ struct MoveFoldersRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteRequest {
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct MarkReleaseRequest {
     album_path: String,
@@ -2347,6 +2353,203 @@ async fn move_approved_folders(state: &ServerState, album: &Path, approved: Fold
     }
 }
 
+/// One thing to delete and the library it sits in.
+struct TrashItem {
+    root: PathBuf,
+    path: PathBuf,
+}
+
+/// Every path checked before anything moves. Paths nested under another path
+/// of the request go with it and are not listed twice.
+fn plan_trash(state: &ServerState, paths: &[String]) -> Result<Vec<TrashItem>, Box<Response>> {
+    let bad = |message: &str| Box::new(error_response(StatusCode::BAD_REQUEST, message));
+    let roots = state.libraries.as_ref().map_err(|_| {
+        Box::new(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "library roots unavailable",
+        ))
+    })?;
+    let libraries = roots.roots();
+    let mut items = Vec::<TrashItem>::new();
+    for supplied in paths {
+        let resolved = roots.resolve_path(Path::new(supplied)).map_err(|error| match error {
+            PathSecurityError::OutsideRoots | PathSecurityError::CrossRoot => {
+                bad("path outside library roots")
+            }
+            PathSecurityError::RelativePath | PathSecurityError::Traversal => {
+                bad("invalid library path")
+            }
+            PathSecurityError::Unresolvable(_) => bad("path not found"),
+        })?;
+        let library = libraries
+            .iter()
+            .find(|library| library.id == resolved.root_id)
+            .ok_or_else(|| bad("path outside library roots"))?;
+        let root = PathBuf::from(&library.path);
+        let relative = resolved
+            .path
+            .strip_prefix(&root)
+            .map_err(|_| bad("path outside library roots"))?;
+        if relative.as_os_str().is_empty() {
+            return Err(bad("a library folder cannot be deleted"));
+        }
+        if relative.starts_with(crate::state::trash::TRASH_DIR) {
+            return Err(bad("that item is already in the trash"));
+        }
+        if fs::symlink_metadata(&resolved.path).is_err() {
+            return Err(bad("path not found"));
+        }
+        items.push(TrashItem { root, path: resolved.path });
+    }
+    let paths = items.iter().map(|item| item.path.clone()).collect::<Vec<_>>();
+    let mut kept = Vec::<TrashItem>::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let covered = paths.iter().enumerate().any(|(other, path)| {
+            item.path.starts_with(path) && (item.path != *path || other < index)
+        });
+        if !covered {
+            kept.push(item);
+        }
+    }
+    Ok(kept)
+}
+
+async fn delete_to_trash(state: &ServerState, paths: &[String]) -> Response {
+    let items = match plan_trash(state, paths) {
+        Ok(items) => items,
+        Err(response) => return *response,
+    };
+    let mut leases = Vec::new();
+    for item in &items {
+        let lease = if item.path.is_dir() {
+            state.write_queue.admit_album(&item.path)
+        } else {
+            state.write_queue.admit_write_target(&item.path, false)
+        };
+        match lease {
+            Ok(lease) => leases.push(lease),
+            Err(error) => {
+                return error_response(
+                    StatusCode::CONFLICT,
+                    format!("{error}; 0 items were moved to the trash"),
+                )
+            }
+        }
+    }
+    let total = items.len();
+    let day = local_now().date();
+    let outcome = state
+        .write_queue
+        .run_exclusive_checked(async move {
+            crate::state::write_queue::spawn_write_blocking(move || {
+                let mut moved = Vec::new();
+                for item in items {
+                    match crate::state::trash::move_to_trash(&item.root, &item.path, day) {
+                        Ok(to) => moved.push((item.path, to)),
+                        Err(error) => return (moved, Some(error)),
+                    }
+                }
+                (moved, None)
+            })
+            .await
+        })
+        .await;
+    drop(leases);
+    let (moved, failure) = match outcome {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                format!("the delete did not finish: {error}; unknown how many items were moved"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                format!("{error}; 0 items were moved to the trash"),
+            )
+        }
+    };
+    {
+        let mut health = state.health.write().await;
+        health.retain(|key, _| !moved.iter().any(|(from, _)| Path::new(key).starts_with(from)));
+    }
+    if let Some(error) = failure {
+        return error_response(
+            StatusCode::CONFLICT,
+            format!("{error}; {} of {total} items were moved to the trash", moved.len()),
+        );
+    }
+    let trashed = moved
+        .iter()
+        .map(|(from, to)| serde_json::json!({ "from": from, "to": to }))
+        .collect::<Vec<_>>();
+    Json(serde_json::json!({ "trashed": trashed })).into_response()
+}
+
+const TRASH_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Purge expired trash at startup and every six hours.
+fn start_trash_purge(state: ServerState) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            purge_trash(&state, local_now().date()).await;
+            tokio::select! {
+                _ = state.lifecycle.cancellation.cancelled() => return,
+                _ = tokio::time::sleep(TRASH_PURGE_INTERVAL) => {}
+            }
+        }
+    });
+}
+
+/// Remove expired day folders from every library's trash, inside the write
+/// queue. A library that is not nominated for writing is skipped. Returns how
+/// many day folders were removed.
+async fn purge_trash(state: &ServerState, today: time::Date) -> usize {
+    let Ok(roots) = &state.libraries else { return 0 };
+    let retention = state
+        .config
+        .raw()
+        .trash_retention_days
+        .unwrap_or(crate::state::trash::DEFAULT_RETENTION_DAYS);
+    let mut removed = 0;
+    for library in roots.roots() {
+        let root = PathBuf::from(&library.path);
+        if !root.join(crate::state::trash::TRASH_DIR).is_dir() {
+            continue;
+        }
+        let _lease = match state.write_queue.admit_album(&root) {
+            Ok(lease) => lease,
+            Err(error) => {
+                tracing::info!(library = %library.name, %error, "trash purge skipped");
+                continue;
+            }
+        };
+        let purge_root = root.clone();
+        let purged = state
+            .write_queue
+            .run_exclusive_checked(async move {
+                crate::state::write_queue::spawn_write_blocking(move || {
+                    crate::state::trash::purge_expired(&purge_root, retention, today)
+                })
+                .await
+            })
+            .await;
+        match purged {
+            Ok(Ok(Ok(days))) => removed += days.len(),
+            Ok(Ok(Err(error))) => {
+                tracing::warn!(library = %library.name, %error, "trash purge failed")
+            }
+            Ok(Err(error)) => tracing::warn!(library = %library.name, %error, "trash purge failed"),
+            Err(error) => tracing::warn!(library = %library.name, %error, "trash purge failed"),
+        }
+    }
+    removed
+}
+
 /// Bring the survey and the open findings in line with folders that moved. A
 /// finding in one of them describes its old place, so it is dropped and the
 /// album is queued to be checked again.
@@ -2639,6 +2842,7 @@ fn supported_web_command(command: &str) -> bool {
             | "monitoring:logs"
             | "library:list-roots"
             | "library:scan"
+            | "library:delete"
             | "album:read"
             | "album:search-releases"
             | "album:resolve-release"
@@ -4128,6 +4332,13 @@ async fn command(
             };
             move_approved_folders(&state, &album, request.plan).await
         }
+        "library:delete" => {
+            let request = match decode_command_payload::<DeleteRequest>(payload) {
+                Ok(request) if !request.paths.is_empty() => request,
+                _ => return error_response(StatusCode::BAD_REQUEST, "invalid command request"),
+            };
+            delete_to_trash(&state, &request.paths).await
+        }
         "monitoring:logs" => {
             let request = match decode_command_payload::<MonitoringLogsRequest>(payload) {
                 Ok(request) => request,
@@ -4631,7 +4842,8 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "monitoring:set-album-artist"
         | "monitoring:apply-ai-proposal"
         | "monitoring:retry-release"
-        | "monitoring:move-folders" => Some(OperationKind::Mutation),
+        | "monitoring:move-folders"
+        | "library:delete" => Some(OperationKind::Mutation),
         _ => None,
     }
 }
@@ -4835,6 +5047,7 @@ fn router_with_runtime_and_events(
 ) -> Router {
     let state = build_server_state(&config, lifecycle, write_queue, event_bus);
     start_background_library_tagging(state.clone());
+    start_trash_purge(state.clone());
     router_for_state(state, &config)
 }
 
@@ -9133,6 +9346,207 @@ mod tests {
         let (status, _) = post_command(app, cookie, "monitoring:move-folders", request).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(album.is_dir());
+    }
+
+    fn today_folder() -> String {
+        let today = local_now().date();
+        format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day())
+    }
+
+    /// The app with the write authority switched on, so a library that was not
+    /// nominated by this profile refuses writes.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn authority_state(config: &ServerConfig) -> ServerState {
+        let queue = WriteQueue::for_profile(&config.data_dir, None)
+            .unwrap()
+            .with_library_authority()
+            .unwrap();
+        build_server_state(config, ServerLifecycle::default(), queue, EventBus::default())
+    }
+
+    // Deleting never destroys: the album lands under the library's hidden
+    // trash folder, filed by today's date, with its audio untouched.
+    #[tokio::test]
+    async fn deleting_an_album_moves_it_into_the_library_trash() {
+        let config = library_config("delete-album");
+        let album = misfiled_album(&config.library_root_dir).await;
+        let library = album.parent().unwrap().parent().unwrap().to_path_buf();
+        let before = fs::read(album.join("01.mp3")).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let request = json!({"paths": [album]});
+        let (status, value) = post_command(app, cookie, "library:delete", request).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let expected = library.join(".soundrobe-trash").join(today_folder()).join("Kean/Live");
+        assert_eq!(value, json!({"trashed": [{"from": album, "to": expected}]}));
+        assert!(!album.exists());
+        assert_eq!(fs::read(expected.join("01.mp3")).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_track_and_its_folder_in_one_request_moves_the_folder_once() {
+        let config = library_config("delete-track");
+        let album = misfiled_album(&config.library_root_dir).await;
+        let library = album.parent().unwrap().parent().unwrap().to_path_buf();
+        fs::copy(album.join("01.mp3"), album.join("02.mp3")).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let track = album.join("01.mp3");
+        let (status, value) =
+            post_command(app.clone(), cookie.clone(), "library:delete", json!({"paths": [track]})).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let day = library.join(".soundrobe-trash").join(today_folder());
+        assert_eq!(value["trashed"][0]["to"], json!(day.join("Kean/Live/01.mp3")));
+        assert!(!track.exists() && album.join("02.mp3").is_file());
+
+        let both = json!({"paths": [album.join("02.mp3"), album]});
+        let (status, value) = post_command(app, cookie, "library:delete", both).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["trashed"].as_array().unwrap().len(), 1, "{value}");
+        assert_eq!(value["trashed"][0]["from"], json!(album));
+        assert_eq!(value["trashed"][0]["to"], json!(day.join("Kean/Live (2)")));
+        assert!(day.join("Kean/Live/01.mp3").is_file() && day.join("Kean/Live (2)/02.mp3").is_file());
+    }
+
+    // Every path is checked before the first move, so a bad one in the list
+    // leaves the good ones where they were.
+    #[tokio::test]
+    async fn an_invalid_delete_request_moves_nothing() {
+        let config = library_config("delete-invalid");
+        let album = misfiled_album(&config.library_root_dir).await;
+        let library = album.parent().unwrap().parent().unwrap().to_path_buf();
+        let data_dir = config.data_dir.clone();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let trashed = {
+            let (status, _) = post_command(
+                app.clone(),
+                cookie.clone(),
+                "library:delete",
+                json!({"paths": [album.join("01.mp3")]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            library.join(".soundrobe-trash").join(today_folder()).join("Kean/Live/01.mp3")
+        };
+        fs::write(album.join("02.mp3"), b"x").unwrap();
+        let cases = [
+            ("empty list", json!({"paths": []})),
+            ("no paths", json!({})),
+            ("a string", json!({"paths": album})),
+            ("extra field", json!({"paths": [album.join("02.mp3")], "force": true})),
+            ("outside the libraries", json!({"paths": [album.join("02.mp3"), data_dir]})),
+            ("the library itself", json!({"paths": [album.join("02.mp3"), library]})),
+            ("a missing path", json!({"paths": [album.join("02.mp3"), album.join("missing.mp3")]})),
+            ("inside the trash", json!({"paths": [album.join("02.mp3"), trashed]})),
+            ("the trash folder", json!({"paths": [album.join("02.mp3"), library.join(".soundrobe-trash")]})),
+            ("relative", json!({"paths": ["Kean/Live"]})),
+            ("traversal", json!({"paths": [format!("{}/../Live/02.mp3", album.display())]})),
+        ];
+        for (name, request) in cases {
+            let (status, value) = post_command(app.clone(), cookie.clone(), "library:delete", request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {value}");
+            assert!(album.join("02.mp3").is_file(), "{name} moved something");
+        }
+        assert!(trashed.is_file(), "the trash is untouched");
+    }
+
+    #[test]
+    fn deleting_is_a_mutation_the_web_server_supports() {
+        assert!(supported_web_command("library:delete"));
+        assert_eq!(
+            operation_kind(&Method::POST, "/api/v1/commands/library:delete"),
+            Some(OperationKind::Mutation)
+        );
+    }
+
+    // A delete is a write, so a library nobody nominated for this profile
+    // refuses it exactly as it refuses tagging.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn deleting_from_a_library_nobody_nominated_is_refused() {
+        let config = library_config("delete-unnominated");
+        let album = misfiled_album(&config.library_root_dir).await;
+        let app = router_for_state(authority_state(&config), &config);
+        let cookie = signed_in(app.clone()).await;
+        let (status, value) =
+            post_command(app, cookie, "library:delete", json!({"paths": [album]})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{value}");
+        assert!(value["error"].as_str().unwrap().contains("0 items"), "{value}");
+        assert!(album.join("01.mp3").is_file());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn deleting_from_a_nominated_library_works_under_the_write_authority() {
+        let config = library_config("delete-nominated");
+        let library = config.library_root_dir.join("Library");
+        let album = library.join("Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(album.join("01.mp3"), b"audio").unwrap();
+        nominate_server_library(&config, &library).unwrap();
+        let library = library.canonicalize().unwrap();
+        let app = router_for_state(authority_state(&config), &config);
+        let cookie = signed_in(app.clone()).await;
+        let album = album.canonicalize().unwrap();
+        let (status, value) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "library:delete",
+            json!({"paths": [album.join("01.mp3")]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let day = library.join(".soundrobe-trash").join(today_folder());
+        assert_eq!(fs::read(day.join("Artist/Album/01.mp3")).unwrap(), b"audio");
+        let (status, value) =
+            post_command(app, cookie, "library:delete", json!({"paths": [album]})).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert!(day.join("Artist/Album (2)").is_dir());
+    }
+
+    fn trash_library(config: &ServerConfig) -> PathBuf {
+        let library = config.library_root_dir.join("Library");
+        for day in ["2020-01-01", "2020-01-02", &today_folder()] {
+            fs::create_dir_all(library.join(".soundrobe-trash").join(day).join("Artist")).unwrap();
+        }
+        fs::create_dir_all(library.join(".soundrobe-trash/keep-me")).unwrap();
+        library.canonicalize().unwrap()
+    }
+
+    // Retention is the operator's setting: a longer one keeps what a shorter
+    // one would purge, and today's deletes are never purged.
+    #[tokio::test]
+    async fn the_purge_follows_the_retention_setting() {
+        let config = library_config("purge-retention");
+        let library = trash_library(&config);
+        let trash = library.join(".soundrobe-trash");
+        let queue = WriteQueue::for_profile(&config.data_dir, None).unwrap();
+        let state = build_server_state(&config, ServerLifecycle::default(), queue, EventBus::default());
+        let today = local_now().date();
+
+        state.config.try_set("trashRetentionDays", &json!(3650)).unwrap();
+        assert_eq!(purge_trash(&state, today).await, 0);
+        assert!(trash.join("2020-01-01").is_dir());
+
+        state.config.try_set("trashRetentionDays", &json!(30)).unwrap();
+        assert_eq!(purge_trash(&state, today).await, 2);
+        assert!(!trash.join("2020-01-01").exists() && !trash.join("2020-01-02").exists());
+        assert!(trash.join(today_folder()).is_dir() && trash.join("keep-me").is_dir());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn the_purge_skips_a_library_nobody_nominated() {
+        let config = library_config("purge-unnominated");
+        let library = trash_library(&config);
+        let state = authority_state(&config);
+        assert_eq!(purge_trash(&state, local_now().date()).await, 0);
+        assert!(library.join(".soundrobe-trash/2020-01-01").is_dir());
+
+        nominate_server_library(&config, &library).unwrap();
+        assert_eq!(purge_trash(&state, local_now().date()).await, 2);
+        assert!(!library.join(".soundrobe-trash/2020-01-01").exists());
     }
 
     // A marked release is settled but not hidden: it is listed under its mark,
