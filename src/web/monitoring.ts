@@ -36,6 +36,7 @@ export const RELEASE_LABEL: Record<ReleaseHealthStatus, string> = {
   needs_review: "Needs review",
   failed: "Failed",
   marked: "Marked",
+  existing: "Already in library",
 };
 
 export const MARK_LABEL: Record<ReleaseMark, string> = {
@@ -53,6 +54,7 @@ export const RELEASE_CLASS: Record<ReleaseHealthStatus, string> = {
   needs_review: "sr-badge--warning",
   failed: "sr-badge--danger",
   marked: "sr-badge--muted",
+  existing: "sr-badge--muted",
 };
 
 export const RUN_STATUS_LABEL: Record<BackgroundRunStatus, string> = {
@@ -360,6 +362,7 @@ const RELEASE_FACET_ORDER: ReleaseHealthStatus[] = [
   "tagging",
   "healthy",
   "unlisted",
+  "existing",
   "marked",
 ];
 

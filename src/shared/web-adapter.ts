@@ -477,7 +477,8 @@ export type ReleaseHealthStatus =
   | "tagging"
   | "needs_review"
   | "failed"
-  | "marked";
+  | "marked"
+  | "existing";
 
 /** The operator's verdict that an album has no catalogue release to match. */
 export type ReleaseMark = "unofficial" | "stems";

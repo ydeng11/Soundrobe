@@ -886,6 +886,7 @@ describe("Monitoring", () => {
             { path: "/library/Missing", status: "needs_tagging" },
             { path: "/library/Moved", status: "unverified" },
             { path: "/library/Accepted", status: "unlisted" },
+            { path: "/library/Old", status: "existing" },
           ],
         })}
         readLog={async () => emptyLog()}
@@ -897,6 +898,10 @@ describe("Monitoring", () => {
     expect(screen.getByTestId("release-filter-needs_tagging").textContent).toContain("1");
     expect(screen.getByTestId("release-filter-unverified").textContent).toContain("Not verified");
     expect(screen.getByTestId("release-filter-unlisted").textContent).toContain("Tagged, no catalogue");
+    // Albums the library held before Soundrobe first served it are named apart
+    // from ones waiting for a run, or the operator hunts for a run that
+    // will never come.
+    expect(screen.getByTestId("release-filter-existing").textContent).toContain("Already in library");
   });
 
   it("turns a count into the way to that list, rather than a number to note", async () => {

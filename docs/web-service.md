@@ -396,6 +396,24 @@ Consequently a release that appears in the same moment watching is enabled is
 treated as pre-existing; the next scheduled run still covers it because it is
 untagged, and it is never tagged twice.
 
+### Albums already in the library
+
+The first time Soundrobe serves a library root, it records every album folder
+the root holds. Startup, scheduled, **Tag now** and watch runs leave those
+albums alone, whatever **Skip fully tagged** says, and Monitoring lists them as
+**Already in library**. This lets you mount a large, finished library and have
+staging add to it without a retag of everything in it. An album that arrives
+later, whether imported from staging or copied in, is tagged as usual, and a
+release staging imports to a recorded path counts as new.
+
+Tagging one of these albums on request still works: auto-tag run on the album
+itself, and **Retry** through the `monitoring:retry-release` command, name the
+album and are not filtered. If **Tag now** finds only recorded albums it says
+so. The record is taken once per root and is never refreshed, so albums added
+to a root before its first start with this version are recorded then. Renaming
+an artist folder outside Soundrobe keeps its albums recorded, but renaming an
+album folder is not followed: Soundrobe sees a new album and tags it.
+
 ### Renaming folders yourself
 
 Renaming an artist folder outside Soundrobe, or moving all its albums into
