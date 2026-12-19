@@ -80,6 +80,9 @@ const GROUPS: Array<{ id: SettingsGroup; label: string }> = [
   { id: "system", label: "System" },
 ];
 
+const DEFAULT_TRASH_DAYS = 30;
+const MAX_TRASH_DAYS = 3650;
+
 /** How long a per-field confirmation stays before it clears itself. */
 const DEFAULT_CONFIRM_MS = 4000;
 
@@ -152,6 +155,8 @@ export function SettingsView({
   const [directoryDraft, setDirectoryDraft] = React.useState("");
   const [lyricsUrlDraft, setLyricsUrlDraft] = React.useState("");
   const [storedLyricsUrl, setStoredLyricsUrl] = React.useState("");
+  const [retentionDraft, setRetentionDraft] = React.useState("");
+  const [storedRetention, setStoredRetention] = React.useState("");
   const [clearTagDraft, setClearTagDraft] = React.useState("");
   const [tagSuggestions, setTagSuggestions] = React.useState<TagSuggestion[]>([]);
   const [supportedTags, setSupportedTags] = React.useState<TagSuggestion[]>([]);
@@ -274,6 +279,11 @@ export function SettingsView({
         const url = configString(stored, "lyricsApiUrl");
         setLyricsUrlDraft(url);
         setStoredLyricsUrl(url);
+        const days = String(
+          typeof stored.trashRetentionDays === "number" ? stored.trashRetentionDays : DEFAULT_TRASH_DAYS,
+        );
+        setRetentionDraft(days);
+        setStoredRetention(days);
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : String(reason));
       } finally {
@@ -499,6 +509,19 @@ export function SettingsView({
     if (saved) setStoredLyricsUrl(value);
   }, [failField, lyricsUrlDraft, persistConfig]);
 
+  const saveRetention = React.useCallback(async () => {
+    const days = Number(retentionDraft);
+    if (retentionDraft.trim() === "" || !Number.isInteger(days) || days < 1 || days > MAX_TRASH_DAYS) {
+      failField("trashRetentionDays", `Enter a whole number of days from 1 to ${MAX_TRASH_DAYS}.`);
+      return;
+    }
+    const saved = await persistConfig("trashRetentionDays", days, "Retention saved");
+    if (saved) {
+      setStoredRetention(String(days));
+      setRetentionDraft(String(days));
+    }
+  }, [failField, persistConfig, retentionDraft]);
+
   const saveCustomSchedule = React.useCallback(async () => {
     const ok = await persist({ schedule: scheduleDraft }, "Schedule saved", "schedule");
     if (!ok) crontabRef.current?.focus();
@@ -509,7 +532,8 @@ export function SettingsView({
   const lyricsUrlDirty = lyricsUrlDraft.trim() !== storedLyricsUrl;
   const customScheduleDirty =
     preset === "custom" && background !== null && scheduleDraft !== background.schedule;
-  const dirty = lyricsUrlDirty || customScheduleDirty || tagSourcesDirty;
+  const retentionDirty = retentionDraft.trim() !== storedRetention;
+  const dirty = lyricsUrlDirty || customScheduleDirty || tagSourcesDirty || retentionDirty;
 
   /**
    * Warn before a half-typed value is lost to a page reload. In-page navigation
@@ -587,6 +611,7 @@ export function SettingsView({
             {group.label}
             {((group.id === "lyrics" && lyricsUrlDirty) ||
               (group.id === "automation" && customScheduleDirty) ||
+              (group.id === "system" && retentionDirty) ||
               (group.id === "sources" && tagSourcesDirty)) && (
               <span className="sr-settings-draft">Unsaved</span>
             )}
@@ -1186,6 +1211,49 @@ export function SettingsView({
             </p>
             {fieldSaved("debug")}
             {fieldError("debug")}
+          </div>
+
+          <div className="sr-field">
+            <label className="sr-field__label" htmlFor="setting-trash-days">
+              Keep deleted items for (days)
+            </label>
+            <div className="sr-toolbar">
+              <input
+                id="setting-trash-days"
+                className="sr-input"
+                type="number"
+                min={1}
+                max={MAX_TRASH_DAYS}
+                step={1}
+                value={retentionDraft}
+                disabled={pending.trashRetentionDays}
+                aria-invalid={fieldErrors.trashRetentionDays ? true : undefined}
+                aria-describedby="setting-trash-days-hint"
+                onChange={(event) => setRetentionDraft(event.target.value)}
+              />
+              <button
+                type="button"
+                className="sr-btn sr-btn--primary"
+                disabled={pending.trashRetentionDays || !retentionDirty}
+                onClick={() => void saveRetention()}
+              >
+                {pending.trashRetentionDays ? "Saving…" : fieldErrors.trashRetentionDays ? "Retry save" : "Save"}
+              </button>
+              <button
+                type="button"
+                className="sr-btn"
+                disabled={pending.trashRetentionDays || !retentionDirty}
+                onClick={() => setRetentionDraft(storedRetention)}
+              >
+                Cancel
+              </button>
+            </div>
+            <p className="sr-field__static" id="setting-trash-days-hint">
+              Albums, artists and tracks you delete wait in a hidden trash folder inside their
+              library, and are removed for good after this many days (1 to {MAX_TRASH_DAYS}).
+            </p>
+            {fieldSaved("trashRetentionDays")}
+            {fieldError("trashRetentionDays")}
           </div>
 
           <div className="sr-technical" data-testid="settings-runtime">
