@@ -1222,7 +1222,12 @@ fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     let mut chunks = Vec::new();
     let mut offset = 12_usize;
     while offset < bytes.len() {
-        let header = bytes.get(offset..offset.checked_add(8)?)?;
+        // Stray bytes too short for a chunk header end the file; they must
+        // come through unchanged like any other bytes.
+        let Some(header) = bytes.get(offset..offset.checked_add(8)?) else {
+            chunks.push(&bytes[offset..]);
+            break;
+        };
         let size = u32::from_be_bytes(header[4..8].try_into().ok()?) as usize;
         let end = offset.checked_add(8)?.checked_add(size)?;
         let chunk = bytes.get(offset..end)?;
@@ -8602,6 +8607,43 @@ mod tests {
                 "{name}"
             );
             assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "{name}: no temp file");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Some rippers leave a few stray bytes after an AIFF's FORM chunk, too few
+    /// to be a chunk. Cover removal worked on those files before; it still
+    /// must, and the stray bytes stay as they were.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn aiff_cover_removal_keeps_stray_trailing_bytes() {
+        for stray in [&[0xab][..], &[0xab, 0xcd], &[0xab, 0xcd, 0xef], &[1, 2, 3, 4, 5, 6, 7]] {
+            let (root, path) = copy_to_temp(&media_fixture("minimal.aiff"), "track.aiff");
+            let mut tagged = lofty::read_from_path(&path).unwrap();
+            if tagged.primary_tag().is_none() {
+                tagged.insert_tag(lofty::tag::Tag::new(tagged.primary_tag_type()));
+            }
+            tagged.primary_tag_mut().unwrap().push_picture(
+                Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(MimeType::Jpeg)
+                    .build(),
+            );
+            tagged.save_to_path(&path, WriteOptions::new()).unwrap();
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(stray);
+            fs::write(&path, &bytes).unwrap();
+
+            remove_embedded_cover_at(&path).unwrap();
+
+            let pictures = lofty::read_from_path(&path)
+                .unwrap()
+                .tags()
+                .iter()
+                .map(|tag| tag.pictures().len())
+                .sum::<usize>();
+            assert_eq!(pictures, 0, "{} stray bytes", stray.len());
+            assert!(fs::read(&path).unwrap().ends_with(stray), "{} stray bytes", stray.len());
             fs::remove_dir_all(root).unwrap();
         }
     }
