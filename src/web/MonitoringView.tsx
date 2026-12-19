@@ -23,6 +23,7 @@ import { confirmTrash } from "./trash";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import { AlbumEditDialog, type AlbumEditDialogProps } from "./AlbumEditDialog";
 import {
+  BULK_ACTION_LABEL,
   LOG_LEVEL_LABEL,
   LOG_LEVEL_ORDER,
   MARK_LABEL,
@@ -31,6 +32,8 @@ import {
   RUN_STATUS_CLASS,
   RUN_STATUS_LABEL,
   TRIGGER_LABEL,
+  actOnReleases,
+  describeBulkOutcome,
   describeCron,
   describeMove,
   describeRunItemReason,
@@ -44,9 +47,12 @@ import {
   levelCounts,
   parseLog,
   reviewActions,
+  reviewGroupCounts,
   relativeTime,
+  type BulkReviewAction,
   type LogLevel,
   type ReviewAction,
+  type ReviewGroupId,
 } from "./monitoring";
 import {
   deleteToTrash,
@@ -157,6 +163,25 @@ const REVIEW_ACTION_TESTID: Record<ReviewAction, string> = {
   retry: "retry",
   edit: "open",
   done: "review",
+};
+
+function albumCount(count: number): string {
+  return count === 1 ? "1 album" : `${count} albums`;
+}
+
+/** The bulk action as a question's subject and as its confirm button. */
+const BULK_PHRASE: Record<BulkReviewAction, (albums: string) => string> = {
+  retry: (albums) => `Retry ${albums}`,
+  done: (albums) => `Mark ${albums} done`,
+  unofficial: (albums) => `Mark ${albums} as unofficial`,
+};
+
+/** What the confirm promises; each sentence is what the action's handler really does. */
+const BULK_EFFECT: Record<BulkReviewAction, string> = {
+  retry: "Each album is queued and tagged again at the next background pass. Nothing is written now.",
+  done: "Each review closes and the album leaves this list. No files change.",
+  unofficial:
+    "Background tagging leaves each album alone from now on. No files change, and Remove mark takes it off one album later.",
 };
 
 type MonitoringTab = "overview" | "releases" | "logs";
@@ -453,6 +478,21 @@ export function MonitoringView({
   const [releaseFilter, setReleaseFilter] = React.useState<ReleaseHealthStatus | "all">("all");
   const [releaseQuery, setReleaseQuery] = React.useState("");
   const [releaseLimit, setReleaseLimit] = React.useState(RELEASE_PAGE);
+  /** Narrows Needs review only; `showReleases` resets it whenever the status changes. */
+  const [reviewGroup, setReviewGroup] = React.useState<ReviewGroupId | "all">("all");
+  /** The bulk confirm reads the filters live, so it always counts what it would act on. */
+  const [confirmingBulk, setConfirmingBulk] = React.useState(false);
+  const [bulkProgress, setBulkProgress] = React.useState<{ done: number; total: number } | null>(null);
+  /** State lags a double click by a render; this does not. */
+  const bulkRunning = React.useRef(false);
+  const bulkOpener = React.useRef<HTMLButtonElement>(null);
+  const bulkConfirm = React.useRef<HTMLButtonElement>(null);
+  const allReasons = React.useRef<HTMLButtonElement>(null);
+  /**
+   * Set when the confirm closes; the opener takes focus back once it is enabled
+   * again, or All reasons does when the run emptied the group and the opener went with it.
+   */
+  const refocusOpener = React.useRef(false);
   const [expandedRun, setExpandedRun] = React.useState<string | null>(null);
   const [logLevel, setLogLevel] = React.useState<LogLevel | "all">("all");
   const [logQuery, setLogQuery] = React.useState("");
@@ -741,14 +781,48 @@ export function MonitoringView({
         : `Mark removed from ${albumNameOf(path)}.`;
     });
 
+  /** One group's bulk action on every album the filters match, paged out or not. */
+  const handleBulk = async (action: BulkReviewAction, paths: string[]) => {
+    if (bulkRunning.current) return;
+    bulkRunning.current = true;
+    refocusOpener.current = true;
+    setConfirmingBulk(false);
+    setBusy(true);
+    setNotice(null);
+    setBulkProgress({ done: 0, total: paths.length });
+    const act = {
+      retry: retryRelease,
+      done: markReviewed,
+      unofficial: (path: string) => markRelease(path, "unofficial"),
+    }[action];
+    try {
+      const outcome = await actOnReleases(paths, async (path) => {
+        try {
+          await act(path);
+        } finally {
+          setBulkProgress((progress) => progress && { ...progress, done: progress.done + 1 });
+        }
+      });
+      if (action === "retry") outcome.succeeded.forEach((path) => evidenceCache.current.delete(path));
+      setNotice({ message: describeBulkOutcome(action, outcome), failed: outcome.failed.length > 0 });
+      await refresh();
+    } finally {
+      bulkRunning.current = false;
+      setBulkProgress(null);
+      setBusy(false);
+    }
+  };
+
   const runs = status?.recentRuns ?? [];
   const running = status?.running ?? [];
   const facets = React.useMemo(() => facetCounts(releases), [releases]);
   const facetTotal = releases.length;
 
+  const groupCounts = React.useMemo(() => reviewGroupCounts(releases), [releases]);
+  const chosenGroup = groupCounts.find(({ group }) => group.id === reviewGroup)?.group ?? null;
   const shownReleases = React.useMemo(
-    () => filterReleases(releases, releaseFilter, releaseQuery),
-    [releases, releaseFilter, releaseQuery],
+    () => filterReleases(releases, releaseFilter, releaseQuery, reviewGroup),
+    [releases, releaseFilter, releaseQuery, reviewGroup],
   );
   const visibleReleases = shownReleases.slice(0, releaseLimit);
   const releaseActions = Boolean(
@@ -767,11 +841,46 @@ export function MonitoringView({
   const filtersActive = releaseFilter !== "all" || releaseQuery.trim() !== "";
   const zone = React.useMemo(browserZone, []);
 
+  /**
+   * The one way the list changes what it is narrowed to. A reason group only
+   * exists inside Needs review, so any other status starts at all reasons.
+   */
+  const showReleases = (next: ReleaseHealthStatus | "all", group: ReviewGroupId | "all" = "all") => {
+    setReleaseFilter(next);
+    setReviewGroup(group);
+    setReleaseLimit(RELEASE_PAGE);
+    setConfirmingBulk(false);
+  };
+
+  // A refresh that empties the chosen group drops it, rather than leaving an
+  // invisible filter that would narrow the list again if the group came back.
+  React.useEffect(() => {
+    if (reviewGroup !== "all" && !chosenGroup) {
+      setReviewGroup("all");
+      setConfirmingBulk(false);
+    }
+  }, [reviewGroup, chosenGroup]);
+
+  React.useEffect(() => {
+    if (confirmingBulk) bulkConfirm.current?.focus();
+    else if (refocusOpener.current && !busy) {
+      refocusOpener.current = false;
+      (bulkOpener.current ?? allReasons.current)?.focus();
+    }
+  }, [confirmingBulk, busy]);
+
+  const cancelBulk = () => {
+    refocusOpener.current = true;
+    setConfirmingBulk(false);
+  };
+
+  const hiddenMatches = shownReleases.length - visibleReleases.length;
+  const bulkPhrase = chosenGroup && BULK_PHRASE[chosenGroup.bulk](albumCount(shownReleases.length));
+
   /** A tile that opens the list it counts. */
   const openFacet = (status: ReleaseHealthStatus) => {
-    setReleaseFilter(status);
+    showReleases(status);
     setReleaseQuery("");
-    setReleaseLimit(RELEASE_PAGE);
     setTab("releases");
   };
 
@@ -1105,10 +1214,7 @@ export function MonitoringView({
                   className={`sr-facet${releaseFilter === "all" ? " is-active" : ""}`}
                   aria-pressed={releaseFilter === "all"}
                   data-testid="release-filter-all"
-                  onClick={() => {
-                    setReleaseFilter("all");
-                    setReleaseLimit(RELEASE_PAGE);
-                  }}
+                  onClick={() => showReleases("all")}
                 >
                   All <span className="sr-facet__count">{facetTotal}</span>
                 </button>
@@ -1119,10 +1225,7 @@ export function MonitoringView({
                     className={`sr-facet${releaseFilter === facet.status ? " is-active" : ""}`}
                     aria-pressed={releaseFilter === facet.status}
                     data-testid={`release-filter-${facet.status}`}
-                    onClick={() => {
-                      setReleaseFilter(facet.status);
-                      setReleaseLimit(RELEASE_PAGE);
-                    }}
+                    onClick={() => showReleases(facet.status)}
                   >
                     {facet.label} <span className="sr-facet__count">{facet.count}</span>
                   </button>
@@ -1149,15 +1252,107 @@ export function MonitoringView({
                   className="sr-btn"
                   data-testid="release-clear"
                   onClick={() => {
-                    setReleaseFilter("all");
+                    showReleases("all");
                     setReleaseQuery("");
-                    setReleaseLimit(RELEASE_PAGE);
                   }}
                 >
                   Clear filters
                 </button>
               )}
             </div>
+
+            {releaseFilter === "needs_review" && groupCounts.length > 0 && (
+              <div className="sr-review-scope" data-testid="review-scope">
+                <div className="sr-facets" role="group" aria-label="Filter Needs review by reason">
+                  <button
+                    ref={allReasons}
+                    type="button"
+                    className={`sr-facet${reviewGroup === "all" ? " is-active" : ""}`}
+                    aria-pressed={reviewGroup === "all"}
+                    data-testid="review-group-all"
+                    onClick={() => showReleases("needs_review")}
+                  >
+                    All reasons{" "}
+                    <span className="sr-facet__count">
+                      {groupCounts.reduce((total, { count }) => total + count, 0)}
+                    </span>
+                  </button>
+                  {groupCounts.map(({ group, count }) => (
+                    <button
+                      key={group.id}
+                      type="button"
+                      className={`sr-facet${reviewGroup === group.id ? " is-active" : ""}`}
+                      aria-pressed={reviewGroup === group.id}
+                      data-testid={`review-group-${group.id}`}
+                      onClick={() => showReleases("needs_review", group.id)}
+                    >
+                      {group.title} <span className="sr-facet__count">{count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {chosenGroup && (
+                  <div className="sr-review-brief" data-testid="review-group-brief">
+                    <div className="sr-review-brief__text">
+                      <p>{chosenGroup.summary}</p>
+                      <p className="sr-review-brief__advice">{chosenGroup.advice}</p>
+                    </div>
+                    <button
+                      ref={bulkOpener}
+                      type="button"
+                      className="sr-btn"
+                      data-testid="review-bulk"
+                      aria-expanded={confirmingBulk}
+                      disabled={busy || confirmingBulk || shownReleases.length === 0}
+                      onClick={() => setConfirmingBulk(true)}
+                    >
+                      {bulkProgress
+                        ? `Working… ${bulkProgress.done} of ${bulkProgress.total}`
+                        : `${BULK_ACTION_LABEL[chosenGroup.bulk]} (${albumCount(shownReleases.length)})`}
+                    </button>
+                    {confirmingBulk && (
+                      <div
+                        className="sr-review-confirm"
+                        role="dialog"
+                        aria-modal="false"
+                        aria-labelledby="review-bulk-title"
+                        data-testid="review-bulk-confirm"
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") cancelBulk();
+                        }}
+                      >
+                        <p className="sr-review-confirm__title" id="review-bulk-title">
+                          {bulkPhrase}?
+                        </p>
+                        <p>
+                          {BULK_EFFECT[chosenGroup.bulk]}
+                          {releaseQuery.trim() !== "" &&
+                            ` Only albums whose path contains “${releaseQuery.trim()}” are included.`}
+                          {hiddenMatches > 0 &&
+                            ` ${hiddenMatches} not shown on this page ${hiddenMatches === 1 ? "is" : "are"} included too.`}
+                        </p>
+                        <div className="sr-review-confirm__actions">
+                          <button
+                            ref={bulkConfirm}
+                            type="button"
+                            className="sr-btn sr-btn--primary"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleBulk(chosenGroup.bulk, shownReleases.map((release) => release.path))
+                            }
+                          >
+                            {bulkPhrase}
+                          </button>
+                          <button type="button" className="sr-btn" onClick={cancelBulk}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <p className="sr-field__static" data-testid="release-count">
               Showing {visibleReleases.length} of {shownReleases.length}

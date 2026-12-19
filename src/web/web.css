@@ -929,6 +929,48 @@
   color: var(--sr-primary-text);
 }
 
+/* Needs review's reasons: indented under the facet row and ruled in the active
+   facet's own border colour, so they read as that facet's children. */
+.sr-review-scope {
+  display: grid;
+  gap: var(--sr-space-10);
+  margin: 0 0 var(--sr-space-10) var(--sr-space-12);
+  padding-left: var(--sr-space-12);
+  border-left: 2px solid var(--sr-primary);
+}
+/* Group titles are sentences; a chip wraps rather than overflowing a phone. */
+.sr-review-scope .sr-facet { max-width: 100%; text-align: left; }
+/* What the group means and the one action it allows, side by side. */
+.sr-review-brief {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sr-space-6) var(--sr-space-12);
+}
+.sr-review-brief__text {
+  display: grid;
+  flex: 1 1 28rem;
+  gap: var(--sr-space-2);
+  min-width: 0;
+  font-size: var(--sr-fs-sm);
+  line-height: var(--sr-lh-base);
+}
+.sr-review-brief__text p { margin: 0; color: var(--sr-text); }
+.sr-review-brief__text .sr-review-brief__advice { color: var(--sr-text-muted); }
+.sr-review-brief > .sr-btn { flex: none; max-width: 100%; white-space: normal; }
+.sr-review-confirm {
+  display: grid;
+  flex: 1 1 100%;
+  gap: var(--sr-space-6);
+  padding-top: var(--sr-space-10);
+  border-top: 1px solid var(--sr-border);
+  font-size: var(--sr-fs-sm);
+  line-height: var(--sr-lh-base);
+}
+.sr-review-confirm p { margin: 0; }
+.sr-review-confirm__title { font-size: var(--sr-fs-body); font-weight: var(--sr-fw-semibold); }
+.sr-review-confirm__actions { display: flex; flex-wrap: wrap; gap: var(--sr-space-6); }
+
 /* A proportion, not two numbers to divide. */
 .sr-progress {
   display: inline-flex;
