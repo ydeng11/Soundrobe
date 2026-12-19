@@ -245,7 +245,7 @@ async fn download_artwork_at(
     remote: &RemoteArtworkClient,
     queue: &WriteQueue,
 ) -> std::io::Result<Option<ArtworkDownload>> {
-    let Some((bytes, source, destination)) = (async {
+    let Some((bytes, source, destination, in_place)) = (async {
         if !album_path.exists() {
             return None;
         }
@@ -257,28 +257,34 @@ async fn download_artwork_at(
         // stays and the function returns None.
         let suppressed = kind == ArtworkKind::Album && is_cover_suppressed(album_path);
 
+        let destination = if kind == ArtworkKind::Album {
+            album_path.join("cover.jpg")
+        } else {
+            album_path.parent()?.join("artist.jpg")
+        };
         let local = if suppressed {
             None
         } else {
             let local_album = album_path.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                read_local_artwork(kind, &local_album).and_then(|bytes| {
-                    normalize_jpeg(&bytes, 1000, 90).map(|bytes| RemoteImage {
-                        source: "local",
-                        bytes,
-                        mime: "image/jpeg".to_string(),
-                        url: String::new(),
-                    })
-                })
-            })
-            .await
-            .ok()
-            .flatten()
+            tokio::task::spawn_blocking(move || read_local_artwork(kind, &local_album))
+                .await
+                .ok()
+                .flatten()
         };
 
-        let resolved = if let Some(image) = local {
+        // Local artwork that already is the destination needs no write:
+        // re-encoding the file over itself would only lose quality.
+        let mut in_place = false;
+        let resolved = if let Some((local_path, bytes)) = local {
             // Local artwork found — skip metadata and remote providers entirely.
-            image
+            in_place = crate::commands::mutations::is_same_file(&local_path, &destination)
+                .unwrap_or(false);
+            RemoteImage {
+                source: "local",
+                bytes,
+                mime: "image/jpeg".to_string(),
+                url: String::new(),
+            }
         } else {
             // No local artwork — try remote providers, which need track metadata.
             let album_path_owned = album_path.to_path_buf();
@@ -312,27 +318,18 @@ async fn download_artwork_at(
             }
         };
         let source = resolved.source;
-        let bytes = tokio::task::spawn_blocking(move || {
-            let first = if source == "local" {
-                resolved.bytes
-            } else {
-                normalize_jpeg(&resolved.bytes, 1000, 90)?
-            };
-            normalize_jpeg(&first, 1000, 90)
-        })
-        .await
-        .ok()??;
-        let destination = if kind == ArtworkKind::Album {
-            album_path.join("cover.jpg")
-        } else {
-            album_path.parent()?.join("artist.jpg")
-        };
-        Some((bytes, source, destination))
+        let bytes = tokio::task::spawn_blocking(move || normalize_jpeg(&resolved.bytes, 1000, 90))
+            .await
+            .ok()??;
+        Some((bytes, source, destination, in_place))
     })
     .await
     else {
         return Ok(None);
     };
+    if in_place {
+        return Ok(Some((bytes, source, destination)));
+    }
     let destination_for_write = destination.clone();
     let bytes_for_write = bytes.clone();
     let album_for_suppression = album_path.to_path_buf();
@@ -363,7 +360,18 @@ async fn download_artwork_at(
                             "Cover remains removed: suppression changed during lookup".into(),
                         ));
                     }
-                    fs::write(&destination_for_write, bytes_for_write)?;
+                    // Write whole or not at all: a sibling, then a rename.
+                    let staged = crate::commands::mutations::sibling_temp_path(&destination_for_write);
+                    let replaced = fs::write(&staged, bytes_for_write).and_then(|()| {
+                        crate::commands::mutations::replace_file_atomic(
+                            &staged,
+                            &destination_for_write,
+                        )
+                    });
+                    if replaced.is_err() {
+                        let _ = fs::remove_file(&staged);
+                    }
+                    replaced?;
                     if kind == ArtworkKind::Album && !journaled {
                         clear_cover_suppression(&album_for_suppression)?;
                     }
@@ -463,16 +471,16 @@ fn read_first_track_metadata(album_path: &Path) -> Option<CoverMetadata> {
     None
 }
 
-fn read_local_artwork(kind: ArtworkKind, album_path: &Path) -> Option<Vec<u8>> {
+/// The local artwork file and its bytes.
+fn read_local_artwork(kind: ArtworkKind, album_path: &Path) -> Option<(PathBuf, Vec<u8>)> {
+    let read = |path: PathBuf| fs::read(&path).ok().map(|bytes| (path, bytes));
     match kind {
         // Suppression is checked in the caller (download_artwork_at / download_album_artwork_at)
         // — read_local_artwork is a pure file reader, not a policy decision.
-        ArtworkKind::Album => fs::read(find_external_cover(album_path)?).ok(),
+        ArtworkKind::Album => read(find_external_cover(album_path)?),
         ArtworkKind::Artist => {
             let parent = album_path.parent()?;
-            fs::read(parent.join("artist.jpg"))
-                .or_else(|_| fs::read(parent.join("artist.png")))
-                .ok()
+            read(parent.join("artist.jpg")).or_else(|| read(parent.join("artist.png")))
         }
     }
 }
@@ -1218,6 +1226,51 @@ mod tests {
             "auto-tag must replace a prewarmed missing-cover cache entry"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Downloading a cover when the album's own cover.jpg is the best source
+    /// must not re-encode it over itself: every press would lose JPEG quality.
+    #[tokio::test]
+    async fn download_leaves_an_existing_cover_jpg_untouched() {
+        let album = root();
+        let cover = album.join("cover.jpg");
+        let original = normalize_jpeg(&png(1500, 500), 2000, 95).unwrap();
+        fs::write(&cover, &original).unwrap();
+        let providers = ProviderState::new();
+        let remote = RemoteArtworkClient::new(providers.http(), None, None);
+
+        let (bytes, source, path) = download_album_artwork_at(&album, &remote, &WriteQueue::default())
+            .await
+            .unwrap()
+            .expect("local cover resolves");
+
+        assert_eq!((source, path), ("local", cover.clone()));
+        assert!(!bytes.is_empty());
+        assert_eq!(fs::read(&cover).unwrap(), original);
+        fs::remove_dir_all(album).unwrap();
+    }
+
+    /// A cover made from another local image is written whole or not at all.
+    #[tokio::test]
+    async fn download_writes_a_new_cover_jpg_without_leftovers() {
+        let album = root();
+        fs::write(album.join("front.png"), png(40, 40)).unwrap();
+        let providers = ProviderState::new();
+        let remote = RemoteArtworkClient::new(providers.http(), None, None);
+
+        let (bytes, _, path) = download_album_artwork_at(&album, &remote, &WriteQueue::default())
+            .await
+            .unwrap()
+            .expect("local front resolves");
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut names = fs::read_dir(&album)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["cover.jpg", "front.png"]);
+        fs::remove_dir_all(album).unwrap();
     }
 
     #[test]

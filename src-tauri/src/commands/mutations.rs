@@ -765,27 +765,28 @@ pub(crate) async fn rename_track_queued(
 /// another track. A destination that is the source itself, as a case-only
 /// rename on a case-insensitive volume is, may proceed.
 fn refuse_rename_onto_other_file(source: &Path, destination: &Path) -> std::io::Result<()> {
-    let Ok(existing) = std::fs::symlink_metadata(destination) else {
-        return Ok(());
-    };
-    #[cfg(unix)]
-    let same_file = {
-        use std::os::unix::fs::MetadataExt;
-        let source = std::fs::symlink_metadata(source)?;
-        (source.dev(), source.ino()) == (existing.dev(), existing.ino())
-    };
-    #[cfg(not(unix))]
-    let same_file = {
-        let _ = existing;
-        fs::canonicalize(source)? == fs::canonicalize(destination)?
-    };
-    if same_file {
+    if std::fs::symlink_metadata(destination).is_err() || is_same_file(source, destination)? {
         return Ok(());
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
         format!("rename target already exists: {}", destination.display()),
     ))
+}
+
+/// Whether two existing paths name one file, including two spellings of a
+/// name on a case-insensitive volume.
+pub(crate) fn is_same_file(left: &Path, right: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (left, right) = (std::fs::symlink_metadata(left)?, std::fs::symlink_metadata(right)?);
+        Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(std::fs::canonicalize(left)? == std::fs::canonicalize(right)?)
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -5136,7 +5137,7 @@ fn write_loaded_file_data(bytes: &[u8], destination: &Path) -> std::io::Result<(
 ///   copies the result once to a sibling temp on the remote filesystem and
 ///   renames it over the original, reducing SMB traffic from (3 writes +
 ///   2 reads) to (1 read + 1 write).
-fn sibling_temp_path(path: &Path) -> PathBuf {
+pub(crate) fn sibling_temp_path(path: &Path) -> PathBuf {
     let is_remote = on_different_filesystem(path);
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
