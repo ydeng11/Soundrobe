@@ -2109,6 +2109,79 @@ fn valid_flac_vorbis_comments(data: &[u8]) -> bool {
     remaining.is_empty()
 }
 
+/// Refuse a rewrite that would silently drop a comment: Lofty discards, on
+/// read, any comment with an invalid key or a value that is not UTF-8.
+fn refuse_comments_lofty_drops(comment_block: &[u8]) -> Result<(), ApiError> {
+    fn take<'a>(data: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+        let (head, tail) = data.split_at_checked(len)?;
+        *data = tail;
+        Some(head)
+    }
+    fn take_len(data: &mut &[u8]) -> Option<usize> {
+        Some(u32::from_le_bytes(take(data, 4)?.try_into().ok()?) as usize)
+    }
+    let mut data = comment_block;
+    let Some(count) = take_len(&mut data)
+        .and_then(|vendor_len| take(&mut data, vendor_len))
+        .and_then(|_| take_len(&mut data))
+    else {
+        return Ok(());
+    };
+    for _ in 0..count {
+        let Some(item) = take_len(&mut data).and_then(|len| take(&mut data, len)) else {
+            return Ok(());
+        };
+        let Some(separator) = item.iter().position(|byte| *byte == b'=') else {
+            continue;
+        };
+        let (key, value) = (&item[..separator], &item[separator + 1..]);
+        if !key.iter().all(|byte| (b' '..=b'}').contains(byte)) || std::str::from_utf8(value).is_err()
+        {
+            return Err(ApiError::MediaSafety(format!(
+                "tag {} is not UTF-8 text and saving would delete it",
+                String::from_utf8_lossy(key)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_flac_comments_lofty_drops(bytes: &[u8]) -> Result<(), ApiError> {
+    let Some(marker) = bytes.windows(4).position(|window| window == b"fLaC") else {
+        return Ok(());
+    };
+    let mut offset = marker + 4;
+    while let Some(header) = bytes.get(offset..offset + 4) {
+        let length =
+            (usize::from(header[1]) << 16) | (usize::from(header[2]) << 8) | usize::from(header[3]);
+        let Some(data) = bytes.get(offset + 4..offset + 4 + length) else {
+            break;
+        };
+        if header[0] & 0x7f == 4 {
+            refuse_comments_lofty_drops(data)?;
+        }
+        if header[0] & 0x80 != 0 {
+            break;
+        }
+        offset += 4 + length;
+    }
+    Ok(())
+}
+
+fn refuse_ogg_comments_lofty_drops(bytes: &[u8]) -> Result<(), ApiError> {
+    let Some(packet) = ogg_audio_packet_ranges(bytes, 0)
+        .and_then(|packets| packets.into_iter().nth(1))
+        .map(|ranges| ranges.into_iter().flat_map(|range| bytes[range].iter().copied()))
+        .map(Vec::from_iter)
+    else {
+        return Ok(());
+    };
+    match packet.strip_prefix(b"\x03vorbis").or_else(|| packet.strip_prefix(b"OpusTags")) {
+        Some(comments) => refuse_comments_lofty_drops(comments),
+        None => Ok(()),
+    }
+}
+
 fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
     let [a, b, c, d]: [u8; 4] = bytes.try_into().ok()?;
     if [a, b, c, d].iter().any(|byte| byte & 0x80 != 0) {
@@ -2400,6 +2473,7 @@ fn rewrite_flac_atomic(
     let original = fs::read(path)?;
     let (prepared, repairs) = prepare_flac_source(&original)
         .ok_or_else(|| ApiError::MediaSafety("invalid FLAC metadata boundary".to_string()))?;
+    refuse_flac_comments_lofty_drops(&prepared)?;
     let payload = flac_audio_payload(&prepared).ok_or_else(|| {
         ApiError::MediaSafety("invalid prepared FLAC metadata boundary".to_string())
     })?;
@@ -2452,6 +2526,7 @@ fn write_ogg_comments_atomic(
     let original = fs::read(path)?;
     let original_audio = ogg_audio_packet_ranges(&original, header_packets)
         .ok_or_else(|| ApiError::MediaSafety("invalid OGG packet structure".to_string()))?;
+    refuse_ogg_comments_lofty_drops(&original)?;
     let temporary = sibling_temp_path(path);
     let result = (|| {
         write_loaded_file_data(&original, &temporary)?;
@@ -2835,6 +2910,7 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let original_bytes = fs::read(path)?;
     let original_audio = ogg_audio_packet_ranges(&original_bytes, header_packets)
         .ok_or_else(|| ApiError::MediaSafety("invalid OGG packet structure".to_string()))?;
+    refuse_ogg_comments_lofty_drops(&original_bytes)?;
     let before = read_track_metadata(path)?;
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -2895,6 +2971,7 @@ pub fn write_flac_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOu
     let original_bytes = fs::read(path)?;
     let (prepared, repairs) = prepare_flac_source(&original_bytes)
         .ok_or_else(|| ApiError::MediaSafety("invalid FLAC metadata boundary".to_string()))?;
+    refuse_flac_comments_lofty_drops(&prepared)?;
     let original_payload = flac_audio_payload(&prepared)
         .ok_or_else(|| ApiError::MediaSafety("invalid prepared FLAC boundary".to_string()))?;
     let original_audio_offset = prepared.len() - original_payload.len();
@@ -7780,6 +7857,77 @@ mod tests {
                 1,
                 "{name}: no temp file left"
             );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Append one raw `KEY=VALUE` item to an encoded Vorbis comment block.
+    fn with_raw_vorbis_item(block: &[u8], item: &[u8]) -> Vec<u8> {
+        let vendor_end = 4 + u32::from_le_bytes(block[..4].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(block[vendor_end..vendor_end + 4].try_into().unwrap());
+        let mut data = block[..vendor_end].to_vec();
+        data.extend_from_slice(&(count + 1).to_le_bytes());
+        data.extend_from_slice(&block[vendor_end + 4..]);
+        data.extend_from_slice(&(item.len() as u32).to_le_bytes());
+        data.extend_from_slice(item);
+        data
+    }
+
+    /// Lofty discards a comment whose value is not UTF-8, so any edit would
+    /// write the file without it. The writers must refuse instead.
+    #[test]
+    fn flac_edit_refuses_to_drop_a_non_utf8_comment() {
+        let (root, path) = copy_to_temp(&writer_fixture("padded.flac"), "latin1.flac");
+        let layout = read_flac_prefix_layout(&path).unwrap().unwrap();
+        let block = &layout
+            .blocks
+            .iter()
+            .find(|block| block.block_type == 4)
+            .unwrap()
+            .data;
+        let seeded = with_raw_vorbis_item(block, b"LABEL=Caf\xe9 Records");
+        let prefix = rebuild_flac_prefix(&layout, &seeded).unwrap();
+        commit_flac_metadata_prefix(&path, &layout.prefix, &prefix, layout.file_len, |_| Ok(()))
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        let error = write_flac_atomic(&path, &patch).unwrap_err();
+        assert!(error.to_string().contains("LABEL"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let mood = [ExtraTagUpdate {
+            key: "MOOD".to_string(),
+            value: "Calm".to_string(),
+        }];
+        assert!(write_flac_extra_tags_atomic(&path, &mood).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ogg_edit_refuses_to_drop_a_non_utf8_comment() {
+        for name in ["vorbis.ogg", "opus.opus"] {
+            let (root, path) = copy_ogg_fixture(name);
+            let mood = [ExtraTagUpdate {
+                key: "LABEL".to_string(),
+                value: "Cafe Records".to_string(),
+            }];
+            write_extra_tags_dispatch(&path, &mood).unwrap();
+            let mut bytes = fs::read(&path).unwrap();
+            let at = bytes
+                .windows(12)
+                .position(|window| window == b"Cafe Records")
+                .unwrap();
+            bytes[at + 3] = 0xe9;
+            fs::write(&path, &bytes).unwrap();
+
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+            let error = write_ogg_atomic(&path, &patch).unwrap_err();
+            assert!(error.to_string().contains("LABEL"), "{name}: {error}");
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
             fs::remove_dir_all(root).unwrap();
         }
     }
