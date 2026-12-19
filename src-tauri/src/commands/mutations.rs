@@ -1764,6 +1764,19 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
             tag.insert(frame);
             continue;
         }
+        if let Some(comment) = description
+            .get(..5)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("COMM:"))
+            .map(|_| &description[5..])
+        {
+            tag.insert(Frame::Comment(lofty::id3::v2::CommentFrame::new(
+                TextEncoding::UTF8,
+                *b"XXX",
+                comment.to_string(),
+                values.join("\0"),
+            )));
+            continue;
+        }
         let content = if plural_tags::canonical_txxx(&description).is_some() {
             stored_lists
                 .iter()
@@ -10152,6 +10165,102 @@ mod tests {
         expected.sort();
         actual.sort();
         assert_eq!(actual, expected);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A comment frame with a description is not always player data: taggers
+    /// write "ID3v1 Comment" and the like for the user. Only iTunes' machine
+    /// comments stay out of More tags; a user's described comment shows,
+    /// survives an unrelated save, and can be edited or deleted.
+    #[test]
+    fn more_tags_show_and_keep_a_user_described_comment() {
+        use lofty::id3::v2::CommentFrame;
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.remove_comment();
+        for (description, content) in [
+            ("", "User comment"),
+            ("iTunNORM", " 00000A12 00000B34"),
+            ("iTunes_CDDB_IDs", "12+ABCDEF"),
+            ("ID3v1 Comment", "Ripped from CD"),
+        ] {
+            tag.insert(Frame::Comment(CommentFrame::new(
+                TextEncoding::Latin1,
+                *b"eng",
+                description,
+                content,
+            )));
+        }
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        let rows = |path: &Path| {
+            crate::commands::tracks::read_extra_tags(path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate {
+                    key: row.key,
+                    value: row.value,
+                })
+                .collect::<Vec<_>>()
+        };
+        let comments = |path: &Path| {
+            let mut comments = read_id3v2(path)
+                .unwrap()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::Comment(frame) => {
+                        Some(format!("{}={}", frame.description, frame.content))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            comments.sort();
+            comments
+        };
+        let keys = rows(&path).into_iter().map(|row| row.key).collect::<Vec<_>>();
+        assert!(keys.iter().any(|key| key.contains("ID3v1 Comment")), "{keys:?}");
+        assert!(!keys.iter().any(|key| key.contains("iTun")), "{keys:?}");
+
+        let mut edited = rows(&path);
+        edited.push(ExtraTagUpdate {
+            key: "MOOD".into(),
+            value: "Calm".into(),
+        });
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+        assert_eq!(
+            comments(&path),
+            [
+                "=User comment",
+                "ID3v1 Comment=Ripped from CD",
+                "iTunNORM= 00000A12 00000B34",
+                "iTunes_CDDB_IDs=12+ABCDEF",
+            ],
+            "unrelated save"
+        );
+
+        let described = rows(&path)
+            .into_iter()
+            .find(|row| row.key.contains("ID3v1 Comment"))
+            .unwrap()
+            .key;
+        let mut edited = rows(&path);
+        edited
+            .iter_mut()
+            .filter(|row| row.key == described)
+            .for_each(|row| row.value = "Vinyl rip".into());
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+        assert!(comments(&path).contains(&"ID3v1 Comment=Vinyl rip".to_string()));
+
+        let mut edited = rows(&path);
+        edited.retain(|row| row.key != described);
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+        assert_eq!(
+            comments(&path),
+            [
+                "=User comment",
+                "iTunNORM= 00000A12 00000B34",
+                "iTunes_CDDB_IDs=12+ABCDEF",
+            ],
+            "deleted row"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
