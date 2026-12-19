@@ -3796,6 +3796,10 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     }
     apply_vorbis_album_artists(tag, patch);
     apply_vorbis_string(tag, "DATE", &patch.year);
+    let track_patches = [&patch.track_number, &patch.track_total];
+    split_vorbis_number_pair(tag, "TRACKNUMBER", "TRACKTOTAL", track_patches);
+    let disc_patches = [&patch.disc_number, &patch.disc_total];
+    split_vorbis_number_pair(tag, "DISCNUMBER", "DISCTOTAL", disc_patches);
     apply_vorbis_number(tag, "TRACKNUMBER", &patch.track_number);
     apply_vorbis_number(tag, "TRACKTOTAL", &patch.track_total);
     apply_vorbis_number(tag, "DISCNUMBER", &patch.disc_number);
@@ -3869,6 +3873,34 @@ fn apply_vorbis_list(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Pa
                 tag.push(key.to_string(), value);
             }
         }
+    }
+}
+
+/// Writers read numbers as stored, so a "3/12" arrives whole. When the edit
+/// changes the number or its total, split the pair first as Lofty's reader
+/// does, so the half the edit leaves alone survives. A total already stored
+/// on its own wins over the one inside the pair.
+fn split_vorbis_number_pair(
+    tag: &mut lofty::ogg::VorbisComments,
+    number_key: &str,
+    total_key: &str,
+    patches: [&Patch<u32>; 2],
+) {
+    if patches.iter().all(|patch| matches!(patch, Patch::Omitted)) {
+        return;
+    }
+    let Some((number, total)) = tag
+        .get(number_key)
+        .and_then(|value| value.split_once('/'))
+        .map(|(number, total)| (number.parse::<u32>(), total.parse::<u32>()))
+    else {
+        return;
+    };
+    if let (Ok(total), None) = (total, tag.get(total_key)) {
+        tag.insert(total_key.to_string(), total.to_string());
+    }
+    if let Ok(number) = number {
+        tag.insert(number_key.to_string(), number.to_string());
     }
 }
 
@@ -8097,6 +8129,105 @@ mod tests {
             write_extra_tags_dispatch(&path, &mood).unwrap();
             assert_eq!(raw_numbers(&path), [true, true, false], "{name}: extra tags");
             fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// The editor sends a track or disc number without its total. On a file
+    /// that stores "3/12", changing the number must keep the total 12, and
+    /// changing only the total must reach the file; a pair the edit does not
+    /// touch stays as stored.
+    #[test]
+    fn vorbis_number_and_total_edits_split_a_stored_pair() {
+        let stored_numbers = |path: &Path| {
+            let comments = if path.extension().is_some_and(|ext| ext == "flac") {
+                read_flac(path).unwrap().vorbis_comments().cloned().unwrap()
+            } else if path.extension().is_some_and(|ext| ext == "opus") {
+                let mut file = File::open(path).unwrap();
+                OpusFile::read_from(&mut file, vorbis_writer_parse_options())
+                    .unwrap()
+                    .vorbis_comments()
+                    .clone()
+            } else {
+                let mut file = File::open(path).unwrap();
+                VorbisFile::read_from(&mut file, vorbis_writer_parse_options())
+                    .unwrap()
+                    .vorbis_comments()
+                    .clone()
+            };
+            let mut numbers = comments
+                .items()
+                .filter(|(key, _)| key.contains("NUMBER") || key.contains("TOTAL"))
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>();
+            numbers.sort();
+            numbers
+        };
+        let cases = [
+            (
+                serde_json::json!({"trackNumber": 4}),
+                ["DISCNUMBER=1/2", "TRACKNUMBER=4", "TRACKTOTAL=12"].as_slice(),
+                (4, 12, 1, 2),
+            ),
+            (
+                serde_json::json!({"trackTotal": 13}),
+                ["DISCNUMBER=1/2", "TRACKNUMBER=3", "TRACKTOTAL=13"].as_slice(),
+                (3, 13, 1, 2),
+            ),
+            (
+                serde_json::json!({"discTotal": 3}),
+                ["DISCNUMBER=1", "DISCTOTAL=3", "TRACKNUMBER=3/12"].as_slice(),
+                (3, 12, 1, 3),
+            ),
+        ];
+        for (fixture, name) in [
+            (writer_fixture("padded.flac"), "pair.flac"),
+            (writer_fixture("padded.flac"), "pair-rewrite.flac"),
+            (writer_fixture("vorbis.ogg"), "pair.ogg"),
+            (writer_fixture("opus.opus"), "pair.opus"),
+        ] {
+            for (patch, expected_stored, expected_read) in &cases {
+                let (root, path) = copy_to_temp(&fixture, name);
+                let seed = |comments: &mut lofty::ogg::VorbisComments| {
+                    for key in ["TRACKTOTAL", "DISCTOTAL", "TOTALTRACKS", "TOTALDISCS"] {
+                        comments.remove(key).for_each(drop);
+                    }
+                    comments.insert("TRACKNUMBER".into(), "3/12".into());
+                    comments.insert("DISCNUMBER".into(), "1/2".into());
+                };
+                if name.ends_with(".flac") {
+                    rewrite_flac_comments_at(&path, seed).unwrap();
+                } else {
+                    write_ogg_comments_atomic(&path, |comments| {
+                        seed(comments);
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                let mut patch = patch.clone();
+                if name == "pair-rewrite.flac" {
+                    // Too long for the padding: forces the FLAC full rewrite.
+                    patch["title"] = serde_json::json!("x".repeat(40_000));
+                }
+                let patch: TrackPatch = serde_json::from_value(patch).unwrap();
+
+                assert_eq!(
+                    write_track_dispatch(&path, &patch).unwrap(),
+                    TrackWriteOutcome::Replaced,
+                    "{name}: {patch:?}"
+                );
+                assert_eq!(stored_numbers(&path), *expected_stored, "{name}: {patch:?}");
+                let track = read_track_metadata(&path).unwrap();
+                let read = [
+                    track.track_number,
+                    track.track_total,
+                    track.disc_number,
+                    track.disc_total,
+                ];
+                let (number, total, disc, discs) = *expected_read;
+                let expected = [number, total, disc, discs].map(Some);
+                assert_eq!(read, expected, "{name}: {patch:?}");
+                fs::remove_dir_all(root).unwrap();
+            }
         }
     }
 
