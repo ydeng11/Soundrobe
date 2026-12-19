@@ -9271,6 +9271,35 @@ mod tests {
         assert_ne!(value["releases"][0]["status"], json!("needs_review"));
     }
 
+    // Reviews already open when a library is first served are the operator's
+    // unfinished work. The baseline must not hide them, and Retry must still
+    // re-tag the album even though automatic runs now leave it alone.
+    #[tokio::test]
+    async fn open_reviews_survive_the_library_baseline_and_retry_still_tags_them() {
+        let config = library_config("baseline-open-review");
+        let (worker, album) = held_ai_release(&config).await;
+        worker.mark_finished(&album, "needs_review", Some("ai_fallback"), None).unwrap();
+        let state = state_for(&config);
+        take_library_baselines(&state);
+        assert!(state.worker.existing_albums().unwrap().contains(&album));
+
+        let value = monitoring_releases(&state).await.unwrap();
+        let row = value["releases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == json!(album))
+            .cloned()
+            .unwrap();
+        assert_eq!(row["status"], json!("needs_review"), "{row}");
+        assert!(row.get("proposal").is_some(), "{row}");
+
+        assert_eq!(retry_release_at_next_pass(&state, &album).await.status(), StatusCode::OK);
+        assert_eq!(worker.pending_result().unwrap(), vec![album.clone()]);
+        assert!(start_pending_background_run(&state).is_ok());
+        assert!(start_background_run(&state, RunTrigger::Manual).is_err());
+    }
+
     // A mark is the operator's last word: a retry must not queue past it.
     #[tokio::test]
     async fn retrying_a_marked_release_is_refused() {
