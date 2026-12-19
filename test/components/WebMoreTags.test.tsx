@@ -9,6 +9,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { EXTRA_TAGS, STANDARD_FIELDS } from "../../src/web/tags";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
 import { MoreTagsDialog, type MoreTagsDialogProps } from "../../src/web/MoreTagsDialog";
 import { installDialogPolyfill } from "../helpers/dialog";
@@ -150,7 +152,7 @@ describe("MoreTagsDialog", () => {
     });
     await open([A, B], api);
     expect(screen.getByLabelText("ENCODER: EAC")).toBeTruthy();
-    expect(screen.getByLabelText("REPLAYGAIN_TRACK_GAIN: -6.1 dB")).toBeTruthy();
+    expect(screen.getByLabelText("ReplayGain track gain: -6.1 dB")).toBeTruthy();
     expect(screen.queryAllByLabelText(/^New /)).toEqual([]);
     expect(screen.queryByRole("region", { name: "Notes" })).toBeNull();
   });
@@ -195,5 +197,51 @@ describe("MoreTagsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     confirm.mockRestore();
+  });
+});
+
+describe("More tags: Add tag presets", () => {
+  const offeredKeys = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
+    return [...screen.getByRole("combobox").querySelectorAll("option")].map((option) => (option as HTMLOptionElement).value);
+  };
+
+  it("never offers a key the native writer drops as reserved or a standard field already covers", () => {
+    // The writer silently ignores reserved keys, so offering one would look saved and not be.
+    const source = readFileSync("src-tauri/src/commands/mutations.rs", "utf8");
+    const body = source.slice(source.indexOf("fn is_reserved_extra_key"));
+    const reserved = [...body.slice(0, body.indexOf("\n}\n")).matchAll(/"([A-Z][A-Z _]*)"/g)].map((m) => m[1].replace(/ /g, ""));
+    expect(reserved).toContain("DISCTOTAL");
+    const covered = ["COMMENT", "DESCRIPTION", "ARTISTS", "ALBUMARTISTS", "TCOM", "TPE4", "COMPILATION",
+      "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_ARTISTID", "DISCOGS_ARTIST_ID", "DISCOGS_RELEASE_ID"];
+    const keys = EXTRA_TAGS.map((spec) => spec.key);
+    for (const key of [...reserved, ...covered, ...STANDARD_FIELDS.map((spec) => spec.id)]) {
+      expect(keys).not.toContain(key.toUpperCase());
+    }
+  });
+
+  it("offers ID3 frames and no Vorbis-only keys for mp3 files", async () => {
+    await open([track("/m/a.mp3"), track("/m/b.wav")]);
+    const keys = offeredKeys();
+    expect(keys).toEqual(expect.arrayContaining(["TPUB", "TSRC", "TSOA", "LYRICIST", "BARCODE", "REPLAYGAIN_TRACK_GAIN"]));
+    expect(keys).not.toContain("DISCOGS_STYLE");
+    expect(keys).not.toContain("MUSICBRAINZ_RELEASEID");
+  });
+
+  it("offers Vorbis-style keys and no ID3 frames for flac files", async () => {
+    await open([A, B]);
+    const keys = offeredKeys();
+    expect(keys).toEqual(expect.arrayContaining(["DISCOGS_STYLE", "MUSICBRAINZ_RELEASEID", "LYRICIST", "CATALOGNUMBER"]));
+    for (const frame of ["TIT3", "TSRC", "TPUB", "TCOP", "TOLY", "TPE3", "TSST", "TSOA", "TSOP", "TSOT"]) {
+      expect(keys).not.toContain(frame);
+    }
+  });
+
+  it("offers only the keys every file can take when mp3 and flac are mixed", async () => {
+    await open([track("/m/a.mp3"), A]);
+    const keys = offeredKeys();
+    expect(keys).toContain("LYRICIST");
+    expect(keys).not.toContain("TPUB");
+    expect(keys).not.toContain("DISCOGS_STYLE");
   });
 });

@@ -137,8 +137,85 @@ export const STANDARD_FIELDS: readonly FieldSpec[] = [
   { id: "discogsArtistId", label: "Discogs artist", section: "Identifiers and other tags", list: false },
 ];
 
-/** Extra (non-standard) tags offered by "Add tag"; any other key can be typed. */
-export const EXTRA_PRESETS = ["LYRICIST", "ARRANGER", "LABEL", "GROUPING", "ISRC"] as const;
+export type ExtraGroup =
+  | "Credits" | "Release" | "Track" | "Sort order" | "MusicBrainz" | "Discogs" | "ReplayGain";
+
+/** Which files can carry the key: ID3 frame IDs live in mp3/wav, the rest in Vorbis-style tags. */
+export type ExtraFormats = "any" | "id3" | "vorbis";
+
+export interface ExtraTagSpec {
+  key: string;
+  label: string;
+  group: ExtraGroup;
+  formats: ExtraFormats;
+}
+
+/**
+ * Extra (non-standard) tags offered by "Add tag", mirroring the desktop editor's
+ * suggestions. Keys the standard fields already cover (COMMENT, ARTISTS, TCOM,
+ * MUSICBRAINZ_TRACKID, ...) and keys the native writer drops as reserved
+ * (DISCTOTAL, TOTALTRACKS, ...) are deliberately absent; any other key can be typed.
+ */
+export const EXTRA_TAGS: readonly ExtraTagSpec[] = [
+  { key: "LYRICIST", label: "Lyricist", group: "Credits", formats: "any" },
+  { key: "ARRANGER", label: "Arranger", group: "Credits", formats: "any" },
+  { key: "CONDUCTOR", label: "Conductor", group: "Credits", formats: "any" },
+  { key: "TPE3", label: "Conductor (ID3)", group: "Credits", formats: "id3" },
+  { key: "TOLY", label: "Original lyricist", group: "Credits", formats: "id3" },
+  { key: "LABEL", label: "Label", group: "Release", formats: "any" },
+  { key: "TPUB", label: "Publisher", group: "Release", formats: "id3" },
+  { key: "CATALOGNUMBER", label: "Catalog number", group: "Release", formats: "any" },
+  { key: "BARCODE", label: "Barcode", group: "Release", formats: "any" },
+  { key: "ASIN", label: "ASIN", group: "Release", formats: "any" },
+  { key: "RELEASETYPE", label: "Release type", group: "Release", formats: "any" },
+  { key: "MEDIA", label: "Media", group: "Release", formats: "any" },
+  { key: "LANGUAGE", label: "Language", group: "Release", formats: "any" },
+  { key: "SCRIPT", label: "Script", group: "Release", formats: "any" },
+  { key: "LICENSE", label: "License", group: "Release", formats: "any" },
+  { key: "TCOP", label: "Copyright", group: "Release", formats: "id3" },
+  { key: "DISCSUBTITLE", label: "Disc subtitle", group: "Release", formats: "any" },
+  { key: "TSST", label: "Set subtitle", group: "Release", formats: "id3" },
+  { key: "GROUPING", label: "Grouping", group: "Track", formats: "any" },
+  { key: "ISRC", label: "ISRC", group: "Track", formats: "any" },
+  { key: "TSRC", label: "ISRC (ID3)", group: "Track", formats: "id3" },
+  { key: "SUBTITLE", label: "Subtitle", group: "Track", formats: "any" },
+  { key: "TIT3", label: "Subtitle (ID3)", group: "Track", formats: "id3" },
+  { key: "OPUS", label: "Opus", group: "Track", formats: "any" },
+  { key: "RATING", label: "Rating", group: "Track", formats: "any" },
+  { key: "TSOA", label: "Album sort order", group: "Sort order", formats: "id3" },
+  { key: "TSOP", label: "Artist sort order", group: "Sort order", formats: "id3" },
+  { key: "TSOT", label: "Title sort order", group: "Sort order", formats: "id3" },
+  { key: "MUSICBRAINZ_RELEASEID", label: "MusicBrainz release", group: "MusicBrainz", formats: "vorbis" },
+  { key: "MUSICBRAINZ_RELEASEGROUPID", label: "MusicBrainz release group", group: "MusicBrainz", formats: "vorbis" },
+  { key: "MUSICBRAINZ_ORIGINALALBUMID", label: "MusicBrainz original album", group: "MusicBrainz", formats: "vorbis" },
+  { key: "MUSICBRAINZ_WORKID", label: "MusicBrainz work", group: "MusicBrainz", formats: "vorbis" },
+  { key: "MUSICBRAINZ_DISCID", label: "MusicBrainz disc", group: "MusicBrainz", formats: "vorbis" },
+  { key: "DISCOGS_ALBUM_ARTISTS", label: "Discogs album artists", group: "Discogs", formats: "vorbis" },
+  { key: "DISCOGS_CATALOG", label: "Discogs catalog", group: "Discogs", formats: "vorbis" },
+  { key: "DISCOGS_COUNTRY", label: "Discogs country", group: "Discogs", formats: "vorbis" },
+  { key: "DISCOGS_LABEL", label: "Discogs label", group: "Discogs", formats: "vorbis" },
+  { key: "DISCOGS_RELEASED", label: "Discogs released", group: "Discogs", formats: "vorbis" },
+  { key: "DISCOGS_STYLE", label: "Discogs style", group: "Discogs", formats: "vorbis" },
+  { key: "DISCOGS_VOTES", label: "Discogs votes", group: "Discogs", formats: "vorbis" },
+  { key: "REPLAYGAIN_TRACK_GAIN", label: "ReplayGain track gain", group: "ReplayGain", formats: "any" },
+  { key: "REPLAYGAIN_TRACK_PEAK", label: "ReplayGain track peak", group: "ReplayGain", formats: "any" },
+  { key: "REPLAYGAIN_ALBUM_GAIN", label: "ReplayGain album gain", group: "ReplayGain", formats: "any" },
+  { key: "REPLAYGAIN_ALBUM_PEAK", label: "ReplayGain album peak", group: "ReplayGain", formats: "any" },
+];
+
+const EXTRA_BY_KEY = new Map(EXTRA_TAGS.map((spec) => [spec.key, spec]));
+
+const ID3_EXTENSIONS: ReadonlySet<string> = new Set(["mp3", "wav"]);
+
+/**
+ * The extras a selection can all take: format-specific keys only when every file
+ * is of that kind, so a mixed mp3 + flac selection gets the common keys alone.
+ */
+export function extraTagsFor(paths: readonly string[]): ExtraTagSpec[] {
+  const kinds = paths.map((path) => (ID3_EXTENSIONS.has(path.split(".").pop()?.toLowerCase() ?? "") ? "id3" : "vorbis"));
+  const only = kinds.length > 0 && kinds.every((kind) => kind === kinds[0]) ? kinds[0] : null;
+  return EXTRA_TAGS.filter((spec) => spec.formats === "any" || spec.formats === only);
+}
 
 const SPEC = new Map<string, FieldSpec>(STANDARD_FIELDS.map((spec) => [spec.id, spec]));
 
@@ -146,13 +223,9 @@ export function isStandard(field: string): field is StandardId {
   return SPEC.has(field);
 }
 
-const EXTRA_LABEL: Record<string, string> = {
-  LYRICIST: "Lyricist", ARRANGER: "Arranger", LABEL: "Label", GROUPING: "Grouping", ISRC: "ISRC",
-};
-
 /** Unknown extra tags keep their key as written, so "MOOD" stays recognisable. */
 export function labelOf(field: string): string {
-  return SPEC.get(field)?.label ?? EXTRA_LABEL[field] ?? field;
+  return SPEC.get(field)?.label ?? EXTRA_BY_KEY.get(field)?.label ?? field;
 }
 
 export function sectionOf(field: string): Section {

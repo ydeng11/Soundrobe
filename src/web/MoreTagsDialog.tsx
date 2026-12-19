@@ -13,7 +13,7 @@ import React from "react";
 import type { ExtraTag, TrackData } from "../shared/desktop-api";
 import { fileNameOf } from "./columns";
 import {
-  EXTRA_PRESETS, STANDARD_FIELDS, fileTagsOf, isEdit, isList, isMultiline, labelOf, newRow,
+  STANDARD_FIELDS, extraTagsFor, fileTagsOf, isEdit, isList, isMultiline, labelOf, newRow,
   planWrites, rowsOf, sectionOf, type FileTags, type Section, type TagRow,
 } from "./tags";
 
@@ -205,13 +205,12 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
   };
 
   const present = new Set(rows.map((row) => row.field));
-  const addable = [
-    ...STANDARD_FIELDS
-      .filter((spec) => !(spec.singleFileOnly && count !== 1))
-      .filter((spec) => spec.list || !present.has(spec.id))
-      .map((spec) => ({ field: spec.id as string, label: spec.label })),
-    ...EXTRA_PRESETS.filter((key) => !present.has(key)).map((key) => ({ field: key as string, label: labelOf(key) })),
-  ];
+  const addableStandard = STANDARD_FIELDS
+    .filter((spec) => !(spec.singleFileOnly && count !== 1))
+    .filter((spec) => spec.list || !present.has(spec.id))
+    .map((spec) => ({ field: spec.id as string, label: spec.label }));
+  const addableExtras = extraTagsFor(tracks.map((track) => track.path)).filter((spec) => !present.has(spec.key));
+  const extraGroups = [...new Set(addableExtras.map((spec) => spec.group))];
 
   return (
     <dialog
@@ -277,7 +276,16 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
                       onChange={(event) => { if (event.target.value) addField(event.target.value); }}
                     >
                       <option value="" disabled>Choose a tag</option>
-                      {addable.map((item) => <option key={item.field} value={item.field}>{item.label}</option>)}
+                      <optgroup label="Standard">
+                        {addableStandard.map((item) => <option key={item.field} value={item.field}>{item.label}</option>)}
+                      </optgroup>
+                      {extraGroups.map((group) => (
+                        <optgroup key={group} label={group}>
+                          {addableExtras.filter((spec) => spec.group === group).map((spec) => (
+                            <option key={spec.key} value={spec.key}>{spec.label}</option>
+                          ))}
+                        </optgroup>
+                      ))}
                     </select>
                   </label>
                   <label className="sr-more__addfield">
