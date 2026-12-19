@@ -178,8 +178,9 @@ const BULK_PHRASE: Record<BulkReviewAction, (albums: string) => string> = {
 
 /** What the confirm promises; each sentence is what the action's handler really does. */
 const BULK_EFFECT: Record<BulkReviewAction, string> = {
-  retry: "Each album is queued and tagged again at the next background pass. Nothing is written now.",
-  done: "Each review closes and the album leaves this list. No files change.",
+  retry:
+    "Each album is queued and tagged again at the next background pass. Nothing is written now. Tags may change when it runs.",
+  done: "Each review closes and the album leaves this list. No AI suggestion is accepted, no folder is moved and no files change.",
   unofficial:
     "Background tagging leaves each album alone from now on. No files change, and Remove mark takes it off one album later.",
 };
@@ -483,8 +484,6 @@ export function MonitoringView({
   /** The bulk confirm reads the filters live, so it always counts what it would act on. */
   const [confirmingBulk, setConfirmingBulk] = React.useState(false);
   const [bulkProgress, setBulkProgress] = React.useState<{ done: number; total: number } | null>(null);
-  /** State lags a double click by a render; this does not. */
-  const bulkRunning = React.useRef(false);
   const bulkOpener = React.useRef<HTMLButtonElement>(null);
   const bulkConfirm = React.useRef<HTMLButtonElement>(null);
   const allReasons = React.useRef<HTMLButtonElement>(null);
@@ -783,8 +782,6 @@ export function MonitoringView({
 
   /** One group's bulk action on every album the filters match, paged out or not. */
   const handleBulk = async (action: BulkReviewAction, paths: string[]) => {
-    if (bulkRunning.current) return;
-    bulkRunning.current = true;
     refocusOpener.current = true;
     setConfirmingBulk(false);
     setBusy(true);
@@ -807,7 +804,6 @@ export function MonitoringView({
       setNotice({ message: describeBulkOutcome(action, outcome), failed: outcome.failed.length > 0 });
       await refresh();
     } finally {
-      bulkRunning.current = false;
       setBulkProgress(null);
       setBusy(false);
     }
@@ -854,6 +850,10 @@ export function MonitoringView({
 
   // A refresh that empties the chosen group drops it, rather than leaving an
   // invisible filter that would narrow the list again if the group came back.
+  // A question about zero albums has nothing behind it, so a search that
+  // empties the list withdraws it.
+  if (confirmingBulk && shownReleases.length === 0) setConfirmingBulk(false);
+
   React.useEffect(() => {
     if (reviewGroup !== "all" && !chosenGroup) {
       setReviewGroup("all");
@@ -1262,8 +1262,11 @@ export function MonitoringView({
             </div>
 
             {releaseFilter === "needs_review" && groupCounts.length > 0 && (
-              <div className="sr-review-scope" data-testid="review-scope">
-                <div className="sr-facets" role="group" aria-label="Filter Needs review by reason">
+              <div className="sr-review-scope" data-testid="review-scope" aria-busy={bulkProgress !== null}>
+                <span className="sr-field__label" id="review-groups-label">
+                  Needs review because
+                </span>
+                <div className="sr-facets" role="group" aria-labelledby="review-groups-label">
                   <button
                     ref={allReasons}
                     type="button"
@@ -1291,6 +1294,11 @@ export function MonitoringView({
                   ))}
                 </div>
 
+                {!chosenGroup && (
+                  <p className="sr-field__static sr-review-scope__hint">
+                    Pick a reason to see what it means and act on all of its albums at once.
+                  </p>
+                )}
                 {chosenGroup && (
                   <div className="sr-review-brief" data-testid="review-group-brief">
                     <div className="sr-review-brief__text">

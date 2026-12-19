@@ -940,6 +940,8 @@
 }
 /* Group titles are sentences; a chip wraps rather than overflowing a phone. */
 .sr-review-scope .sr-facet { max-width: 100%; text-align: left; }
+.sr-review-scope > p { margin: 0; }
+.sr-review-scope__hint { color: var(--sr-text-muted); }
 /* What the group means and the one action it allows, side by side. */
 .sr-review-brief {
   display: flex;

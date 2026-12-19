@@ -9,6 +9,7 @@
  * the rest, and a filter left behind never silently narrows a later view.
  */
 
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -63,7 +64,8 @@ async function openReleases(
 }
 
 const rowPaths = () => screen.queryAllByTestId("release-row").map((row) => row.getAttribute("data-release-path"));
-const reasonFilters = () => screen.queryByRole("group", { name: "Filter Needs review by reason" });
+// The visible label names the group, so a screen reader hears what sighted operators read.
+const reasonFilters = () => screen.queryByRole("group", { name: "Needs review because" });
 
 async function chooseGroup(name: RegExp) {
   fireEvent.click(screen.getByTestId("release-filter-needs_review"));
@@ -82,6 +84,13 @@ describe("Needs review reason groups", () => {
     expect(groups.getByRole("button", { name: /AI guessed the tags\. Check them\s*1/ })).toBeTruthy();
     // An empty group is noise: nothing here is about folders.
     expect(groups.queryByRole("button", { name: /Folder may be in the wrong place/ })).toBeNull();
+  });
+
+  it("offers no bulk button until one reason is chosen, because each reason has its own action", async () => {
+    await openReleases(MIXED);
+    fireEvent.click(screen.getByTestId("release-filter-needs_review"));
+    expect(screen.queryByTestId("review-bulk")).toBeNull();
+    expect(screen.getByTestId("review-scope").textContent).toContain("Pick a reason");
   });
 
   it("narrows the rows to the chosen reason and explains what it means and what usually fixes it", async () => {
@@ -106,6 +115,8 @@ describe("Needs review reason groups", () => {
     expect(retryRelease).not.toHaveBeenCalled();
     const confirm = screen.getByRole("dialog", { name: "Retry 2 albums?" });
     expect(confirm.textContent).toContain("next background pass");
+    // Nothing is written now, but the pass itself may write: the operator should not read "safe forever".
+    expect(confirm.textContent).toContain("Tags may change when it runs");
 
     expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Retry 2 albums" }));
 
@@ -168,6 +179,8 @@ describe("Needs review reason groups", () => {
     );
     await chooseGroup(/Not sure which version/);
     fireEvent.click(screen.getByRole("button", { name: "Mark all done (3 albums)" }));
+    // The same reasons offer Accept per album; the bulk button must not be mistaken for it.
+    expect(screen.getByRole("dialog").textContent).toContain("No AI suggestion is accepted, no folder is moved");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Mark 3 albums done" }));
 
     const notice = await screen.findByRole("alert");
@@ -190,9 +203,23 @@ describe("Needs review reason groups", () => {
 
     const working = await screen.findByRole("button", { name: /Working… 0 of 1/ });
     expect((working as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("review-scope").getAttribute("aria-busy")).toBe("true");
     expect(markReviewed).toHaveBeenCalledTimes(1);
     release();
     await screen.findByText("Marked 1 album done.");
+  });
+
+  it("withdraws the question when the search leaves nothing to act on", async () => {
+    const retryRelease = vi.fn(async () => undefined);
+    await openReleases(MIXED, { retryRelease });
+    await chooseGroup(/Lookup didn't finish/);
+    fireEvent.click(screen.getByRole("button", { name: "Retry all (2 albums)" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("release-search"), { target: { value: "no such album" } });
+    // A confirm that would answer "Retry 0 albums" is a promise with nothing behind it.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(retryRelease).not.toHaveBeenCalled();
   });
 
   it("forgets the reason when the operator leaves Needs review, clears filters, or comes back from the Overview tile", async () => {
@@ -242,5 +269,12 @@ describe("Needs review reason groups", () => {
     expect(allReasons.getAttribute("aria-pressed")).toBe("true");
     // The button that ran is gone with its group; focus goes where the view now stands.
     await waitFor(() => expect(document.activeElement).toBe(allReasons));
+  });
+
+  it("styles the reason row from tokens alone", () => {
+    const css = readFileSync("src/web/web.css", "utf8");
+    const rules = css.match(/\.sr-review-(scope|brief|confirm)[^{]*\{[^}]*\}/g) ?? [];
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule).not.toMatch(/#[0-9a-f]{3,8}\b|oklch\(|rgb\(/i);
   });
 });
