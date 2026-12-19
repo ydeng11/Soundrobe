@@ -1099,6 +1099,49 @@ pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
         }
         Ok(())
     }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    // Formats Soundrobe has no tag writer for: Lofty edits a sibling copy.
+    match extension.as_deref() {
+        Some("wv") => {
+            rewrite_through_lofty_atomic(path, wavpack_audio, |temporary| {
+                let mut file = File::open(temporary)?;
+                let mut wavpack = lofty::wavpack::WavPackFile::read_from(
+                    &mut file,
+                    ParseOptions::new().read_properties(false),
+                )?;
+                let Some(tag) = wavpack.ape_mut() else {
+                    return found(0);
+                };
+                let pictures = lofty::ape::APE_PICTURE_TYPES;
+                found(pictures.iter().filter(|key| tag.get(key).is_some()).count())?;
+                for key in pictures {
+                    tag.remove(key);
+                }
+                wavpack.save_to_path(temporary, WriteOptions::new())?;
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        Some("aiff" | "aif") => {
+            rewrite_through_lofty_atomic(path, aiff_audio, |temporary| {
+                let mut file = File::open(temporary)?;
+                let aiff = lofty::iff::aiff::AiffFile::read_from(
+                    &mut file,
+                    ParseOptions::new().read_properties(false),
+                )?;
+                let mut tag = aiff.id3v2().cloned().unwrap_or_default();
+                found(tag.remove(&frame_id("APIC")).count())?;
+                // Saving the ID3v2 tag alone rewrites only its chunk.
+                tag.save_to_path(temporary, WriteOptions::new())?;
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        _ => {}
+    }
     match validated_track_extension(path)?.as_str() {
         extension @ ("mp3" | "wav") => write_id3_tag_atomic(path, extension == "wav", |tag| {
             found(tag.remove(&frame_id("APIC")).count())
@@ -1129,6 +1172,66 @@ pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
         }),
     }?;
     Ok(())
+}
+
+/// Let `edit` rewrite a sibling copy of `path` through Lofty, and replace the
+/// track only when `audio` finds the same audio in both.
+#[cfg(feature = "desktop")]
+fn rewrite_through_lofty_atomic(
+    path: &Path,
+    audio: for<'a> fn(&'a [u8]) -> Option<Vec<&'a [u8]>>,
+    edit: impl FnOnce(&Path) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let original = fs::read(path)?;
+    let original_audio = audio(&original)
+        .ok_or_else(|| ApiError::MediaSafety("unrecognised audio layout".to_string()))?;
+    let temporary = sibling_temp_path(path);
+    let result = (|| {
+        write_loaded_file_data(&original, &temporary)?;
+        edit(&temporary)?;
+        let candidate = fs::read(&temporary)?;
+        if audio(&candidate).as_ref() != Some(&original_audio) {
+            return Err(ApiError::MediaSafety(
+                "audio changed during tag write".to_string(),
+            ));
+        }
+        read_track_metadata(&temporary)?;
+        replace_file_atomic(&temporary, path)?;
+        Ok(())
+    })();
+    if fs::metadata(&temporary).is_ok() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// A WavPack stream: its blocks, before the trailing APE and ID3v1 tags.
+#[cfg(feature = "desktop")]
+fn wavpack_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let audio = bytes.get(..ape_trailing_tags_start(bytes)?)?;
+    audio.starts_with(b"wvpk").then(|| vec![audio])
+}
+
+/// The chunks of an AIFF or AIFF-C file other than its ID3v2 tag, each with
+/// its id and size.
+#[cfg(feature = "desktop")]
+fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    if bytes.get(..4)? != b"FORM" || !matches!(bytes.get(8..12)?, b"AIFF" | b"AIFC") {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    let mut offset = 12_usize;
+    while offset < bytes.len() {
+        let header = bytes.get(offset..offset.checked_add(8)?)?;
+        let size = u32::from_be_bytes(header[4..8].try_into().ok()?) as usize;
+        let end = offset.checked_add(8)?.checked_add(size)?;
+        let chunk = bytes.get(offset..end)?;
+        if !header[..4].eq_ignore_ascii_case(b"ID3 ") {
+            chunks.push(chunk);
+        }
+        offset = end + size % 2;
+    }
+    (!chunks.is_empty()).then_some(chunks)
 }
 
 /// Remove embedded cover art from a single track, queued through the global write lock.
@@ -8321,6 +8424,110 @@ mod tests {
                 1,
                 "{name}: no temp file left"
             );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// WavPack and AIFF have no Soundrobe tag writer, but removing their cover
+    /// worked before and must still work: only the pictures go, and the
+    /// audio, the other tags and the file name stay.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn cover_removal_supports_wavpack_and_aiff() {
+        // The audio as each format stores it, found without the writer's code:
+        // WavPack blocks before the APE tag, the AIFF SSND chunk.
+        fn audio(name: &str, bytes: &[u8]) -> Vec<u8> {
+            if name.ends_with(".wv") {
+                let end = bytes.windows(8).position(|window| window == b"APETAGEX").unwrap();
+                return bytes[..end].to_vec();
+            }
+            let at = bytes.windows(4).position(|window| window == b"SSND").unwrap();
+            let length = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            bytes[at + 8..at + 8 + length].to_vec()
+        }
+        for (source, name) in [
+            (writer_fixture("wavpack.wv"), "track.wv"),
+            (media_fixture("minimal.aiff"), "track.aiff"),
+            (media_fixture("minimal.aiff"), "track.aif"),
+        ] {
+            let (root, path) = copy_to_temp(&source, name);
+            let wavpack = |path: &Path| {
+                let mut file = File::open(path).unwrap();
+                lofty::wavpack::WavPackFile::read_from(&mut file, ParseOptions::new()).unwrap()
+            };
+            if name.ends_with(".wv") {
+                // WavPack keeps covers as APE binary items, which Lofty's
+                // generic tag view does not show as pictures.
+                let mut file = wavpack(&path);
+                let tag = file.ape_mut().unwrap();
+                tag.set_title("Kept title".to_string());
+                let mut value = b"cover.jpg\0".to_vec();
+                value.extend_from_slice(&[0xff, 0xd8, 0xff, 0xd9]);
+                tag.insert(
+                    ApeItem::new("Cover Art (Front)".into(), ItemValue::Binary(value)).unwrap(),
+                );
+                file.save_to_path(&path, WriteOptions::new()).unwrap();
+            } else {
+                let mut tagged = lofty::read_from_path(&path).unwrap();
+                if tagged.primary_tag().is_none() {
+                    tagged.insert_tag(lofty::tag::Tag::new(tagged.primary_tag_type()));
+                }
+                let tag = tagged.primary_tag_mut().unwrap();
+                tag.set_title("Kept title".to_string());
+                tag.push_picture(
+                    Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                        .pic_type(PictureType::CoverFront)
+                        .mime_type(MimeType::Jpeg)
+                        .build(),
+                );
+                tagged.save_to_path(&path, WriteOptions::new()).unwrap();
+            }
+            let pictures = |path: &Path| {
+                if name.ends_with(".wv") {
+                    let file = wavpack(path);
+                    let tag = file.ape().unwrap();
+                    return lofty::ape::APE_PICTURE_TYPES
+                        .iter()
+                        .filter(|key| tag.get(key).is_some())
+                        .count();
+                }
+                lofty::read_from_path(path)
+                    .unwrap()
+                    .tags()
+                    .iter()
+                    .map(|tag| tag.pictures().len())
+                    .sum::<usize>()
+            };
+            assert_eq!(pictures(&path), 1, "{name}: seeded cover");
+            let before_audio = audio(name, &fs::read(&path).unwrap());
+            let before = read_track_metadata(&path).unwrap();
+
+            remove_embedded_cover_at(&path).unwrap();
+
+            assert_eq!(pictures(&path), 0, "{name}: cover removed");
+            assert_eq!(audio(name, &fs::read(&path).unwrap()), before_audio, "{name}");
+            let mut after = read_track_metadata(&path).unwrap();
+            assert!(!after.has_cover, "{name}: cover removed");
+            after.has_cover = before.has_cover;
+            assert!(same_metadata(before, after), "{name}: other tags kept");
+            let title = if name.ends_with(".wv") {
+                wavpack(&path).ape().unwrap().title().map(|title| title.to_string())
+            } else {
+                let mut file = File::open(&path).unwrap();
+                let aiff = lofty::iff::aiff::AiffFile::read_from(&mut file, ParseOptions::new());
+                aiff.unwrap().id3v2().unwrap().title().map(|title| title.to_string())
+            };
+            assert_eq!(
+                title.as_deref(),
+                Some("Kept title"),
+                "{name}: the tag holding the cover keeps its other frames"
+            );
+            assert_eq!(
+                remove_embedded_cover_at(&path).unwrap_err().to_string(),
+                "No embedded cover art found in this track",
+                "{name}"
+            );
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "{name}: no temp file");
             fs::remove_dir_all(root).unwrap();
         }
     }
