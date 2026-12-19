@@ -3344,10 +3344,15 @@ mod tests {
         let providers = crate::state::providers::ProviderState::new();
         let remote =
             crate::state::providers::RemoteArtworkClient::new(providers.http(), None, None);
-        let error = crate::commands::covers::download_album_artwork_at(&album, &remote, &queue)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("pending reversal"), "{error}");
+        // The album's own cover.jpg is the best source, so download writes
+        // nothing and the pending target stays as it was.
+        let (bytes, _, destination) =
+            crate::commands::covers::download_album_artwork_at(&album, &remote, &queue)
+                .await
+                .unwrap()
+                .expect("existing cover resolves");
+        assert!(!bytes.is_empty());
+        assert_eq!(destination, cover);
         assert_eq!(fs::read(&cover).unwrap(), cover_before);
         #[cfg(all(feature = "desktop", unix))]
         {
