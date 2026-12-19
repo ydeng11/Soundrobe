@@ -7,6 +7,7 @@
 import React from "react";
 import type { DirEntry, DirectoryData, LibraryRoot, TrackData } from "../shared/desktop-api";
 import {
+  deleteToTrash,
   listMonitoringReleases,
   loadMonitoringReleaseEvidence,
   markMonitoringReleaseReviewed,
@@ -15,7 +16,8 @@ import {
 } from "../shared/web-adapter";
 import { DirectoryTree } from "./DirectoryTree";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
-import type { RowMenuItem } from "./RowMenu";
+import { RowMenu, type RowMenuItem } from "./RowMenu";
+import { confirmTrash, isWithin, trackSubject } from "./trash";
 import { TrackTools } from "./TrackTools";
 import { TrackWorkbench } from "./TrackWorkbench";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
@@ -34,6 +36,7 @@ import { COLUMNS_KEY, DETAILS_KEY, loadDetailsVisible, loadVisibleColumns } from
 
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
 const defaultLoadEvidence = (path: string) => loadMonitoringReleaseEvidence(path);
+const defaultDeletePaths = (paths: string[]) => deleteToTrash(paths);
 
 async function readDirectoryDescendants(
   api: Window["api"],
@@ -97,6 +100,8 @@ export interface WorkspaceViewProps {
   onAlbumOpened?: () => void;
   /** Poll interval for durable review changes made by background workers. */
   reviewRefreshMs?: number;
+  /** Move files or folders to the library trash; injected for tests. */
+  deletePaths?: (paths: string[]) => Promise<unknown>;
 }
 
 interface DirectoryView {
@@ -117,6 +122,7 @@ export function WorkspaceView({
   openAlbumPath = null,
   onAlbumOpened,
   reviewRefreshMs = 5_000,
+  deletePaths = defaultDeletePaths,
 }: WorkspaceViewProps) {
   const [roots, setRoots] = React.useState<LibraryRoot[]>([]);
   const [rootIndex, setRootIndex] = React.useState(0);
@@ -135,6 +141,10 @@ export function WorkspaceView({
   const [loadingPath, setLoadingPath] = React.useState<string | null>(null);
   const [libraryLoadAttempt, setLibraryLoadAttempt] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const [treeMenu, setTreeMenu] = React.useState<
+    { path: string; name: string; kind: "artist" | "album"; x: number; y: number } | null
+  >(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = React.useState(folderBrowserStartsOpen);
   const [detailsVisible, setDetailsVisible] = React.useState(loadDetailsVisible);
@@ -366,6 +376,41 @@ export function WorkspaceView({
     [],
   );
 
+  /**
+   * Ask, move to the library trash, then re-read what is shown. The open folder
+   * stays open unless it was deleted or sat inside what was deleted.
+   */
+  const trashItems = async (paths: string[], subject: string, removedFolder?: string) => {
+    if (!root || !confirmTrash(subject)) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await deletePaths(paths);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      return;
+    }
+    setNotice(`Moved ${subject} to the library trash.`);
+    if (removedFolder) {
+      const keep = directory && !isWithin(directory.path, removedFolder) ? directory.path : null;
+      await loadTree(root.path);
+      if (keep) await loadDirectory(keep);
+    } else if (directory) {
+      await loadDirectory(directory.path);
+    }
+    await refreshReviewPaths();
+  };
+
+  const closeTreeMenu = (returnFocus: boolean) => {
+    const path = treeMenu?.path;
+    setTreeMenu(null);
+    if (returnFocus && path) {
+      [...document.querySelectorAll<HTMLElement>("[data-tree-path]")]
+        .find((node) => node.dataset.treePath === path)
+        ?.focus();
+    }
+  };
+
   const directoryTracks = directory?.tracks ?? [];
   const mergeWritten = React.useCallback((updated: TrackData[]) => {
     if (updated.length === 0) return;
@@ -566,6 +611,7 @@ export function WorkspaceView({
               onNavigate={(path) => {
                 if (path !== directory?.path) void loadDirectory(path);
               }}
+              onOpenMenu={(entry, kind, x, y) => setTreeMenu({ path: entry.path, name: entry.name, kind, x, y })}
             />}
           </div>
         </details>
@@ -614,6 +660,12 @@ export function WorkspaceView({
         {error && (
           <p className="sr-banner sr-banner--error" role="alert">
             {error}
+          </p>
+        )}
+
+        {notice && (
+          <p className="sr-banner sr-banner--notice" role="status" data-testid="workspace-notice">
+            {notice}
           </p>
         )}
 
@@ -748,12 +800,30 @@ export function WorkspaceView({
           reviews={reviewsByTrack}
           onWritten={mergeWritten}
           menuExtras={findAlbumMetadata}
+          onDeleteTracks={(paths) => void trashItems(paths, trackSubject(paths, fileNameOf))}
           editorVisible={detailsVisible}
           revealEditorOnSelect={!folderBrowserStartsOpen()}
           empty={emptyState}
         />
 
       </section>
+
+      {treeMenu && (
+        <RowMenu
+          x={treeMenu.x}
+          y={treeMenu.y}
+          label={`Actions for ${treeMenu.name}`}
+          items={[{
+            label: treeMenu.kind === "artist" ? "Delete artist…" : "Delete album…",
+            onSelect: () => {
+              const { path, name, kind } = treeMenu;
+              setTreeMenu(null);
+              void trashItems([path], `the ${kind} “${name}”`, path);
+            },
+          }]}
+          onClose={closeTreeMenu}
+        />
+      )}
 
       {settingsOpen && (
         <WorkspaceSettingsDrawer

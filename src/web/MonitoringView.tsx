@@ -18,6 +18,8 @@
 import React from "react";
 import { TechnicalRow } from "./TechnicalRow";
 import { albumNameOf } from "./review";
+import { RowMenu } from "./RowMenu";
+import { confirmTrash } from "./trash";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import { AlbumEditDialog, type AlbumEditDialogProps } from "./AlbumEditDialog";
 import {
@@ -47,6 +49,7 @@ import {
   type ReviewAction,
 } from "./monitoring";
 import {
+  deleteToTrash,
   getMonitoringStatus,
   listMonitoringReleases,
   markMonitoringRelease,
@@ -121,6 +124,8 @@ export interface MonitoringViewProps {
   loadRunEvidence?: (runId: string, path: string) => Promise<{ evidence: AutoTagEvidence | null }>;
   /** Stops a run in progress. */
   cancelTask?: (taskId: string) => Promise<unknown>;
+  /** Move an album folder to the library trash. */
+  deleteRelease?: (path: string) => Promise<unknown>;
   /**
    * Opens an album in the Workspace. Monitoring's job is to say what needs
    * attention; without this it could only describe the problem.
@@ -237,6 +242,7 @@ const defaultMarkRelease = (path: string, mark: ReleaseMark | null) =>
   markMonitoringRelease(path, mark);
 const defaultLoadRunEvidence = (runId: string, path: string) => loadMonitoringRunEvidence(runId, path);
 const defaultCancelTask = (taskId: string) => window.api.cancelTask(taskId);
+const defaultDeleteRelease = (path: string) => deleteToTrash([path]);
 
 /** The folders a fix would move, read when the fix is opened. */
 function FolderFix({
@@ -413,6 +419,7 @@ export function MonitoringView({
   markRelease = defaultMarkRelease,
   loadRunEvidence = defaultLoadRunEvidence,
   cancelTask = defaultCancelTask,
+  deleteRelease = defaultDeleteRelease,
   onOpenAlbum,
   api = window.api,
   onEditSchedule,
@@ -421,6 +428,7 @@ export function MonitoringView({
 }: MonitoringViewProps) {
   const [refreshMs, setRefreshMs] = React.useState(() => refreshMsOverride ?? loadAutoRefreshMs());
   const [editingPath, setEditingPath] = React.useState<string | null>(null);
+  const [releaseMenu, setReleaseMenu] = React.useState<{ path: string; x: number; y: number } | null>(null);
   const [status, setStatus] = React.useState<MonitoringStatus | null>(null);
   const [releases, setReleases] = React.useState<MonitoredRelease[]>([]);
   const [missingFolders, setMissingFolders] = React.useState(0);
@@ -627,6 +635,35 @@ export function MonitoringView({
     },
     [markReviewed, refresh],
   );
+
+  const handleDeleteRelease = React.useCallback(
+    async (path: string) => {
+      if (!confirmTrash(`the album “${albumNameOf(path)}”`)) return;
+      setBusy(true);
+      setNotice(null);
+      try {
+        await deleteRelease(path);
+        setResolvingPath((open) => (open === path ? null : open));
+        setNotice({ message: `Moved ${albumNameOf(path)} to the library trash.` });
+        await refresh();
+      } catch (reason) {
+        setNotice({ message: reason instanceof Error ? reason.message : String(reason), failed: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [deleteRelease, refresh],
+  );
+
+  const closeReleaseMenu = (returnFocus: boolean) => {
+    const path = releaseMenu?.path;
+    setReleaseMenu(null);
+    if (returnFocus && path) {
+      [...document.querySelectorAll<HTMLElement>("tr[data-release-path]")]
+        .find((row) => row.dataset.releasePath === path)
+        ?.focus();
+    }
+  };
 
   const resolveRelease = React.useCallback(
     async (action: () => Promise<string>) => {
@@ -1158,7 +1195,23 @@ export function MonitoringView({
                     <tbody>
                       {visibleReleases.map((release) => (
                         <React.Fragment key={release.path}>
-                          <tr data-testid="release-row">
+                          <tr
+                            data-testid="release-row"
+                            data-release-path={release.path}
+                            tabIndex={-1}
+                            aria-haspopup="menu"
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              setReleaseMenu({ path: release.path, x: event.clientX, y: event.clientY });
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+                                event.preventDefault();
+                                const box = event.currentTarget.getBoundingClientRect();
+                                setReleaseMenu({ path: release.path, x: box.left + 48, y: box.bottom });
+                              }
+                            }}
+                          >
                             <td className="sr-release-identity">
                               <span className="sr-release-name-wrap">
                                 <span
@@ -1420,6 +1473,22 @@ export function MonitoringView({
       )}
       {editingPath && (
         <AlbumEditDialog albumPath={editingPath} api={api} onClose={() => setEditingPath(null)} />
+      )}
+      {releaseMenu && (
+        <RowMenu
+          x={releaseMenu.x}
+          y={releaseMenu.y}
+          label={`Actions for ${albumNameOf(releaseMenu.path)}`}
+          items={[{
+            label: "Delete album…",
+            onSelect: () => {
+              const { path } = releaseMenu;
+              setReleaseMenu(null);
+              void handleDeleteRelease(path);
+            },
+          }]}
+          onClose={closeReleaseMenu}
+        />
       )}
     </div>
   );

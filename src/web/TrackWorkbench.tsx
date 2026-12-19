@@ -68,6 +68,8 @@ export interface TrackWorkbenchProps {
   onWritten: (updated: TrackData[]) => void;
   /** Items added to the row menu after More tags…; the menu closes first. */
   menuExtras?: readonly RowMenuItem[];
+  /** Adds "Delete N tracks…" to the row menu; called with the tracks the menu acts on. */
+  onDeleteTracks?: (paths: string[]) => void;
   /** Shown in place of the table when there is nothing to list. */
   empty?: React.ReactNode;
   /** False hides the editor, leaving the table the whole width. */
@@ -89,6 +91,7 @@ export function TrackWorkbench({
   reviews,
   onWritten,
   menuExtras = [],
+  onDeleteTracks,
   empty,
   editorVisible = true,
   revealEditorOnSelect = false,
@@ -200,6 +203,15 @@ export function TrackWorkbench({
         closeMenu(true);
       },
     });
+    if (onDeleteTracks) {
+      menuItems.push({
+        label: `Delete ${count} track${count === 1 ? "" : "s"}…`,
+        onSelect: () => {
+          setMenu(null);
+          onDeleteTracks(menu.paths);
+        },
+      });
+    }
   }
 
   const nothingMatches = tracks.length > 0 && displayedTracks.length === 0 && filtersActive;
