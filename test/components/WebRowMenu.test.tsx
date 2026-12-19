@@ -176,8 +176,16 @@ describe("TrackTable row actions", () => {
     expect(props.onEdit).toHaveBeenCalledWith("genre");
   });
 
-  it("counts extra credits next to the lead artist", () => {
+  it("counts extra credits next to the lead artist once the cell is too narrow for them", () => {
+    // jsdom has no layout: report the full text wider than the cell.
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("sr-fit__probe") ? 300 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("sr-fit") ? 100 : 0;
+    });
     setup({ tracks: [track("/m/a.flac", { artists: ["Lead", "Guest", "Other"] })] });
     expect(screen.getByText("+2").getAttribute("title")).toBe("Guest, Other");
+    vi.restoreAllMocks();
   });
 });

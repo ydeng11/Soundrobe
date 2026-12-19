@@ -2882,6 +2882,33 @@
   outline-offset: -2px;
 }
 
+/* Credits cell: all values while they fit, "lead +N" once the text would be cut. */
+.sr-fit {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sr-space-4);
+  min-width: 0;
+}
+
+.sr-fit__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sr-fit__probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.sr-fit__probe::after {
+  content: attr(data-text);
+}
+
 .sr-credit-count {
   display: inline-block;
   padding: 0 var(--sr-space-4);

@@ -13,6 +13,7 @@ import { formatDuration } from "./format";
 import type { TrackData } from "../shared/desktop-api";
 import type { TrackReview } from "./review";
 import type { KeyField } from "./tags";
+import { FitList, genreValues } from "./FitList";
 import { ColumnHeaderCell } from "./ColumnHeader";
 import type { ColumnFilters, ColumnWidths, ResizableColumnKey, WebTableSort, WebTableSortKey } from "./trackTableView";
 import {
@@ -287,7 +288,6 @@ export function TrackTable({
         <tbody>
           {tracks.map((track) => {
             const isSelected = selected.has(track.path);
-            const artists = track.artists[0] ?? track.artist ?? "";
             const albumArtist =
               track.albumArtist ??
               (track.albumArtists.length > 0 ? track.albumArtists.join(", ") : "");
@@ -353,7 +353,6 @@ export function TrackTable({
                       stackTitle,
                       coverDataUrl,
                       lrc,
-                      artists,
                       albumArtist,
                       onSelect: () => onSelectTrack(track.path),
                       editable: Boolean(onEdit),
@@ -375,7 +374,6 @@ interface CellContext {
   track: TrackData;
   coverDataUrl: string | null | undefined;
   lrc: boolean;
-  artists: string;
   albumArtist: string;
   onSelect: () => void;
   /** The row turns Enter into "edit this track", so the cell leaves Enter alone. */
@@ -384,7 +382,7 @@ interface CellContext {
 
 /** One cell per column, so hiding a column hides its header and cell together. */
 function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNode {
-  const { stackTitle, track, coverDataUrl, lrc, artists, albumArtist, onSelect, editable } = context;
+  const { stackTitle, track, coverDataUrl, lrc, albumArtist, onSelect, editable } = context;
   switch (key) {
     case "cover":
       return coverDataUrl && track.hasCover ? (
@@ -418,14 +416,7 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
     case "title":
       return track.title ?? "";
     case "artists":
-      return track.artists.length > 1 ? (
-        <>
-          {artists}{" "}
-          <span className="sr-credit-count" title={track.artists.slice(1).join(", ")}>
-            +{track.artists.length - 1}
-          </span>
-        </>
-      ) : artists;
+      return <FitList values={track.artists.length > 0 ? track.artists : track.artist ? [track.artist] : []} separator=", " />;
     case "albums":
       return track.album ?? "";
     case "albumArtist":
@@ -437,7 +428,7 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
     case "year":
       return track.year ?? "";
     case "genres":
-      return track.genre ?? "";
+      return <FitList values={genreValues(track.genre)} separator="; " />;
     default:
       return null;
   }

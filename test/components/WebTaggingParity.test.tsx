@@ -123,9 +123,9 @@ describe("workspace table parity contract", () => {
     const cells = within(row).getAllByRole("cell");
     expect(cells[1].textContent).toBe("01 - Opening Track.flac");
     expect(cells[2].textContent).toBe("Opening Track");
-    // The lead name, then a pill counting the other credits; the full list is in More tags.
-    expect(cells[3].textContent).toBe("Artist Alpha +1");
-    expect(within(cells[3] as HTMLElement).getByText("+1").getAttribute("title")).toBe("Artist Beta");
+    // Every credit shows while the cell has room (no layout in jsdom, so nothing is truncated).
+    expect(cells[3].textContent).toBe("Artist Alpha, Artist Beta");
+    expect(within(cells[3] as HTMLElement).queryByText("+1")).toBeNull();
     expect(cells[4].textContent).toBe("Reference Album One");
     expect(cells[5].textContent).toBe("Artist Alpha");
     expect(cells[6].textContent).toBe("No");
