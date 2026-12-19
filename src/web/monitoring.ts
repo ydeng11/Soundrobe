@@ -178,6 +178,18 @@ export type ReviewGroupId =
 
 export type ReviewAction = "accept" | "retry" | "edit" | "done";
 
+/**
+ * What one button may do to every album in a group at once. Accept is left out
+ * on purpose: a held AI proposal and a folder fix each need their own preview.
+ */
+export type BulkReviewAction = "retry" | "done" | "unofficial";
+
+export const BULK_ACTION_LABEL: Record<BulkReviewAction, string> = {
+  retry: "Retry all",
+  done: "Mark all done",
+  unofficial: "Mark all as unofficial",
+};
+
 export interface ReviewGroup {
   id: ReviewGroupId;
   /** The row label. */
@@ -186,6 +198,8 @@ export interface ReviewGroup {
   summary: string;
   /** One plain sentence: what usually fixes it. */
   advice: string;
+  /** The one action the group's bulk button takes. */
+  bulk: BulkReviewAction;
   codes: readonly string[];
 }
 
@@ -200,6 +214,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "AI guessed the tags. Check them",
     summary: "The AI suggested values no catalogue confirmed: track titles and artists, or a missing genre.",
     advice: "Read the suggested titles and artists. Accept them if they are right, or edit the tags yourself.",
+    bulk: "done",
     codes: ["ai_fallback", "ai_genre_fill"],
   },
   {
@@ -207,6 +222,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "Folder may be in the wrong place",
     summary: "The album's folder does not match the artist named in its tags or in the catalogue.",
     advice: "Accept to see the fix, which moves the folder or sets the album artist only after you approve it.",
+    bulk: "done",
     codes: ["artist_folder_misspelt", "compilation_in_artist_folder", "album_artist_conflict", "unplaceable_path"],
   },
   {
@@ -214,6 +230,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "Not sure which version of the album this is",
     summary: "The album matches the catalogue, but more than one edition fits or the folder holds only part of it.",
     advice: "Open the album and check the track list against the edition you own, then mark it done.",
+    bulk: "done",
     codes: ["ambiguous_edition", "edition_unresolved", "verified_track_core", "partial_collection", "provider_left_gaps"],
   },
   {
@@ -221,6 +238,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "Track details don't agree",
     summary: "The tags in the files and the catalogue (or the AI) name different recordings or credits.",
     advice: "Compare the track titles and artists, then correct the tags by hand.",
+    bulk: "done",
     codes: [
       "recording_conflict",
       "recording_identity",
@@ -236,6 +254,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "Couldn't find this album online",
     summary: "No catalogue release matched this album, or its tracks lack the details needed to look it up.",
     advice: "Edit the album and artist tags so the lookup can find it, or mark it as unofficial if no catalogue lists it.",
+    bulk: "unofficial",
     codes: ["no_release_match", "missing_identity"],
   },
   {
@@ -243,6 +262,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "Lookup didn't finish",
     summary: "A catalogue, the audio-fingerprint service or the AI did not answer in time, so the album was left half done.",
     advice: "Retry. It is queued for the next background pass and usually finishes once the service answers.",
+    bulk: "retry",
     codes: [
       "provider_incomplete",
       "provider_retryable",
@@ -267,6 +287,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "AI isn't set up",
     summary: "The AI step could not run because no API key is set, its credit ran out, or it was paused after failures.",
     advice: "Fix the AI settings or credit, then retry the album.",
+    bulk: "retry",
     codes: ["ai_not_configured", "ai_payment_required", "ai_circuit_open", "ai_circuit_checkpoint_failed"],
   },
   {
@@ -274,6 +295,7 @@ export const REVIEW_GROUPS: readonly ReviewGroup[] = [
     title: "Needs a look",
     summary: "The tagger left this album for you with a reason this page does not have a plain name for.",
     advice: "Open the album to see what is wrong. The reason code below is what to quote when asking for help.",
+    bulk: "retry",
     codes: [],
   },
 ];
@@ -445,6 +467,70 @@ export function facetCounts(releases: MonitoredRelease[]): ReleaseFacet[] {
   }));
 }
 
+export interface ReviewGroupCount {
+  group: ReviewGroup;
+  count: number;
+}
+
+/** Albums waiting for review, counted per group in page order; empty groups are left out. */
+export function reviewGroupCounts(releases: MonitoredRelease[]): ReviewGroupCount[] {
+  const counts = new Map<ReviewGroupId, number>();
+  for (const release of releases) {
+    if (release.status !== "needs_review") continue;
+    const id = reviewGroupOf(release.reason).id;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return REVIEW_GROUPS.filter((group) => counts.has(group.id)).map((group) => ({
+    group,
+    count: counts.get(group.id) ?? 0,
+  }));
+}
+
+export interface BulkOutcome {
+  succeeded: string[];
+  failed: { path: string; message: string }[];
+}
+
+/**
+ * Act on each album in turn. One failure does not stop the rest: the operator
+ * asked for all of them, and the outcome names the ones that did not go.
+ */
+export async function actOnReleases(
+  paths: readonly string[],
+  act: (path: string) => Promise<unknown>,
+): Promise<BulkOutcome> {
+  const outcome: BulkOutcome = { succeeded: [], failed: [] };
+  for (const path of paths) {
+    try {
+      await act(path);
+      outcome.succeeded.push(path);
+    } catch (reason) {
+      outcome.failed.push({ path, message: reason instanceof Error ? reason.message : String(reason) });
+    }
+  }
+  return outcome;
+}
+
+function albums(count: number): string {
+  return count === 1 ? "1 album" : `${count} albums`;
+}
+
+/** The notice a bulk action leaves: how many it reached, then each failure by album name. */
+export function describeBulkOutcome(action: BulkReviewAction, { succeeded, failed }: BulkOutcome): string {
+  const reached = albums(succeeded.length);
+  const done =
+    action === "retry"
+      ? `Queued ${reached} for the next background pass.`
+      : action === "done"
+        ? `Marked ${reached} done.`
+        : `Marked ${reached} as unofficial; background tagging will leave ${succeeded.length === 1 ? "it" : "them"} alone.`;
+  if (failed.length === 0) return done;
+  const names = failed
+    .map(({ path, message }) => `${path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1)} (${message})`)
+    .join(", ");
+  return `${done} ${failed.length} failed: ${names}.`;
+}
+
 /**
  * Filter by status and by a case-insensitive substring of the album path.
  *
@@ -455,10 +541,14 @@ export function filterReleases(
   releases: MonitoredRelease[],
   status: ReleaseHealthStatus | "all",
   query: string,
+  group: ReviewGroupId | "all" = "all",
 ): MonitoredRelease[] {
   const needle = query.trim().toLowerCase();
   return releases.filter((release) => {
     if (status !== "all" && release.status !== status) return false;
+    if (group !== "all") {
+      if (release.status !== "needs_review" || reviewGroupOf(release.reason).id !== group) return false;
+    }
     if (needle === "") return true;
     return release.path.toLowerCase().includes(needle);
   });

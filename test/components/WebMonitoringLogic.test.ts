@@ -31,6 +31,9 @@ import {
   REVIEW_GROUPS,
   reviewActions,
   reviewGroupOf,
+  reviewGroupCounts,
+  actOnReleases,
+  describeBulkOutcome,
 } from "../../src/web/monitoring";
 
 const release = (path: string, status: MonitoredRelease["status"]): MonitoredRelease => ({
@@ -117,6 +120,92 @@ describe("filterReleases", () => {
 
   it("treats whitespace as no query rather than matching nothing", () => {
     expect(filterReleases(all, "all", "   ")).toHaveLength(3);
+  });
+
+  it("narrows reviews to one reason group, so a bulk action only reaches albums waiting for that reason", () => {
+    const reviews = [
+      { ...release("/music/A", "needs_review"), reason: "provider_unavailable" },
+      { ...release("/music/B", "needs_review"), reason: "no_release_match" },
+      { ...release("/music/C", "needs_review"), reason: "ai_timeout" },
+      release("/music/D", "failed"),
+    ];
+    expect(filterReleases(reviews, "needs_review", "", "unfinished").map((r) => r.path)).toEqual([
+      "/music/A",
+      "/music/C",
+    ]);
+    expect(filterReleases(reviews, "needs_review", "/music/c", "unfinished").map((r) => r.path)).toEqual([
+      "/music/C",
+    ]);
+    // A group only describes reviews: an album in another state never joins one.
+    expect(filterReleases(reviews, "all", "", "unfinished").map((r) => r.path)).toEqual(["/music/A", "/music/C"]);
+    expect(filterReleases(reviews, "needs_review", "", "all")).toHaveLength(3);
+  });
+});
+
+describe("reviewGroupCounts", () => {
+  it("counts reviews per group in the page's group order and leaves empty groups out", () => {
+    const counts = reviewGroupCounts([
+      { ...release("/a", "needs_review"), reason: "ai_timeout" },
+      { ...release("/b", "needs_review"), reason: "ai_fallback" },
+      { ...release("/c", "needs_review"), reason: "provider_unavailable" },
+      { ...release("/d", "needs_review") },
+      { ...release("/e", "failed"), reason: "ai_timeout" },
+    ]);
+    expect(counts.map(({ group, count }) => [group.id, count])).toEqual([
+      ["ai_guess", 1],
+      ["unfinished", 2],
+      ["other", 1],
+    ]);
+  });
+});
+
+describe("bulk review actions", () => {
+  it("never offers a bulk action that writes tags or moves folders unseen", () => {
+    // Accepting a held AI proposal or a folder fix needs its own preview, so a
+    // button that reaches many albums at once may only requeue or close reviews.
+    for (const group of REVIEW_GROUPS) {
+      expect(["retry", "done", "unofficial"], group.id).toContain(group.bulk);
+    }
+  });
+
+  it("retries the groups a second pass usually fixes", () => {
+    expect(reviewGroupOf("ai_timeout").bulk).toBe("retry");
+    expect(reviewGroupOf("ai_not_configured").bulk).toBe("retry");
+  });
+
+  it("acts on every album even when some fail, and keeps the failures in order", async () => {
+    const seen: string[] = [];
+    const outcome = await actOnReleases(["/a", "/b", "/c"], async (path) => {
+      seen.push(path);
+      if (path === "/b") throw new Error("this album is marked");
+    });
+    expect(seen).toEqual(["/a", "/b", "/c"]);
+    expect(outcome.succeeded).toEqual(["/a", "/c"]);
+    expect(outcome.failed).toEqual([{ path: "/b", message: "this album is marked" }]);
+  });
+
+  it("runs one album at a time, so the server's write queue is not flooded", async () => {
+    let inFlight = 0;
+    let most = 0;
+    await actOnReleases(["/a", "/b", "/c"], async () => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+    });
+    expect(most).toBe(1);
+  });
+
+  it("says how many albums it reached and names each one that failed", () => {
+    expect(describeBulkOutcome("retry", { succeeded: ["/m/A", "/m/B"], failed: [] })).toBe(
+      "Queued 2 albums for the next background pass.",
+    );
+    expect(
+      describeBulkOutcome("done", { succeeded: ["/m/A"], failed: [{ path: "/m/Kid A", message: "boom" }] }),
+    ).toBe("Marked 1 album done. 1 failed: Kid A (boom).");
+    expect(describeBulkOutcome("unofficial", { succeeded: ["/m/A", "/m/B", "/m/C"], failed: [] })).toBe(
+      "Marked 3 albums as unofficial; background tagging will leave them alone.",
+    );
   });
 });
 
