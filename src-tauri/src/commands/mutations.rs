@@ -1800,7 +1800,7 @@ fn extra_url_frame(key: &str, url: &str) -> Option<Frame<'static>> {
     let upper = key.to_ascii_uppercase();
     if let Some(description) = upper.strip_prefix("WXXX:").map(|_| &key[5..]) {
         return Some(Frame::UserUrl(ExtendedUrlFrame::new(
-            TextEncoding::Latin1,
+            TextEncoding::UTF8,
             description.to_string(),
             url.to_string(),
         )));
@@ -2441,6 +2441,7 @@ fn write_id3_tag_atomic(
     edit(&mut tag)?;
     let use_id3v23 = tag_has_lyrics(&tag);
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
+    normalize_user_url_encodings(&mut tag, use_id3v23)?;
     let original_wav_ranges = if wav {
         Some(
             wav_data_ranges(&original)
@@ -2847,6 +2848,7 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     }
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
+    normalize_user_url_encodings(&mut tag, use_id3v23)?;
 
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -3180,6 +3182,7 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
+    normalize_user_url_encodings(&mut tag, use_id3v23)?;
 
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -3365,6 +3368,40 @@ fn normalize_empty_id3_picture_descriptions(tag: &mut Id3v2Tag, use_id3v23: bool
         }
         tag.insert(frame);
     }
+}
+
+/// Lofty writes a WXXX URL in the frame's text encoding, but the URL is always
+/// Latin-1 and is read back as such. Give each frame an encoding that keeps its
+/// URL intact: Latin-1 when the description fits, UTF-8 for an ASCII URL in
+/// ID3v2.4. ID3v2.3 forces UTF-16 otherwise, so refuse rather than damage it.
+fn normalize_user_url_encodings(tag: &mut Id3v2Tag, use_id3v23: bool) -> Result<(), ApiError> {
+    let safe = |frame: &Frame<'_>| match frame {
+        Frame::UserUrl(url) => {
+            url.encoding == TextEncoding::Latin1
+                || (url.encoding == TextEncoding::UTF8 && !use_id3v23 && url.content.is_ascii())
+        }
+        _ => true,
+    };
+    if (&*tag).into_iter().all(safe) {
+        return Ok(());
+    }
+    let frames = tag.remove(&frame_id("WXXX")).collect::<Vec<_>>();
+    for mut frame in frames {
+        if let Frame::UserUrl(url) = &mut frame {
+            if url.description.chars().all(|character| u32::from(character) <= 0xff) {
+                url.encoding = TextEncoding::Latin1;
+            } else if !use_id3v23 && url.content.is_ascii() {
+                url.encoding = TextEncoding::UTF8;
+            } else {
+                return Err(ApiError::MediaSafety(format!(
+                    "the web link tag \"{}\" cannot be saved without damaging its URL",
+                    url.description
+                )));
+            }
+        }
+        tag.insert(frame);
+    }
+    Ok(())
 }
 
 fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError> {
@@ -9458,6 +9495,46 @@ mod tests {
         actual.sort();
         assert_eq!(actual, expected);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Lofty writes a WXXX URL in the frame's text encoding although the URL
+    /// is always Latin-1. A UTF-8 frame becomes UTF-16 in the ID3v2.3 save that
+    /// lyrics force, and its URL came back as garbage after an unrelated edit.
+    /// (Lofty cannot seed a correct UTF-16 frame for the same reason.)
+    #[test]
+    fn id3_saves_keep_user_url_frames_readable() {
+        use lofty::id3::v2::ExtendedUrlFrame;
+        let url = "https://artist.bandcamp.example/";
+        let stored_url = |path: &Path| {
+            read_id3v2(path).unwrap().into_iter().find_map(|frame| match frame {
+                Frame::UserUrl(frame) if frame.description == "Bandcamp" => {
+                    Some(frame.content.to_string())
+                }
+                _ => None,
+            })
+        };
+        for encoding in [TextEncoding::UTF8, TextEncoding::Latin1] {
+            let (root, path) = copy_fixture();
+            let mut tag = read_id3v2(&path).unwrap();
+            assert!(tag_has_lyrics(&tag), "fixture forces an ID3v2.3 save");
+            tag.insert(Frame::UserUrl(ExtendedUrlFrame::new(encoding, "Bandcamp", url)));
+            tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            assert_eq!(stored_url(&path).as_deref(), Some(url));
+
+            let title: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+            write_mp3_atomic(&path, &title).unwrap();
+            assert_eq!(stored_url(&path).as_deref(), Some(url), "{encoding:?} track write");
+
+            let rows = crate::commands::tracks::read_extra_tags(&path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+                .chain([ExtraTagUpdate { key: "MOOD".into(), value: "Calm".into() }])
+                .collect::<Vec<_>>();
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(stored_url(&path).as_deref(), Some(url), "{encoding:?} extra tags");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
