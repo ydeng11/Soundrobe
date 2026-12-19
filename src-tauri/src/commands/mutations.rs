@@ -3602,7 +3602,10 @@ fn normalize_empty_id3_picture_descriptions(tag: &mut Id3v2Tag, use_id3v23: bool
 /// Lofty writes a WXXX URL in the frame's text encoding, but the URL is always
 /// Latin-1 and is read back as such. Give each frame an encoding that keeps its
 /// URL intact: Latin-1 when the description fits, UTF-8 for an ASCII URL in
-/// ID3v2.4. ID3v2.3 forces UTF-16 otherwise, so refuse rather than damage it.
+/// ID3v2.4. Otherwise ID3v2.3 forces UTF-16, which Lofty would apply to the URL
+/// too, so write the frame's bytes directly: a UTF-16 description and a
+/// Latin-1 URL, as the specification lays it out. Only a URL that is not
+/// Latin-1 text is refused.
 fn normalize_user_url_encodings(tag: &mut Id3v2Tag, use_id3v23: bool) -> Result<(), ApiError> {
     let safe = |frame: &Frame<'_>| match frame {
         Frame::UserUrl(url) => {
@@ -3621,6 +3624,8 @@ fn normalize_user_url_encodings(tag: &mut Id3v2Tag, use_id3v23: bool) -> Result<
                 url.encoding = TextEncoding::Latin1;
             } else if !use_id3v23 && url.content.is_ascii() {
                 url.encoding = TextEncoding::UTF8;
+            } else if let Some(bytes) = utf16_user_url_frame(&url.description, &url.content) {
+                frame = Frame::Binary(BinaryFrame::new(frame_id("WXXX"), bytes));
             } else {
                 return Err(ApiError::MediaSafety(format!(
                     "the web link tag \"{}\" cannot be saved without damaging its URL",
@@ -3631,6 +3636,20 @@ fn normalize_user_url_encodings(tag: &mut Id3v2Tag, use_id3v23: bool) -> Result<
         tag.insert(frame);
     }
     Ok(())
+}
+
+/// The body of a WXXX frame with a UTF-16 description and a Latin-1 URL, or
+/// `None` when the URL is not Latin-1 text.
+fn utf16_user_url_frame(description: &str, url: &str) -> Option<Vec<u8>> {
+    let mut bytes = vec![TextEncoding::UTF16 as u8, 0xff, 0xfe];
+    for unit in description.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    for character in url.chars() {
+        bytes.push(u8::try_from(u32::from(character)).ok()?);
+    }
+    Some(bytes)
 }
 
 fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError> {
@@ -10131,6 +10150,59 @@ mod tests {
             assert_eq!(stored_url(&path).as_deref(), Some(url), "{encoding:?} extra tags");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// A web link named in Japanese cannot be Latin-1, and the ID3v2.3 save
+    /// that lyrics force would write its URL as UTF-16 garbage. Saving such a
+    /// file must still succeed and keep both the name and the URL readable.
+    #[test]
+    fn id3v23_saves_keep_a_non_latin1_web_link_name() {
+        use lofty::id3::v2::ExtendedUrlFrame;
+        let name = "\u{516c}\u{5f0f}\u{30b5}\u{30a4}\u{30c8}";
+        let url = "https://artist.example.jp/";
+        let links = |path: &Path| {
+            read_id3v2(path)
+                .unwrap()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::UserUrl(frame) => {
+                        Some((frame.description.to_string(), frame.content.to_string()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![(name.to_string(), url.to_string())];
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        assert!(tag_has_lyrics(&tag), "fixture forces an ID3v2.3 save");
+        tag.insert(Frame::UserUrl(ExtendedUrlFrame::new(TextEncoding::UTF8, name, url)));
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        assert_eq!(links(&path), expected);
+
+        let title: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        write_mp3_atomic(&path, &title).unwrap();
+        assert_eq!(links(&path), expected, "track write");
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.as_deref(),
+            Some("Changed")
+        );
+
+        let rows = crate::commands::tracks::read_extra_tags(&path)
+            .into_iter()
+            .map(|row| ExtraTagUpdate {
+                key: row.key,
+                value: row.value,
+            })
+            .chain([ExtraTagUpdate {
+                key: "MOOD".into(),
+                value: "Calm".into(),
+            }])
+            .collect::<Vec<_>>();
+        write_extra_tags_dispatch(&path, &rows).unwrap();
+        assert_eq!(links(&path), expected, "more tags");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
