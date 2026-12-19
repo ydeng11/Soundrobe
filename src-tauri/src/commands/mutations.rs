@@ -5001,9 +5001,18 @@ fn mpeg_payload(bytes: &[u8]) -> Option<&[u8]> {
 
 #[cfg(not(windows))]
 pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // The replacement keeps the track's permissions, and its bytes reach the
+    // disk before a rename can make them the track.
+    if let Ok(existing) = std::fs::metadata(destination) {
+        std::fs::set_permissions(source, existing.permissions())?;
+    }
+    File::open(source)?.sync_all()?;
     // Fast path: same-filesystem rename (atomic on Unix).
     match fs::rename(source, destination) {
-        Ok(()) => return Ok(()),
+        Ok(()) => {
+            sync_parent_directory(destination);
+            return Ok(());
+        }
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
             // Cross-filesystem rename — fall through to copy+rename.
         }
@@ -5030,12 +5039,15 @@ pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io:
     // 3. Only then remove the local scratch (the validated result).
     //    If anything fails between copy and rename, the original is untouched
     //    and we can retry.
-    if let Err(e) = copy_file_data(source, &staging) {
+    if let Err(e) = copy_file_data(source, &staging)
+        .and_then(|_| std::fs::set_permissions(&staging, std::fs::metadata(source)?.permissions()))
+    {
         let _ = fs::remove_file(&staging);
         return Err(e);
     }
     match fs::rename(&staging, destination) {
         Ok(()) => {
+            sync_parent_directory(destination);
             let _ = fs::remove_file(source);
             Ok(())
         }
@@ -5043,6 +5055,15 @@ pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io:
             let _ = fs::remove_file(&staging);
             Err(e)
         }
+    }
+}
+
+/// Make a completed rename durable. Best effort: the rename has already
+/// happened, and some network volumes cannot sync a directory.
+#[cfg(not(windows))]
+fn sync_parent_directory(path: &Path) {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        let _ = std::fs::File::open(parent).and_then(|directory| directory.sync_all());
     }
 }
 
@@ -8583,6 +8604,25 @@ mod tests {
         assert!(!second.exists());
         assert!(root.exists());
         assert!(!queue.is_active());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A tag edit replaces the file with a validated sibling; the track must
+    /// keep the permissions it had, not take the sibling's defaults.
+    #[cfg(unix)]
+    #[test]
+    fn tag_write_keeps_the_track_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, path) = copy_valid_mpeg_fixture();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        assert_eq!(
+            write_mp3_atomic(&path, &patch).unwrap(),
+            TrackWriteOutcome::Replaced
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
         fs::remove_dir_all(root).unwrap();
     }
 
