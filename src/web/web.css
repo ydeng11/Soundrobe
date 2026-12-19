@@ -909,8 +909,16 @@
   cursor: pointer;
 }
 
+/* The reference hover surface (--b3), so hover differs from the white section
+   behind the chip. The selected rules below come later and keep their own fill. */
 .sr-facet:hover {
   border-color: var(--sr-border-strong);
+  background: var(--sr-hover);
+  color: var(--sr-text);
+}
+
+/* Muted text drops below 4.5:1 on the hover fill; promote the count with the label. */
+.sr-facet:hover .sr-facet__count {
   color: var(--sr-text);
 }
 

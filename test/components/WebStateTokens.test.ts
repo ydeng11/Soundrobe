@@ -188,6 +188,37 @@ describe("browser workspace state-token contract", () => {
     expect(rule(".sr-table thead th.is-filtering")).toContain("z-index");
   });
 
+  // A facet chip sits on the white section surface. If its hover changes only the
+  // border and text, a pointer user gets almost no sign the chip is clickable, which
+  // AGENTS.md counts as a defect. The fill must be the reference hover surface (--b3),
+  // differ from the surface behind it and from the selected chip, and the muted count
+  // must be lifted because muted text falls below 4.5:1 on that fill.
+  it("gives a facet chip a hover fill distinct from the surface and the selected chip", () => {
+    const rule = (selector: string) =>
+      web.match(new RegExp(`(?:^|\\n)${selector.replace(/[.:]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
+    const resolve = (value: string): string => {
+      const ref = value.match(/^var\((--sr-[\w-]+)\)$/)?.[1];
+      if (!ref) return value;
+      const next = tokens.match(new RegExp(`${ref}:\\s*([^;]+);`))?.[1]?.trim();
+      expect(next, `${ref} is defined`).toBeDefined();
+      return resolve(next!);
+    };
+    const background = (css: string) => css.match(/background:\s*([^;]+);/)?.[1]?.trim() ?? "";
+
+    const hover = background(rule(".sr-facet:hover"));
+    expect(hover).toBe("var(--sr-hover)");
+    const surface = resolve(background(rule(".sr-facet")));
+    expect(surface).toBe(resolve("var(--sr-surface)"));
+    expect(resolve(hover)).not.toBe(surface);
+    expect(resolve(hover)).not.toBe(resolve(background(rule(".sr-facet.is-active"))));
+    expect(rule(".sr-facet:hover .sr-facet__count")).toContain("color: var(--sr-text)");
+    // The selected chip keeps its own fill and count colour while hovered.
+    expect(web.indexOf(".sr-facet.is-active {")).toBeGreaterThan(web.indexOf(".sr-facet:hover {"));
+    expect(web.indexOf(".sr-facet.is-active .sr-facet__count")).toBeGreaterThan(
+      web.indexOf(".sr-facet:hover .sr-facet__count"),
+    );
+  });
+
   it("uses no literal colour in the tag editor, row menu or More tags styles beyond the shadow and backdrop alphas", () => {
     const block = web.slice(web.indexOf("/* ---------- Tag editor, row menu and More tags ---------- */"));
     const literals = block
