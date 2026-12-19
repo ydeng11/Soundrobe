@@ -1732,15 +1732,40 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
             groups.push((description, vec![update.value.clone()]));
         }
     }
+    // Frames read back under their own id keep their bytes when their row is
+    // unchanged, and go when their row was deleted or changed.
+    let mut kept = Vec::new();
+    tag.retain(|frame| {
+        let Some((key, value)) = crate::commands::tracks::id3_frame_row(frame) else {
+            return true;
+        };
+        if value.is_empty() || crate::commands::tracks::is_metadata_editor_key(&key) {
+            return true;
+        }
+        let unchanged = groups
+            .iter()
+            .any(|(group, values)| group.eq_ignore_ascii_case(&key) && values.join("\0") == value);
+        if unchanged {
+            kept.push(key);
+        }
+        unchanged
+    });
     for (description, values) in groups {
-        // The reader keys a standard text frame by its frame id; write it back
-        // to that frame, never to a TXXX frame of the same name.
+        if kept.iter().any(|key| key.eq_ignore_ascii_case(&description)) {
+            continue;
+        }
+        // The reader keys a standard text or URL frame by its frame id; write
+        // it back to that frame, never to a TXXX frame of the same name.
         if let Some(id) = extra_text_frame_id(&description) {
             tag.insert(Frame::Text(TextInformationFrame::new(
                 id,
                 TextEncoding::UTF8,
                 values.join("\0"),
             )));
+            continue;
+        }
+        if let Some(frame) = extra_url_frame(&description, &values[0]) {
+            tag.insert(frame);
             continue;
         }
         let content = if plural_tags::canonical_txxx(&description).is_some() {
@@ -1766,6 +1791,25 @@ fn extra_text_frame_id(key: &str) -> Option<FrameId<'static>> {
         return None;
     }
     FrameId::new(key.to_string()).ok()
+}
+
+/// A URL frame for a row keyed by a standard URL frame id (`WOAR`) or by
+/// `WXXX:<description>`. A URL frame holds one URL.
+fn extra_url_frame(key: &str, url: &str) -> Option<Frame<'static>> {
+    use lofty::id3::v2::{ExtendedUrlFrame, UrlLinkFrame};
+    let upper = key.to_ascii_uppercase();
+    if let Some(description) = upper.strip_prefix("WXXX:").map(|_| &key[5..]) {
+        return Some(Frame::UserUrl(ExtendedUrlFrame::new(
+            TextEncoding::Latin1,
+            description.to_string(),
+            url.to_string(),
+        )));
+    }
+    matches!(
+        upper.as_str(),
+        "WCOM" | "WCOP" | "WOAF" | "WOAR" | "WOAS" | "WORS" | "WPAY" | "WPUB"
+    )
+    .then(|| Frame::Url(UrlLinkFrame::new(FrameId::Valid(Cow::Owned(upper)), url.to_string())))
 }
 
 fn id3_extra_description(key: &str) -> String {
@@ -9339,6 +9383,81 @@ mod tests {
             assert_eq!(read_track_metadata(&path).unwrap().remixers, ["Old Remixer"], "{name}");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// More tags writes back every row it read. Saving the rows unchanged must
+    /// leave iTunes' described comments out of the user's comment and URL
+    /// frames in their own frames, and a deleted text-frame row must delete
+    /// that frame.
+    #[test]
+    fn more_tags_round_trip_is_lossless_for_comments_urls_and_deleted_frames() {
+        use lofty::id3::v2::{CommentFrame, ExtendedUrlFrame, UrlLinkFrame};
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.remove_comment();
+        tag.insert(Frame::Comment(CommentFrame::new(
+            TextEncoding::Latin1,
+            *b"eng",
+            "iTunNORM",
+            " 00000A12 00000B34",
+        )));
+        tag.set_comment("User comment".to_string());
+        apply_text_frame(&mut tag, "TPUB", &Patch::Value("Old Label".into()));
+        tag.insert(Frame::Url(UrlLinkFrame::new(
+            frame_id("WOAR"),
+            "https://artist.example/",
+        )));
+        tag.insert(Frame::UserUrl(ExtendedUrlFrame::new(
+            TextEncoding::Latin1,
+            "Bandcamp",
+            "https://artist.bandcamp.example/",
+        )));
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+
+        let rows = |path: &Path| {
+            crate::commands::tracks::read_extra_tags(path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+                .collect::<Vec<_>>()
+        };
+        let mut edited = rows(&path);
+        edited.retain(|row| row.key != "TPUB");
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(tag.comment().as_deref(), Some("User comment"));
+        assert!((&tag).into_iter().any(|frame| matches!(
+            frame,
+            Frame::Comment(comment)
+                if comment.description == "iTunNORM" && comment.content == " 00000A12 00000B34"
+        )));
+        assert_eq!(tag.get_text(&frame_id("TPUB")), None);
+        assert!(matches!(
+            tag.get(&frame_id("WOAR")),
+            Some(Frame::Url(url)) if url.url() == "https://artist.example/"
+        ));
+        assert!((&tag).into_iter().any(|frame| matches!(
+            frame,
+            Frame::UserUrl(url)
+                if url.description == "Bandcamp" && url.content == "https://artist.bandcamp.example/"
+        )));
+        let user_text = (&tag)
+            .into_iter()
+            .filter_map(|frame| match frame {
+                Frame::UserText(frame) => Some(frame.description.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !user_text.iter().any(|key| key.contains("WOAR") || key.contains("Bandcamp")),
+            "{user_text:?}"
+        );
+        let mut expected = edited.iter().map(|row| (row.key.clone(), row.value.clone())).collect::<Vec<_>>();
+        let mut actual = rows(&path).into_iter().map(|row| (row.key, row.value)).collect::<Vec<_>>();
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

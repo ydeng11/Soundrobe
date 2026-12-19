@@ -494,7 +494,9 @@ fn collect_id3_extra_tags(tag: &Id3v2Tag, source: &str, rows: &mut Vec<ExtraTag>
                     }
                 }
             }
-            Frame::Comment(frame) => push_extra_tag(
+            // A described comment (iTunNORM, iTunSMPB) is player data, not the
+            // user's comment; the writer leaves it alone.
+            Frame::Comment(frame) if frame.description.is_empty() => push_extra_tag(
                 rows,
                 "COMMENT".to_string(),
                 frame.content.to_string(),
@@ -503,27 +505,27 @@ fn collect_id3_extra_tags(tag: &Id3v2Tag, source: &str, rows: &mut Vec<ExtraTag>
             Frame::UnsynchronizedText(frame) => {
                 push_extra_tag(rows, "USLT".to_string(), frame.content.to_string(), source)
             }
-            Frame::Text(frame) => push_extra_tag(
-                rows,
-                frame.id().as_str().to_string(),
-                frame.value.to_string(),
-                source,
-            ),
-            Frame::Url(frame) => {
-                if let Ok(bytes) = frame.as_bytes(lofty::config::WriteOptions::new()) {
-                    if let Ok(value) = String::from_utf8(bytes) {
-                        push_extra_tag(rows, frame.id().as_str().to_string(), value, source);
-                    }
+            frame => {
+                if let Some((key, value)) = id3_frame_row(frame) {
+                    push_extra_tag(rows, key, value, source);
                 }
             }
-            Frame::UserUrl(frame) => push_extra_tag(
-                rows,
-                frame.description.to_string(),
-                frame.content.to_string(),
-                source,
-            ),
-            _ => {}
         }
+    }
+}
+
+/// The More tags row of an ID3 frame kept under its own frame rather than a
+/// TXXX: text and URL frames by frame id, user URLs as `WXXX:<description>`.
+/// The writer maps each row back to the same frame.
+pub(crate) fn id3_frame_row(frame: &Frame<'_>) -> Option<(String, String)> {
+    match frame {
+        Frame::Text(frame) => Some((frame.id().as_str().to_string(), frame.value.to_string())),
+        Frame::Url(frame) => Some((frame.id().as_str().to_string(), frame.url().to_string())),
+        Frame::UserUrl(frame) => Some((
+            format!("WXXX:{}", frame.description),
+            frame.content.to_string(),
+        )),
+        _ => None,
     }
 }
 
