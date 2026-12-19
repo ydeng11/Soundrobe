@@ -37,24 +37,40 @@ function setup(writeTracks = vi.fn(async (updates: Array<{ path: string; fields:
 describe("useTagDrafts", () => {
   it("writes a shared field to every selected file in one call", async () => {
     const { result, writeTracks } = setup();
-    act(() => result.current.setShared(["/a", "/b"], "genre", "Jazz"));
+    act(() => result.current.setShared(["/a", "/b"], "year", "2001"));
     await act(() => result.current.save());
     expect(writeTracks).toHaveBeenCalledTimes(1);
     expect(writeTracks).toHaveBeenCalledWith([
-      { path: "/a", fields: { genre: "Jazz" } },
-      { path: "/b", fields: { genre: "Jazz" } },
+      { path: "/a", fields: { year: "2001" } },
+      { path: "/b", fields: { year: "2001" } },
     ]);
   });
 
   it("never writes a field the files disagree on unless it was edited", async () => {
     const { result, writeTracks } = setup();
-    act(() => result.current.setShared(["/a", "/b"], "genre", "Jazz"));
+    act(() => result.current.setShared(["/a", "/b"], "year", "2001"));
     // Typing into the mixed Album field and clearing it again must restore each file's own value.
     act(() => result.current.setShared(["/a", "/b"], "album", "Typed"));
     act(() => result.current.setShared(["/a", "/b"], "album", ""));
     await act(() => result.current.save());
-    expect(writeTracks.mock.calls[0][0].map((update) => Object.keys(update.fields))).toEqual([["genre"], ["genre"]]);
+    expect(writeTracks.mock.calls[0][0].map((update) => Object.keys(update.fields))).toEqual([["year"], ["year"]]);
     expect(result.current.value("/a", "album")).toBe("One");
+  });
+
+  it("changes each file's own list, and a list edited back to the file's is not a draft", async () => {
+    const { result, writeTracks } = setup();
+    // Credit an extra name on /b alone, then remove it across both files.
+    act(() => result.current.updateList(["/b"], "artists", (list) => [...list, "Only B"]));
+    act(() => result.current.updateList(["/a", "/b"], "artists", (list) => list.filter((name) => name !== "Only B")));
+    // /b is back to what its file holds and /a was never changed, so neither is a draft.
+    expect(result.current.drafts).toEqual({});
+
+    act(() => result.current.updateList(["/a", "/b"], "genre", (list) => [...list, "Jazz"]));
+    await act(() => result.current.save());
+    expect(writeTracks).toHaveBeenCalledWith([
+      { path: "/a", fields: { genre: "Ambient; Jazz" } },
+      { path: "/b", fields: { genre: "Ambient; Jazz" } },
+    ]);
   });
 
   it("refuses to save a track number that is not a whole number, and keeps the draft", async () => {
@@ -67,16 +83,16 @@ describe("useTagDrafts", () => {
     expect(result.current.drafts["/a"]).toEqual({ trackNumber: "3b" });
   });
 
-  it("keeps guest credits when the lead artist is edited", async () => {
+  it("writes the artist list as edited, so guest credits survive a new lead", async () => {
     const { result, writeTracks } = setup();
-    act(() => result.current.setField("/a", "artists", "New Lead"));
+    act(() => result.current.setField("/a", "artists", ["New Lead", "Guest"]));
     await act(() => result.current.save());
     expect(writeTracks.mock.calls[0][0]).toEqual([{ path: "/a", fields: { artists: ["New Lead", "Guest"] } }]);
   });
 
   it("holds each file's draft while another is edited, then saves both", async () => {
     const { result, writeTracks } = setup();
-    act(() => result.current.setField("/a", "genre", "Jazz"));
+    act(() => result.current.setField("/a", "genre", ["Jazz"]));
     act(() => result.current.setField("/b", "year", "2001"));
     expect(Object.keys(result.current.drafts)).toEqual(["/a", "/b"]);
     await act(() => result.current.save());
@@ -93,10 +109,10 @@ describe("useTagDrafts", () => {
         failures: [],
       }));
     const { result } = setup(writeTracks);
-    act(() => result.current.setField("/a", "genre", "Jazz"));
+    act(() => result.current.setField("/a", "genre", ["Jazz"]));
     await act(() => result.current.save());
     expect(result.current.outcome).toEqual({ state: "failed", count: 1, reason: "disk is read-only" });
-    expect(result.current.drafts["/a"]).toEqual({ genre: "Jazz" });
+    expect(result.current.drafts["/a"]).toEqual({ genre: ["Jazz"] });
     expect(result.current.results["/a"]).toEqual({ state: "failed", reason: "disk is read-only" });
 
     await act(() => result.current.save());
@@ -110,7 +126,7 @@ describe("useTagDrafts", () => {
       failures: [{ path: "/b", error: "locked" }],
     }));
     const { result } = setup(writeTracks);
-    act(() => result.current.setShared(["/a", "/b"], "genre", "Jazz"));
+    act(() => result.current.setShared(["/a", "/b"], "year", "2001"));
     await act(() => result.current.save());
     expect(Object.keys(result.current.drafts)).toEqual(["/b"]);
     // The reason names the file, since several files can fail in one save.
@@ -119,7 +135,7 @@ describe("useTagDrafts", () => {
 
   it("cancel discards every draft and the failure that came with it", async () => {
     const { result } = setup(vi.fn().mockRejectedValue(new Error("nope")));
-    act(() => result.current.setField("/a", "genre", "Jazz"));
+    act(() => result.current.setField("/a", "year", "2001"));
     await act(() => result.current.save());
     act(() => result.current.cancel());
     expect(result.current.drafts).toEqual({});
@@ -128,8 +144,10 @@ describe("useTagDrafts", () => {
 
   it("does not write when a field is edited back to what the file holds", async () => {
     const { result, writeTracks } = setup();
-    act(() => result.current.setField("/a", "genre", "Jazz"));
-    act(() => result.current.setField("/a", "genre", "Ambient"));
+    act(() => result.current.setField("/a", "genre", ["Jazz"]));
+    act(() => result.current.setField("/a", "genre", ["Ambient"]));
+    act(() => result.current.setField("/a", "year", "2001"));
+    act(() => result.current.setField("/a", "year", "2019"));
     await act(() => result.current.save());
     expect(writeTracks).not.toHaveBeenCalled();
   });

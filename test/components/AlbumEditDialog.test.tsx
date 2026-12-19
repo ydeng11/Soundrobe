@@ -88,6 +88,12 @@ async function openDialog(api = makeApi(), onClose = vi.fn()) {
   return { api, onClose };
 }
 
+/** Genre is a list: type one genre in its add box and press Enter. */
+function addGenre(genre: string) {
+  fireEvent.change(screen.getByLabelText("Genre"), { target: { value: genre } });
+  fireEvent.keyDown(screen.getByLabelText("Genre"), { key: "Enter" });
+}
+
 describe("AlbumEditDialog", () => {
   it("names the album and starts with every track selected", async () => {
     await openDialog();
@@ -98,13 +104,13 @@ describe("AlbumEditDialog", () => {
 
   it("saves a Genre edit to every selected track in one write", async () => {
     const { api } = await openDialog();
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    addGenre("Jazz");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
     expect(api.writeTracks).toHaveBeenCalledWith([
-      { path: A, fields: { genre: "Jazz" } },
-      { path: B, fields: { genre: "Jazz" } },
+      { path: A, fields: { genre: "Ambient; Jazz" } },
+      { path: B, fields: { genre: "Ambient; Jazz" } },
     ]);
     // The read-back replaces the rows, so the editor reflects what is on disk.
     expect(await screen.findByText("Tags saved to 2 files")).toBeTruthy();
@@ -126,13 +132,13 @@ describe("AlbumEditDialog", () => {
       }),
     });
     await openDialog(api);
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    addGenre("Jazz");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("disk is read-only");
     // The edit is still there to retry.
-    expect((screen.getByLabelText("Genre") as HTMLInputElement).value).toBe("Jazz");
+    expect(screen.getByLabelText("Genre: Jazz")).toBeTruthy();
   });
 
   it("reports per-file failures from a batch write as a failed save", async () => {
@@ -143,7 +149,7 @@ describe("AlbumEditDialog", () => {
       })),
     });
     await openDialog(api);
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    addGenre("Jazz");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
     const alert = await screen.findByRole("alert");
@@ -187,10 +193,10 @@ describe("AlbumEditDialog", () => {
 
   it("undoes a field edit on Escape instead of closing the dialog", async () => {
     const { onClose } = await openDialog();
-    const genre = screen.getByLabelText("Genre") as HTMLInputElement;
-    fireEvent.change(genre, { target: { value: "Jazz" } });
-    fireEvent.keyDown(genre, { key: "Escape" });
-    expect(genre.value).toBe("Ambient");
+    addGenre("Jazz");
+    fireEvent.keyDown(screen.getByLabelText("Genre"), { key: "Escape" });
+    expect(screen.queryByLabelText("Genre: Jazz")).toBeNull();
+    expect(screen.getByLabelText("Genre: Ambient")).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
   });
 

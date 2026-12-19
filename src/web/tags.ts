@@ -1,7 +1,7 @@
 /**
  * The tag model behind the workspace editor, free of React.
  *
- * Two layers. The key tags (title, lead artist, album artist, album, genre,
+ * Two layers. The key tags (title, artists, album artist, album, genres,
  * year, track, disc) are what the editor shows; `keyFieldPatch` turns a draft
  * of them into a write. Every other tag lives in More tags: each file's tags
  * are lists of strings, a row is one value of one tag plus the files that carry
@@ -41,31 +41,96 @@ export function listWords(words: readonly string[]): string {
   return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
-/** The editor's text for one key tag. "artists" is the lead artist only. */
-export function readKeyField(track: TrackData, key: KeyField): string {
+export type ListKeyField = "artists" | "genre";
+export type ScalarKeyField = Exclude<KeyField, ListKeyField>;
+/** A list for the multi-value fields, text for the rest. */
+export type KeyValue<K extends KeyField> = K extends ListKeyField ? readonly string[] : string;
+/** The fields a person changed on one file. */
+export type TagDraft = { [K in KeyField]?: KeyValue<K> };
+
+export function isListKey(key: KeyField): key is ListKeyField {
+  return key === "artists" || key === "genre";
+}
+
+/**
+ * Genres as separate values. Only ";" separates them: Discogs names such as
+ * "Folk, World, & Country" and "Funk / Soul" are one genre each.
+ */
+export function splitGenre(text: string | null): string[] {
+  return (text ?? "").split(";").map((value) => value.trim()).filter(Boolean);
+}
+
+/** New values from what a person typed: one artist name as written, or ";"-separated genres. */
+export function parseEntry(key: ListKeyField, text: string): string[] {
+  if (key === "genre") return splitGenre(text);
+  const name = text.trim();
+  return name ? [name] : [];
+}
+
+function readAny(track: TrackData, key: KeyField): string | readonly string[] {
   switch (key) {
     case "trackNumber": return track.trackNumber != null ? String(track.trackNumber) : "";
     case "title": return track.title ?? "";
-    case "artists": return track.artists[0] ?? track.artist ?? "";
+    case "artists":
+      return (track.artists.length > 0 ? track.artists : track.artist ? [track.artist] : [])
+        .filter((name) => name.trim());
     case "album": return track.album ?? "";
     case "albumArtist": return track.albumArtist ?? track.albumArtists[0] ?? "";
     case "year": return track.year ?? "";
-    case "genre": return track.genre ?? "";
+    case "genre": return splitGenre(track.genre);
     case "disc": return track.discNumber != null ? String(track.discNumber) : "";
   }
 }
 
-/** Credited names after the lead; edited in More tags, never as comma text. */
-export function otherArtists(track: TrackData): string[] {
-  return track.artists.slice(1);
+/** What the file holds for one key tag; artists in credit order, lead first. */
+export function readKeyField<K extends KeyField>(track: TrackData, key: K): KeyValue<K> {
+  return readAny(track, key) as KeyValue<K>;
 }
+
+export function isBlank(value: string | readonly string[]): boolean {
+  return typeof value === "string" ? !value.trim() : value.length === 0;
+}
+
+export function sameValue(a: string | readonly string[], b: string | readonly string[]): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+// Each edit to a multi-value field applies to one file's own list, so with
+// several files the More tags rule holds: a new value goes to every file, a
+// rename or removal only to the files that carry it, and each file keeps its order.
+
+export interface ValueCount {
+  value: string;
+  /** How many of the lists carry it. */
+  count: number;
+}
+
+/** Every value across the lists, in first-seen order. */
+export function unionOf(lists: ReadonlyArray<readonly string[]>): ValueCount[] {
+  const counts = new Map<string, number>();
+  for (const list of lists) {
+    for (const value of new Set(list)) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts].map(([value, count]) => ({ value, count }));
+}
+
+export const addValues = (list: readonly string[], values: readonly string[]): readonly string[] =>
+  [...new Set([...list, ...values])];
+
+export const removeValue = (list: readonly string[], value: string): readonly string[] =>
+  list.filter((item) => item !== value);
+
+/** Replaces `from` in place; a genre renamed to "A; B" becomes two values there. */
+export const renameValue = (list: readonly string[], from: string, to: readonly string[]): readonly string[] =>
+  [...new Set(list.flatMap((item) => (item === from ? to : [item])))];
 
 /**
  * The first number field in a draft that is neither blank nor a whole number.
  * Saving must stop on it: the writer takes whole numbers only, and dropping
  * the field while reporting success would lose the edit.
  */
-export function invalidNumberField(draft: Partial<Record<KeyField, string>>): KeyField | null {
+export function invalidNumberField(draft: TagDraft): KeyField | null {
   for (const key of ["trackNumber", "disc"] as const) {
     const value = draft[key]?.trim();
     if (value && !/^\d+$/.test(value)) return key;
@@ -74,21 +139,26 @@ export function invalidNumberField(draft: Partial<Record<KeyField, string>>): Ke
 }
 
 /**
- * The write payload for the fields a draft touched. The lead artist is
- * replaced in place, so guests and remixers keep their credits. Callers check
- * `invalidNumberField` first.
+ * The write payload for the fields a draft touched. Artists go as the whole
+ * list, lead first; genres go joined with "; ", which the native writers split
+ * back into one entry per genre. Callers check `invalidNumberField` first.
  */
-export function keyFieldPatch(
-  draft: Partial<Record<KeyField, string>>,
-  track: TrackData,
-): Record<string, unknown> {
+/** Trimmed, with blanks and repeats dropped, in order; the last guard before a list is written. */
+const cleanList = (list: readonly string[]): string[] =>
+  [...new Set(list.map((value) => value.trim()).filter(Boolean))];
+
+export function keyFieldPatch(draft: TagDraft, track: TrackData): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(draft) as Array<[KeyField, string]>) {
+  for (const [key, value] of Object.entries(draft) as Array<[KeyField, string | readonly string[]]>) {
+    if (typeof value !== "string") {
+      const list = cleanList(value);
+      if (key === "artists") patch.artists = list;
+      else patch.genre = list.length > 0 ? list.join("; ") : null;
+      continue;
+    }
     const trimmed = value.trim();
     if (key === "trackNumber" || key === "disc") {
       patch[key === "disc" ? "discNumber" : "trackNumber"] = trimmed ? Number(trimmed) : null;
-    } else if (key === "artists") {
-      patch.artists = trimmed ? [trimmed, ...otherArtists(track)] : otherArtists(track);
     } else if (key === "albumArtist") {
       patch.albumArtist = trimmed || null;
       patch.albumArtists = trimmed

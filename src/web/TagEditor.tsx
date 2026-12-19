@@ -2,9 +2,11 @@
  * Key-tag editor for the browser workspace and the album edit dialog.
  *
  * One track shows its key tags; several show only the tags they can share.
- * Every other tag lives in the More tags dialog, opened from the footer or the
- * artist chip. Edits are per-file drafts held by `useTagDrafts`, so Save is the
- * only thing that writes and Cancel always leaves the files alone.
+ * Artists and genres are lists, so each value is its own chip that can be
+ * renamed in place or removed, with a box after them to add more. Every other
+ * tag lives in the More tags dialog, opened from the footer. Edits are per-file
+ * drafts held by `useTagDrafts`, so Save is the only thing that writes and
+ * Cancel always leaves the files alone.
  */
 
 import React from "react";
@@ -16,10 +18,19 @@ import {
   FIELD_LABEL,
   REQUIRED_FIELDS,
   SHARED_FIELDS,
+  addValues,
+  isBlank,
+  isListKey,
   listWords,
-  otherArtists,
+  parseEntry,
   readKeyField,
+  removeValue,
+  renameValue,
+  unionOf,
   type KeyField,
+  type ListKeyField,
+  type ScalarKeyField,
+  type ValueCount,
 } from "./tags";
 import type { TagDraftState } from "./useTagDrafts";
 
@@ -51,6 +62,207 @@ const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const isSaveKey = (event: React.KeyboardEvent) => (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
+const isStepKey = (event: React.KeyboardEvent) => event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp");
+
+interface ValueFieldProps {
+  /** The add box's id, which the field label names. */
+  id: string;
+  field: ListKeyField;
+  /** Every value across the selection; `count` below `total` marks a value only some tracks carry. */
+  values: readonly ValueCount[];
+  total: number;
+  /** Values the files already hold, so a value being added stands out. */
+  onFile: ReadonlySet<string>;
+  listId?: string;
+  readOnly: boolean;
+  className: string;
+  placeholder: string;
+  onAdd: (values: string[]) => void;
+  onRemove: (value: string) => void;
+  onRename: (from: string, to: string[]) => void;
+  /** Field-wide keys (Escape undo, Alt+Arrow), after anything typed here is committed. */
+  onFieldKey: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+}
+
+/**
+ * One multi-value tag as chips. Typing in a chip renames that value and typing
+ * in the add box adds new ones; both take effect on Enter or on leaving the
+ * box, so a half-typed name never merges into or erases another value.
+ */
+function ValueField({
+  id, field, values, total, onFile, listId, readOnly, className, placeholder,
+  onAdd, onRemove, onRename, onFieldKey,
+}: ValueFieldProps) {
+  const [text, setText] = React.useState("");
+  const [edit, setEdit] = React.useState<{ from: string; text: string } | null>(null);
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const boxRef = React.useRef<HTMLDivElement>(null);
+  const noun = FIELD_LABEL[field];
+  const everywhere = (value: string) => values.some((item) => item.value === value && item.count === total);
+
+  const commitAdd = () => {
+    const parsed = parseEntry(field, text);
+    if (parsed.length === 0) {
+      setText("");
+      return;
+    }
+    const fresh = parsed.filter((value) => !everywhere(value));
+    if (fresh.length === 0) {
+      setNotice(`“${parsed[0]}” is already listed.`);
+      return;
+    }
+    setText("");
+    setNotice(null);
+    onAdd(fresh);
+  };
+
+  const commitEdit = () => {
+    if (!edit) return;
+    setEdit(null);
+    const parsed = parseEntry(field, edit.text);
+    if (parsed.length === 1 && parsed[0] === edit.from) return;
+    if (parsed.length === 0) {
+      onRemove(edit.from);
+      return;
+    }
+    const taken = parsed.find((value) => value !== edit.from && values.some((item) => item.value === value));
+    if (taken) {
+      setNotice(`“${taken}” is already listed.`);
+      return;
+    }
+    setNotice(null);
+    onRename(edit.from, parsed);
+  };
+
+  const onAddKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitAdd();
+    } else if (event.key === "Escape" && text) {
+      event.preventDefault();
+      event.stopPropagation();
+      setText("");
+      setNotice(null);
+    } else if (event.key === "Backspace" && !text && values.length > 0) {
+      // Step back into the last value rather than deleting it unseen.
+      event.preventDefault();
+      boxRef.current?.querySelector<HTMLInputElement>(".sr-value:last-of-type input")?.focus();
+    } else {
+      if (isSaveKey(event) || isStepKey(event)) commitAdd();
+      onFieldKey(event);
+    }
+  };
+
+  const onValueKey = (event: React.KeyboardEvent<HTMLInputElement>, value: string) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitEdit();
+    } else if (event.key === "Escape" && edit?.from === value && edit.text !== value) {
+      event.preventDefault();
+      event.stopPropagation();
+      setEdit(null);
+    } else {
+      if (isSaveKey(event) || isStepKey(event)) commitEdit();
+      onFieldKey(event);
+    }
+  };
+
+  return (
+    <>
+      <div
+        ref={boxRef}
+        className={`sr-values ${className}`}
+        // A click on the box between chips lands in the add box, as it would in one text field.
+        onMouseDown={(event) => {
+          if (event.target !== boxRef.current) return;
+          event.preventDefault();
+          boxRef.current?.querySelector<HTMLInputElement>(".sr-values__add")?.focus();
+        }}
+      >
+        {values.map(({ value, count }, index) => {
+          const partial = count < total;
+          const shown = edit?.from === value ? edit.text : value;
+          const lead = field === "artists" && total === 1 && values.length > 1 && index === 0;
+          return (
+            <span
+              // Position, not value: a rename keeps its chip, so a click on its x
+              // that blurred (and so renamed) the chip still lands on the same button.
+              key={index}
+              className={`sr-value${partial ? " is-partial" : ""}${onFile.has(value) ? "" : " is-new"}`}
+              title={partial ? `${value}: on ${count} of ${total} tracks` : value}
+            >
+              <span className="sr-value__sizer" data-value={shown}>
+                <input
+                  className="sr-value__text"
+                  // One character of intrinsic width, so the sizer's copy of the text sets it.
+                  size={1}
+                  value={shown}
+                  aria-label={`${noun}: ${value}${lead ? ", lead artist" : ""}${partial ? `, on ${count} of ${total} tracks` : ""}`}
+                  readOnly={readOnly}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setEdit({ from: value, text: event.target.value });
+                    setNotice(null);
+                  }}
+                  onBlur={commitEdit}
+                  onKeyDown={(event) => onValueKey(event, value)}
+                />
+              </span>
+              {lead && <span className="sr-value__lead" aria-hidden="true">lead</span>}
+              {partial && (
+                <button
+                  type="button"
+                  className="sr-value__give"
+                  aria-label={`Give ${value} to the other ${plural(total - count, "track")}`}
+                  title={`Give ${value} to the other ${plural(total - count, "track")}`}
+                  disabled={readOnly}
+                  onClick={() => {
+                    setNotice(null);
+                    onAdd([value]);
+                  }}
+                >
+                  {count}/{total}
+                </button>
+              )}
+              <button
+                type="button"
+                className="sr-value__remove"
+                aria-label={`Remove ${value}${partial ? ` from ${plural(count, "track")}` : ""}`}
+                disabled={readOnly}
+                onClick={() => {
+                  setNotice(null);
+                  onRemove(value);
+                }}
+              >
+                ×
+              </button>
+            </span>
+          );
+        })}
+        <input
+          id={id}
+          className="sr-values__add"
+          data-field={field}
+          value={text}
+          placeholder={placeholder}
+          list={listId}
+          readOnly={readOnly}
+          autoComplete="off"
+          aria-invalid={notice ? true : undefined}
+          onChange={(event) => {
+            setText(event.target.value);
+            setNotice(null);
+          }}
+          onBlur={commitAdd}
+          onKeyDown={onAddKey}
+        />
+      </div>
+      {notice && <p className="sr-values__notice" role="status">{notice}</p>}
+    </>
+  );
+}
 
 export function TagEditor({
   tracks,
@@ -72,13 +284,17 @@ export function TagEditor({
   const draftPaths = Object.keys(drafts.drafts);
   const dirty = draftPaths.length > 0;
   const stepSelect = React.useRef<KeyField | null>(null);
+  // Cmd/Ctrl+S saves after the render that commits a value still being typed.
+  const [saveRequested, setSaveRequested] = React.useState(false);
 
   // Stepping to another track keeps the focused field and selects its text, so typing replaces it.
   React.useLayoutEffect(() => {
     const key = stepSelect.current;
     if (!key) return;
     stepSelect.current = null;
-    rootRef.current?.querySelector<HTMLInputElement>(`[data-field="${key}"]`)?.select();
+    const input = rootRef.current?.querySelector<HTMLInputElement>(`[data-field="${key}"]`);
+    input?.focus();
+    input?.select();
   }, [single?.path]);
 
   React.useEffect(() => {
@@ -87,13 +303,20 @@ export function TagEditor({
       // A modal over the editor has its own Apply; saving drafts behind it would surprise.
       if ((event.target as Element | null)?.closest?.("[data-modal-tags]")) return;
       event.preventDefault();
-      void drafts.save();
+      setSaveRequested(true);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drafts]);
+  }, []);
 
-  const fillState = (key: KeyField) => {
+  const { save } = drafts;
+  React.useEffect(() => {
+    if (!saveRequested) return;
+    setSaveRequested(false);
+    void save();
+  }, [saveRequested, save]);
+
+  const fillState = (key: ScalarKeyField) => {
     const onFile = new Set(multi.map((track) => readKeyField(track, key)));
     const current = new Set(multi.map((track) => drafts.value(track.path, key)));
     return {
@@ -104,7 +327,7 @@ export function TagEditor({
   };
 
   const onFieldKey = (event: React.KeyboardEvent<HTMLInputElement>, key: KeyField) => {
-    if (event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp") && single && onStep) {
+    if (isStepKey(event) && single && onStep) {
       event.preventDefault();
       stepSelect.current = key;
       onStep(event.key === "ArrowDown" ? 1 : -1);
@@ -122,36 +345,53 @@ export function TagEditor({
     }
   };
 
-  /** Values these tracks already use, offered while typing. */
-  const suggestions = (key: KeyField) =>
-    [...new Set(suggestionTracks.map((track) => readKeyField(track, key).trim()).filter(Boolean))].sort().slice(0, 40);
+  /**
+   * Values these tracks already use, offered while typing. Lists offer single
+   * values, leaving out any every selected track already carries.
+   */
+  const suggestions = (key: KeyField) => {
+    const everywhere = isListKey(key)
+      ? new Set(unionOf(tracks.map((track) => drafts.value(track.path, key)))
+        .filter((item) => item.count === tracks.length).map((item) => item.value))
+      : new Set<string>();
+    return [...new Set(suggestionTracks.flatMap((track) => {
+      const value = readKeyField(track, key);
+      return typeof value === "string" ? [value.trim()] : value;
+    }).filter((value) => value && !everywhere.has(value)))].sort().slice(0, 40);
+  };
 
-  const field = (key: KeyField, extra?: React.ReactNode, className = "") => {
+  const isTouched = (key: KeyField) => tracks.some((track) => drafts.drafts[track.path]?.[key] !== undefined);
+
+  /** One reasoning per album under review among the selection, for this tag. */
+  const reviewNotesOf = (key: KeyField) => [...new Set(tracks.flatMap((track) => {
+    const review = reviews?.get(track.path);
+    return review?.fields.includes(key) ? [review.note] : [];
+  }))];
+
+  const labelRow = (key: KeyField, id: string, reviewNotes: string[]) => (
+    <div className="sr-tags__label">
+      <label htmlFor={id}>{FIELD_LABEL[key]}</label>
+      {reviewNotes.length > 0 && (
+        <DetailsTip label="Why?" srLabel={`${FIELD_LABEL[key]} needs review`}>
+          {reviewNotes.map((note) => <span key={note}>{note}</span>)}
+        </DetailsTip>
+      )}
+    </div>
+  );
+
+  const field = (key: ScalarKeyField, className = "") => {
     const state = single ? null : fillState(key);
     const current = single ? drafts.value(single.path, key) : state!.value;
-    const touched = tracks.some((track) => drafts.drafts[track.path]?.[key] !== undefined);
     const missing = Boolean(single) && REQUIRED_FIELDS.includes(key) && !current.trim();
-    // One reasoning per album under review among the selection, for this tag.
-    const reviewNotes = [...new Set(tracks.flatMap((track) => {
-      const review = reviews?.get(track.path);
-      return review?.fields.includes(key) ? [review.note] : [];
-    }))];
+    const reviewNotes = reviewNotesOf(key);
     const id = `${uid}-${key}`;
     return (
       <div className={`sr-tags__field ${className}`}>
-        <div className="sr-tags__label">
-          <label htmlFor={id}>{FIELD_LABEL[key]}</label>
-          {extra}
-          {reviewNotes.length > 0 && (
-            <DetailsTip label="Why?" srLabel={`${FIELD_LABEL[key]} needs review`}>
-              {reviewNotes.map((note) => <span key={note}>{note}</span>)}
-            </DetailsTip>
-          )}
-        </div>
+        {labelRow(key, id, reviewNotes)}
         <div className="sr-tags__control">
           <input
             id={id}
-            className={`sr-tags__input${touched ? " is-draft" : ""}${missing ? " is-missing" : ""}${reviewNotes.length > 0 ? " is-review" : ""}`}
+            className={`sr-tags__input${isTouched(key) ? " is-draft" : ""}${missing ? " is-missing" : ""}${reviewNotes.length > 0 ? " is-review" : ""}`}
             data-field={key}
             value={current}
             placeholder={state?.mixed ? "Mixed values" : missing ? "Missing" : undefined}
@@ -171,22 +411,37 @@ export function TagEditor({
     );
   };
 
-  const othersCount = single ? otherArtists(single).length : 0;
-  const multiCredits = multi.some((track) => otherArtists(track).length > 0);
-  const artistChip = (othersCount > 0 || multiCredits) && (
-    <button
-      type="button"
-      className="sr-tags__chip"
-      aria-label={
-        single
-          ? `${plural(othersCount, "more artist")}. Edit every credit in More tags`
-          : "Edit every artist credit in More tags"
-      }
-      onClick={() => onMoreTags("artists")}
-    >
-      {single ? `+${othersCount} more` : "All names…"}
-    </button>
-  );
+  const valueField = (key: ListKeyField) => {
+    const values = unionOf(tracks.map((track) => drafts.value(track.path, key)));
+    const missing = Boolean(single) && REQUIRED_FIELDS.includes(key) && values.length === 0;
+    const reviewNotes = reviewNotesOf(key);
+    const id = `${uid}-${key}`;
+    const noun = FIELD_LABEL[key].toLowerCase();
+    return (
+      <div className="sr-tags__field sr-tags__field--wide">
+        {labelRow(key, id, reviewNotes)}
+        <ValueField
+          // Typed text belongs to the tracks it was typed for.
+          key={editing.join("\n")}
+          id={id}
+          field={key}
+          values={values}
+          total={tracks.length}
+          onFile={new Set(tracks.flatMap((track) => readKeyField(track, key)))}
+          listId={`${uid}-list-${key}`}
+          readOnly={saving}
+          className={`${isTouched(key) ? " is-draft" : ""}${missing ? " is-missing" : ""}${reviewNotes.length > 0 ? " is-review" : ""}`}
+          placeholder={missing ? "Missing" : values.length === 0 ? `Add ${noun}` : `Add another ${noun}`}
+          onAdd={(added) => drafts.updateList(editing, key, (list) => addValues(list, added))}
+          onRemove={(value) => drafts.updateList(editing, key, (list) => removeValue(list, value))}
+          onRename={(from, to) => drafts.updateList(editing, key, (list) => renameValue(list, from, to))}
+          onFieldKey={(event) => onFieldKey(event, key)}
+        />
+      </div>
+    );
+  };
+
+  const anyField = (key: KeyField) => (isListKey(key) ? valueField(key) : field(key));
 
   const numberField = (key: "trackNumber" | "disc", total: number | null) => {
     const id = `${uid}-${key}`;
@@ -236,7 +491,7 @@ export function TagEditor({
     tone = "saved";
     message = outcome.count === 1 ? "Tags saved to file" : `Tags saved to ${outcome.count} files`;
   } else if (single) {
-    const missing = REQUIRED_FIELDS.filter((key) => !drafts.value(single.path, key).trim()).map(
+    const missing = REQUIRED_FIELDS.filter((key) => isBlank(drafts.value(single.path, key))).map(
       (key) => REQUIRED_NAME[key] ?? key,
     );
     if (missing.length > 0) {
@@ -288,11 +543,11 @@ export function TagEditor({
           </header>
           {single ? (
             <div className="sr-tags__fields">
-              {field("title", null, "sr-tags__field--wide")}
-              {field("artists", artistChip)}
+              {field("title", "sr-tags__field--wide")}
+              {valueField("artists")}
               {field("albumArtist")}
               {field("album")}
-              {field("genre")}
+              {valueField("genre")}
               {field("year")}
               <div className="sr-tags__field sr-tags__field--pair">
                 {numberField("trackNumber", single.trackTotal)}
@@ -301,11 +556,10 @@ export function TagEditor({
             </div>
           ) : (
             <div className="sr-tags__fields">
-              {SHARED_FIELDS.map((key) => (
-                <React.Fragment key={key}>{field(key, key === "artists" ? artistChip : null)}</React.Fragment>
-              ))}
+              {SHARED_FIELDS.map((key) => <React.Fragment key={key}>{anyField(key)}</React.Fragment>)}
               <p className="sr-tags__note">
-                Title and track number stay per track. Suggestions list values these tracks already use.
+                Title and track number stay per track. A dashed value with a count is on only some
+                tracks; add it again to give it to all. Suggestions list values these tracks already use.
               </p>
             </div>
           )}

@@ -153,8 +153,17 @@ describe("browser workspace state-token contract", () => {
   it("gives the editor's controls a hover, a ring and a disabled state, and lifts muted text on hover", () => {
     const rule = (selector: string) =>
       web.match(new RegExp(`${selector.replace(/[.\[\]="(),:>\s-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
-    expect(rule(".sr-tags__chip:hover")).toContain("var(--sr-hover)");
-    expect(rule(".sr-tags__chip:focus-visible")).toContain("var(--sr-focus-ring)");
+    // Each artist or genre chip is a text input plus a remove button; the add box follows them.
+    expect(rule(".sr-value__remove:hover:not(:disabled)")).toContain("var(--sr-hover)");
+    expect(rule(".sr-value__remove:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-value__remove:disabled")).toContain("var(--sr-disabled-opacity)");
+    expect(rule(".sr-value__give:hover:not(:disabled)")).toContain("var(--sr-hover)");
+    expect(rule(".sr-value__give:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-value__give:disabled")).toContain("var(--sr-disabled-opacity)");
+    expect(rule(".sr-value__text:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-values__add:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-value:hover")).not.toBe("");
+    expect(rule(".sr-values:hover")).not.toBe("");
     expect(rule(".sr-tags__input:focus-visible")).toContain("var(--sr-focus-ring)");
     expect(rule(".sr-tags__input:disabled")).toContain("var(--sr-disabled-opacity)");
     expect(rule(".sr-tags__input:hover:not(:disabled)")).not.toBe("");

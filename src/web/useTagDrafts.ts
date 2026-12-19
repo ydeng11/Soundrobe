@@ -10,9 +10,20 @@
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
 import { fileNameOf } from "./columns";
-import { FIELD_LABEL, invalidNumberField, keyFieldPatch, readKeyField, type KeyField } from "./tags";
+import {
+  FIELD_LABEL,
+  invalidNumberField,
+  isListKey,
+  keyFieldPatch,
+  readKeyField,
+  sameValue,
+  type KeyField,
+  type KeyValue,
+  type ListKeyField,
+  type ScalarKeyField,
+  type TagDraft,
+} from "./tags";
 
-export type TagDraft = Partial<Record<KeyField, string>>;
 export type SaveResult = { state: "saved" } | { state: "failed"; reason: string };
 export type SaveOutcome =
   | { state: "saved"; count: number }
@@ -21,13 +32,19 @@ export type SaveOutcome =
 export interface TagDraftState {
   drafts: Record<string, TagDraft>;
   /** The draft value if there is one, else what the file holds. */
-  value: (path: string, key: KeyField) => string;
-  setField: (path: string, key: KeyField, value: string) => void;
+  value: <K extends KeyField>(path: string, key: K) => KeyValue<K>;
+  setField: <K extends KeyField>(path: string, key: K, value: KeyValue<K>) => void;
   /**
-   * Set one field on several files. Clearing a field that was mixed on file
+   * Set one text field on several files. Clearing a field that was mixed on file
    * restores each file's own value, so an untouched mixed field is never written.
    */
-  setShared: (paths: readonly string[], key: KeyField, value: string) => void;
+  setShared: (paths: readonly string[], key: ScalarKeyField, value: string) => void;
+  /** Change each file's own list, so a value only some files carry stays theirs. */
+  updateList: (
+    paths: readonly string[],
+    key: ListKeyField,
+    change: (list: readonly string[]) => readonly string[],
+  ) => void;
   save: () => Promise<void>;
   cancel: () => void;
   /** Record files written elsewhere (More tags) so their status and message update. */
@@ -66,29 +83,52 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
     });
   }, [byPath]);
 
-  const value = (path: string, key: KeyField): string => {
+  const value = <K extends KeyField>(path: string, key: K): KeyValue<K> => {
     const track = byPath.get(path);
-    return drafts[path]?.[key] ?? (track ? readKeyField(track, key) : "");
+    const empty = (isListKey(key) ? [] : "") as KeyValue<K>;
+    return (drafts[path]?.[key] as KeyValue<K> | undefined) ?? (track ? readKeyField(track, key) : empty);
   };
 
-  const withField = (current: Record<string, TagDraft>, path: string, key: KeyField, next: string) => {
+  const withField = <K extends KeyField>(
+    current: Record<string, TagDraft>,
+    path: string,
+    key: K,
+    next: KeyValue<K>,
+  ) => {
     const track = byPath.get(path);
     if (!track) return current;
-    const fields = { ...current[path] };
-    if (next === readKeyField(track, key)) delete fields[key];
-    else fields[key] = next;
+    const fields: TagDraft = { ...current[path] };
+    if (sameValue(next, readKeyField(track, key))) delete fields[key];
+    else (fields as Record<K, KeyValue<K>>)[key] = next;
     const copy = { ...current };
     if (Object.keys(fields).length > 0) copy[path] = fields;
     else delete copy[path];
     return copy;
   };
 
-  const setField = (path: string, key: KeyField, next: string) => {
+  const setField = <K extends KeyField>(path: string, key: K, next: KeyValue<K>) => {
     setDrafts((current) => withField(current, path, key, next));
     setOutcome(null);
   };
 
-  const setShared = (paths: readonly string[], key: KeyField, next: string) => {
+  const updateList = (
+    paths: readonly string[],
+    key: ListKeyField,
+    change: (list: readonly string[]) => readonly string[],
+  ) => {
+    setDrafts((current) => {
+      let copy = current;
+      for (const path of paths) {
+        const track = byPath.get(path);
+        if (!track) continue;
+        copy = withField(copy, path, key, change(copy[path]?.[key] ?? readKeyField(track, key)));
+      }
+      return copy;
+    });
+    setOutcome(null);
+  };
+
+  const setShared = (paths: readonly string[], key: ScalarKeyField, next: string) => {
     const mixedOnFile =
       new Set(paths.map((path) => (byPath.get(path) ? readKeyField(byPath.get(path)!, key) : ""))).size > 1;
     setDrafts((current) => {
@@ -177,5 +217,5 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
     setOutcome({ state: "saved", count: paths.length });
   };
 
-  return { drafts, value, setField, setShared, save, cancel, noteSaved, saving, outcome, results };
+  return { drafts, value, setField, setShared, updateList, save, cancel, noteSaved, saving, outcome, results };
 }

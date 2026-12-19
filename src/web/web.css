@@ -2812,23 +2812,30 @@
   border-color: var(--sr-text-muted);
 }
 
+.sr-values.is-draft,
 .sr-tags__input.is-draft {
   border-color: var(--sr-primary);
   background: linear-gradient(var(--sr-primary-soft), var(--sr-primary-soft)), var(--sr-surface);
 }
 
 /* A tag the album's review asks about looks like a missing one until it is edited. */
+.sr-values.is-missing,
+.sr-values.is-review:not(.is-draft),
 .sr-tags__input.is-missing,
 .sr-tags__input.is-review:not(.is-draft) {
   border: 1px solid var(--sr-warning);
   background: linear-gradient(var(--sr-warning-soft), var(--sr-warning-soft)), var(--sr-surface);
 }
 
+.sr-value__text:disabled,
+.sr-values__add:disabled,
 .sr-tags__input:disabled {
   opacity: var(--sr-disabled-opacity);
   cursor: not-allowed;
 }
 
+.sr-value__text[readonly]:not(:disabled),
+.sr-values__add[readonly]:not(:disabled),
 .sr-tags__input[readonly]:not(:disabled) {
   cursor: progress;
 }
@@ -2853,7 +2860,194 @@
   line-height: var(--sr-lh-base);
 }
 
-.sr-tags__chip,
+/*
+ * Artists and genres: one chip per value inside a box shaped like the text
+ * inputs, then an add box. A chip's text is itself an input, so renaming is
+ * typing. A dashed chip with a count is on only some of the selected tracks;
+ * a primary chip is a value the files do not hold yet.
+ */
+.sr-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sr-space-4);
+  min-height: 26px;
+  padding: var(--sr-space-2);
+  border: 1px solid var(--sr-border-strong);
+  border-radius: var(--sr-space-4);
+  background: var(--sr-surface);
+  font-size: var(--sr-fs-sm);
+  line-height: var(--sr-lh-base);
+  cursor: text;
+}
+
+.sr-values:hover {
+  border-color: var(--sr-text-muted);
+}
+
+.sr-value {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: 20px;
+  border: 1px solid var(--sr-border-strong);
+  border-radius: var(--sr-radius-pill);
+  background: var(--sr-surface-soft);
+}
+
+.sr-value:hover {
+  border-color: var(--sr-text-muted);
+}
+
+.sr-value.is-partial {
+  border-style: dashed;
+  background: var(--sr-surface);
+}
+
+.sr-value.is-new {
+  border-color: var(--sr-primary);
+  background: linear-gradient(var(--sr-primary-soft), var(--sr-primary-soft)), var(--sr-surface);
+}
+
+/* The hidden copy of the text sizes the chip's input to its value. */
+.sr-value__sizer {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
+.sr-value__sizer::after,
+.sr-value__text {
+  grid-area: 1 / 1;
+  min-width: 1ch;
+  padding: 0 var(--sr-space-2) 0 var(--sr-space-6);
+  font: inherit;
+  white-space: pre;
+}
+
+.sr-value__sizer::after {
+  content: attr(data-value) " ";
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.sr-value__text {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: var(--sr-radius-pill);
+  background: transparent;
+  color: var(--sr-text);
+  text-overflow: ellipsis;
+}
+
+.sr-value__text:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: 0;
+}
+
+.sr-value__lead {
+  flex: none;
+  color: var(--sr-text-muted);
+  font-size: var(--sr-fs-2xs);
+  line-height: var(--sr-lh-tight);
+  text-transform: uppercase;
+}
+
+.sr-value__give {
+  flex: none;
+  padding: 0 var(--sr-space-2);
+  border: 0;
+  border-radius: var(--sr-radius-pill);
+  background: transparent;
+  color: var(--sr-text-muted);
+  font: inherit;
+  font-size: var(--sr-fs-2xs);
+  line-height: var(--sr-lh-tight);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.sr-value__give:hover:not(:disabled) {
+  background: var(--sr-hover);
+  color: var(--sr-text);
+}
+
+.sr-value__give:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: -2px;
+}
+
+.sr-value__give:disabled {
+  opacity: var(--sr-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.sr-value__remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 0 1px 0 var(--sr-space-2);
+  padding: 0;
+  border: 0;
+  border-radius: var(--sr-radius-pill);
+  background: transparent;
+  color: var(--sr-text-muted);
+  font: inherit;
+  font-size: var(--sr-fs-base);
+  line-height: var(--sr-lh-glyph);
+  cursor: pointer;
+}
+
+.sr-value__remove:hover:not(:disabled) {
+  background: var(--sr-hover);
+  color: var(--sr-text);
+}
+
+.sr-value__remove:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: -2px;
+}
+
+.sr-value__remove:disabled {
+  opacity: var(--sr-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.sr-values__add {
+  flex: 1 0 7rem;
+  min-width: 7rem;
+  height: 20px;
+  padding: 0 var(--sr-space-4);
+  border: 0;
+  border-radius: var(--sr-space-2);
+  background: transparent;
+  color: var(--sr-text);
+  font: inherit;
+}
+
+.sr-values__add::placeholder {
+  color: var(--sr-text-muted);
+}
+
+.sr-values__add:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: 0;
+}
+
+.sr-values__notice {
+  margin: 0;
+  color: var(--sr-warning-text);
+  font-size: var(--sr-fs-xs);
+  line-height: var(--sr-lh-base);
+}
+
 .sr-credit-count {
   flex: none;
   border: 1px solid var(--sr-border-strong);
@@ -2861,25 +3055,11 @@
   background: var(--sr-surface);
   color: var(--sr-text);
   font-size: var(--sr-fs-xs);
-  line-height: var(--sr-lh-base);
   font-weight: var(--sr-fw-semibold);
   font-variant-numeric: tabular-nums;
-}
-
-.sr-tags__chip {
-  height: 20px;
-  padding: 0 var(--sr-space-6);
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.sr-tags__chip:hover {
-  background: var(--sr-hover);
-}
-
-.sr-tags__chip:focus-visible {
-  outline: 2px solid var(--sr-focus-ring);
-  outline-offset: -2px;
+  display: inline-block;
+  padding: 0 var(--sr-space-4);
+  line-height: var(--sr-lh-tight);
 }
 
 /* Credits cell: all values while they fit, "lead +N" once the text would be cut. */
@@ -2907,12 +3087,6 @@
 
 .sr-fit__probe::after {
   content: attr(data-text);
-}
-
-.sr-credit-count {
-  display: inline-block;
-  padding: 0 var(--sr-space-4);
-  line-height: var(--sr-lh-tight);
 }
 
 /* Message on its own line, actions under it: the outcome sits where Save was pressed. */
@@ -3043,8 +3217,14 @@
     height: 44px;
   }
 
-  .sr-tags__chip {
+  .sr-value,
+  .sr-values__add {
     height: 28px;
+  }
+
+  .sr-value__remove {
+    width: 26px;
+    height: 26px;
   }
 }
 

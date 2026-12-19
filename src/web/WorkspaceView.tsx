@@ -28,7 +28,7 @@ import {
   reviewReleasesByPath,
   trackReviews,
 } from "./review";
-import { FIELD_LABEL, listWords, readKeyField, REQUIRED_FIELDS } from "./tags";
+import { FIELD_LABEL, isBlank, listWords, readKeyField, REQUIRED_FIELDS } from "./tags";
 import { useTagDrafts } from "./useTagDrafts";
 import { COLUMNS_KEY, DETAILS_KEY, loadDetailsVisible, loadVisibleColumns } from "./workspacePrefs";
 
@@ -417,7 +417,7 @@ export function WorkspaceView({
   // album is under review: the filter must agree with the album's Review badge.
   const attentionPaths = new Set<string>();
   for (const track of directoryTracks) {
-    const missing = REQUIRED_FIELDS.some((key) => !readKeyField(track, key).trim());
+    const missing = REQUIRED_FIELDS.some((key) => isBlank(readKeyField(track, key)));
     if (drafts.results[track.path]?.state === "failed" || missing || reviewsByTrack.has(track.path)) {
       attentionPaths.add(track.path);
     }

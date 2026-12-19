@@ -12,6 +12,7 @@ import {
   invalidNumberField,
   keyFieldPatch,
   newRow,
+  parseEntry,
   planWrites,
   readKeyField,
   rowsOf,
@@ -55,15 +56,45 @@ function track(path: string, overrides: Partial<TrackData> = {}): TrackData {
 
 const extra = (key: string, value: string): ExtraTag => ({ key, value, source: "vorbis" });
 
-describe("keyFieldPatch", () => {
-  it("replaces the lead artist in place so guest credits survive", () => {
-    const guest = track("/a.flac", { artists: ["Lead", "Guest"] });
-    expect(keyFieldPatch({ artists: "New Lead" }, guest)).toEqual({ artists: ["New Lead", "Guest"] });
+describe("multi-value key tags", () => {
+  it("reads genres as separate values split on ';' only, so Discogs names with commas and slashes stay whole", () => {
+    const t = track("/a.flac", { genre: "Folk, World, & Country; Funk / Soul;  ; Jazz " });
+    expect(readKeyField(t, "genre")).toEqual(["Folk, World, & Country", "Funk / Soul", "Jazz"]);
+    expect(readKeyField(track("/a.flac", { genre: null }), "genre")).toEqual([]);
   });
 
-  it("clearing the lead artist keeps the guests rather than erasing every credit", () => {
+  it("reads every credited artist, lead first, falling back to the joined artist on older files", () => {
+    expect(readKeyField(track("/a.flac", { artists: ["Lead", "Guest"] }), "artists")).toEqual(["Lead", "Guest"]);
+    expect(readKeyField(track("/a.flac", { artists: [], artist: "Solo" }), "artists")).toEqual(["Solo"]);
+  });
+
+  it("never splits a typed artist name, so 'Earth, Wind & Fire' is one credit", () => {
+    expect(parseEntry("artists", "  Earth, Wind & Fire ")).toEqual(["Earth, Wind & Fire"]);
+    expect(parseEntry("artists", "Simon; Garfunkel")).toEqual(["Simon; Garfunkel"]);
+    expect(parseEntry("genre", "Rock; Funk / Soul")).toEqual(["Rock", "Funk / Soul"]);
+    expect(parseEntry("genre", " ; ")).toEqual([]);
+  });
+});
+
+describe("keyFieldPatch", () => {
+  it("writes the whole artist list, lead first, so guest credits are kept or dropped exactly as shown", () => {
     const guest = track("/a.flac", { artists: ["Lead", "Guest"] });
-    expect(keyFieldPatch({ artists: " " }, guest)).toEqual({ artists: ["Guest"] });
+    expect(keyFieldPatch({ artists: ["New Lead", "Guest"] }, guest)).toEqual({ artists: ["New Lead", "Guest"] });
+    expect(keyFieldPatch({ artists: ["Lead"] }, guest)).toEqual({ artists: ["Lead"] });
+  });
+
+  it("joins genres with '; ' for the native writers to split, and clears the tag when none are left", () => {
+    expect(keyFieldPatch({ genre: ["Folk, World, & Country", "Jazz"] }, track("/a.flac"))).toEqual({
+      genre: "Folk, World, & Country; Jazz",
+    });
+    expect(keyFieldPatch({ genre: [] }, track("/a.flac"))).toEqual({ genre: null });
+  });
+
+  it("trims, drops blanks and drops repeats from artists and genres before writing", () => {
+    const t = track("/a.flac");
+    expect(keyFieldPatch({ artists: [" Lead ", "", "Guest", "Lead", "  "] }, t)).toEqual({ artists: ["Lead", "Guest"] });
+    expect(keyFieldPatch({ genre: [" Jazz", "Jazz ", "", "Pop"] }, t)).toEqual({ genre: "Jazz; Pop" });
+    expect(keyFieldPatch({ genre: ["  "] }, t)).toEqual({ genre: null });
   });
 
   it("keeps the joined album artist and its first list entry in step", () => {
@@ -75,8 +106,8 @@ describe("keyFieldPatch", () => {
   });
 
   it("writes only the fields the draft names and turns blanks into null", () => {
-    expect(keyFieldPatch({ genre: "Jazz", year: "" }, track("/a.flac"))).toEqual({
-      genre: "Jazz",
+    expect(keyFieldPatch({ album: "Live", year: "" }, track("/a.flac"))).toEqual({
+      album: "Live",
       year: null,
     });
   });
@@ -90,8 +121,7 @@ describe("keyFieldPatch", () => {
     expect(invalidNumberField({ trackNumber: " 7 ", disc: "" })).toBeNull();
   });
 
-  it("reads the lead artist and the album artist fallbacks the table shows", () => {
-    expect(readKeyField(track("/a.flac", { artists: [], artist: "Solo" }), "artists")).toBe("Solo");
+  it("reads the album artist fallback the table shows", () => {
     expect(readKeyField(track("/a.flac", { albumArtist: null, albumArtists: ["Band"] }), "albumArtist")).toBe("Band");
   });
 });

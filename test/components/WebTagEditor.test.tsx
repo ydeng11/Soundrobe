@@ -3,7 +3,9 @@
  * The tag editor is where a person changes files, so these tests pin what keeps
  * those changes safe: nothing is written until Save, Cancel and Escape undo
  * rather than write, several tracks edit only what they share, and a failure is
- * said where Save was pressed with the work still there.
+ * said where Save was pressed with the work still there. Artists and genres are
+ * lists edited value by value in the panel, with the More tags rule for several
+ * tracks: a new value goes to all, a removed or renamed one only where it was.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +49,24 @@ const okWrite = () =>
   }));
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const input = (label: string | RegExp) => screen.getByLabelText(label) as HTMLInputElement;
+
+/** The values a list field shows, one entry each. */
+const valuesOf = (label: "Artist" | "Genre") =>
+  screen.queryAllByLabelText(new RegExp(`^${label}: `)).map((element) => (element as HTMLInputElement).value);
+
+/** Types into a list field's add box and presses Enter. */
+function add(label: "Artist" | "Genre", text: string) {
+  fireEvent.change(input(label), { target: { value: text } });
+  fireEvent.keyDown(input(label), { key: "Enter" });
+}
+
+/** Retypes one value in place and presses Enter. */
+function rename(label: "Artist" | "Genre", from: string, to: string) {
+  const chip = input(new RegExp(`^${label}: ${from}`));
+  fireEvent.change(chip, { target: { value: to } });
+  fireEvent.keyDown(chip, { key: "Enter" });
+}
 
 describe("TagEditor with one track", () => {
   it("offers the key tags and leaves the rest to More tags", () => {
@@ -76,36 +96,107 @@ describe("TagEditor with one track", () => {
     expect(writeTracks).not.toHaveBeenCalled();
   });
 
-  it("saves the staged patch through writeTracks and confirms it", async () => {
+  it("adds a genre as its own value and saves the genres joined for the writer", async () => {
     const writeTracks = okWrite();
     render(<Harness selection={[A]} writeTracks={writeTracks} />);
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    add("Genre", "Jazz");
+    expect(valuesOf("Genre")).toEqual(["Ambient", "Jazz"]);
+    expect(input("Genre").value).toBe("");
     fireEvent.click(button("Save"));
 
     await screen.findByText("Tags saved to file");
-    expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { genre: "Jazz" } }]);
+    expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { genre: "Ambient; Jazz" } }]);
   });
 
-  it("saves with the keyboard shortcut", async () => {
+  it("keeps a Discogs genre with a comma or slash as one value", async () => {
+    const writeTracks = okWrite();
+    const folk = track("/m/f.flac", { genre: "Folk, World, & Country" });
+    render(<Harness selection={[folk]} writeTracks={writeTracks} />);
+    expect(valuesOf("Genre")).toEqual(["Folk, World, & Country"]);
+    add("Genre", "Funk / Soul");
+    expect(valuesOf("Genre")).toEqual(["Folk, World, & Country", "Funk / Soul"]);
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([
+      { path: folk.path, fields: { genre: "Folk, World, & Country; Funk / Soul" } },
+    ]);
+  });
+
+  it("writes only the fields that changed, never an untouched artist or genre list", async () => {
+    const writeTracks = okWrite();
+    const guest = track("/m/g.flac", { artists: ["Lead", "Guest"], genre: "Ambient; Drone" });
+    render(<Harness selection={[guest]} writeTracks={writeTracks} />);
+    fireEvent.change(input("Year"), { target: { value: "2020" } });
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([{ path: guest.path, fields: { year: "2020" } }]);
+  });
+
+  it("refuses a blank or repeated value instead of storing it", () => {
+    render(<Harness selection={[A]} writeTracks={okWrite()} />);
+    add("Genre", "   ");
+    add("Genre", "Ambient");
+    expect(valuesOf("Genre")).toEqual(["Ambient"]);
+    expect(screen.getByText(/“Ambient” is already listed/)).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("shows every credited artist in the panel and edits guests there, with no trip to More tags", async () => {
+    const onMoreTags = vi.fn();
+    const writeTracks = okWrite();
+    const guest = track("/m/g.flac", { artists: ["Lead", "Guest", "Other"] });
+    render(<Harness selection={[guest]} writeTracks={writeTracks} onMoreTags={onMoreTags} />);
+    expect(valuesOf("Artist")).toEqual(["Lead", "Guest", "Other"]);
+    expect(screen.queryByRole("button", { name: /more artist|artist credit/i })).toBeNull();
+
+    rename("Artist", "Lead", "New Lead");
+    fireEvent.click(button("Remove Guest"));
+    // A comma belongs to the name; it never splits one credit into several.
+    add("Artist", "Earth, Wind & Fire");
+    expect(valuesOf("Artist")).toEqual(["New Lead", "Other", "Earth, Wind & Fire"]);
+    fireEvent.click(button("Save"));
+
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([
+      { path: guest.path, fields: { artists: ["New Lead", "Other", "Earth, Wind & Fire"] } },
+    ]);
+    expect(onMoreTags).not.toHaveBeenCalled();
+  });
+
+  it("saves with the keyboard shortcut, including a value still being typed", async () => {
     const writeTracks = okWrite();
     render(<Harness selection={[A]} writeTracks={writeTracks} />);
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
-    fireEvent.keyDown(screen.getByLabelText("Genre"), { key: "s", ctrlKey: true });
+    fireEvent.change(input("Genre"), { target: { value: "Jazz" } });
+    fireEvent.keyDown(input("Genre"), { key: "s", ctrlKey: true });
     await waitFor(() => expect(writeTracks).toHaveBeenCalledTimes(1));
+    expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { genre: "Ambient; Jazz" } }]);
   });
 
-  it("Escape undoes the field's draft, and a second Escape returns to the table", () => {
+  it("Escape clears typing first, then undoes the field's draft, then returns to the table", () => {
     const onReturnToTable = vi.fn();
     render(<Harness selection={[A]} writeTracks={okWrite()} onReturnToTable={onReturnToTable} />);
-    const genre = screen.getByLabelText("Genre") as HTMLInputElement;
-    fireEvent.change(genre, { target: { value: "Jazz" } });
+    add("Genre", "Jazz");
+    fireEvent.change(input("Genre"), { target: { value: "Dro" } });
 
-    fireEvent.keyDown(genre, { key: "Escape" });
-    expect(genre.value).toBe("Ambient");
+    fireEvent.keyDown(input("Genre"), { key: "Escape" });
+    expect(input("Genre").value).toBe("");
+    expect(valuesOf("Genre")).toEqual(["Ambient", "Jazz"]);
+
+    fireEvent.keyDown(input("Genre"), { key: "Escape" });
+    expect(valuesOf("Genre")).toEqual(["Ambient"]);
     expect(onReturnToTable).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(genre, { key: "Escape" });
+    fireEvent.keyDown(input("Genre"), { key: "Escape" });
     expect(onReturnToTable).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape in a value being retyped puts its name back without touching the file", () => {
+    render(<Harness selection={[A]} writeTracks={okWrite()} />);
+    const chip = input(/^Genre: Ambient/);
+    fireEvent.change(chip, { target: { value: "Ambi" } });
+    fireEvent.keyDown(chip, { key: "Escape" });
+    expect(valuesOf("Genre")).toEqual(["Ambient"]);
+    expect(button("Save").disabled).toBe(true);
   });
 
   it("steps to the neighbouring track with Alt+Arrow and offers Prev and Next", () => {
@@ -118,19 +209,17 @@ describe("TagEditor with one track", () => {
     expect(onStep).toHaveBeenCalledTimes(2);
   });
 
-  it("points at guest credits instead of flattening them into one text field", () => {
-    const onMoreTags = vi.fn();
-    const guest = track("/m/g.flac", { artists: ["Lead", "Guest", "Other"] });
-    render(<Harness selection={[guest]} writeTracks={okWrite()} onMoreTags={onMoreTags} />);
-    expect((screen.getByLabelText("Artist") as HTMLInputElement).value).toBe("Lead");
-    fireEvent.click(button(/2 more artists/));
-    expect(onMoreTags).toHaveBeenCalledWith("artists");
-  });
-
   it("flags a missing required tag before the file is touched", () => {
     render(<Harness selection={[track("/m/x.flac", { genre: null })]} writeTracks={okWrite()} />);
     expect(screen.getByText("Missing genre")).toBeTruthy();
-    expect((screen.getByLabelText("Genre") as HTMLInputElement).placeholder).toBe("Missing");
+    expect(input("Genre").placeholder).toBe("Missing");
+  });
+
+  it("counts removing the last artist as missing, since a file needs one", () => {
+    render(<Harness selection={[A]} writeTracks={okWrite()} />);
+    fireEvent.click(button("Remove Lead"));
+    expect(valuesOf("Artist")).toEqual([]);
+    expect(input("Artist").placeholder).toBe("Missing");
   });
 
   it("reports whether a lyrics sidecar sits beside the file", () => {
@@ -151,12 +240,12 @@ describe("TagEditor with one track", () => {
       .mockRejectedValueOnce(new Error("disk is read-only"))
       .mockImplementation(okWrite());
     render(<Harness selection={[A]} writeTracks={writeTracks} />);
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    add("Genre", "Jazz");
     fireEvent.click(button("Save"));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("disk is read-only");
-    expect((screen.getByLabelText("Genre") as HTMLInputElement).value).toBe("Jazz");
+    expect(valuesOf("Genre")).toEqual(["Ambient", "Jazz"]);
 
     fireEvent.click(button("Retry save"));
     await screen.findByText("Tags saved to file");
@@ -176,26 +265,111 @@ describe("TagEditor with several tracks", () => {
     expect((screen.getByLabelText("Year") as HTMLInputElement).value).toBe("2019");
   });
 
-  it("writes a shared Genre to every selected file in one call and never an untouched mixed field", async () => {
+  it("adds a genre to every selected track in one call, keeping each track's own genres", async () => {
     const writeTracks = okWrite();
-    render(<Harness selection={[A, B]} writeTracks={writeTracks} />);
-    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
-    expect(button("Save 2 files").disabled).toBe(false);
-    fireEvent.click(button("Save 2 files"));
+    const C = track("/m/c.flac", { title: "C", genre: "Ambient; Drone" });
+    render(<Harness selection={[A, B, C]} writeTracks={writeTracks} />);
+    add("Genre", "Jazz");
+    fireEvent.click(button("Save 3 files"));
 
-    await screen.findByText("Tags saved to 2 files");
+    await screen.findByText("Tags saved to 3 files");
     expect(writeTracks).toHaveBeenCalledTimes(1);
     expect(writeTracks).toHaveBeenCalledWith([
-      { path: A.path, fields: { genre: "Jazz" } },
-      { path: B.path, fields: { genre: "Jazz" } },
+      { path: A.path, fields: { genre: "Ambient; Jazz" } },
+      { path: B.path, fields: { genre: "Ambient; Jazz" } },
+      { path: C.path, fields: { genre: "Ambient; Drone; Jazz" } },
     ]);
   });
 
-  it("offers every artist credit through an All names chip", () => {
-    const onMoreTags = vi.fn();
-    const guest = track("/m/g.flac", { artists: ["Lead", "Guest"] });
-    render(<Harness selection={[A, guest]} writeTracks={okWrite()} onMoreTags={onMoreTags} />);
-    fireEvent.click(button(/Edit every artist credit/));
-    expect(onMoreTags).toHaveBeenCalledWith("artists");
+  it("shows a value only some tracks carry with how many, and removing it writes only those files", async () => {
+    const writeTracks = okWrite();
+    const G = track("/m/g.flac", { title: "G", artists: ["Lead", "Guest"] });
+    render(<Harness selection={[A, B, G]} writeTracks={writeTracks} />);
+    expect(valuesOf("Artist")).toEqual(["Lead", "Guest"]);
+    expect(input(/^Artist: Guest, on 1 of 3 tracks$/)).toBeTruthy();
+    expect(screen.getByText("1/3")).toBeTruthy();
+
+    fireEvent.click(button("Remove Guest from 1 track"));
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"] } }]);
+  });
+
+  it("renames a value only on the tracks that carry it, in its place", async () => {
+    const writeTracks = okWrite();
+    const G = track("/m/g.flac", { title: "G", artists: ["Lead", "Guest", "Other"] });
+    render(<Harness selection={[A, G]} writeTracks={writeTracks} />);
+    rename("Artist", "Guest", "Guest Star");
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([
+      { path: G.path, fields: { artists: ["Lead", "Guest Star", "Other"] } },
+    ]);
+  });
+
+  it("adding a value some tracks already carry gives it to the rest", async () => {
+    const writeTracks = okWrite();
+    const G = track("/m/g.flac", { title: "G", artists: ["Lead", "Guest"] });
+    render(<Harness selection={[A, G]} writeTracks={writeTracks} />);
+    add("Artist", "Guest");
+    expect(screen.queryByText("1/2")).toBeNull();
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { artists: ["Lead", "Guest"] } }]);
+  });
+
+  it("makes the partial count a button that gives the value to the tracks lacking it", async () => {
+    const writeTracks = okWrite();
+    const G = track("/m/g.flac", { title: "G", artists: ["Lead", "Guest"] });
+    render(<Harness selection={[A, B, G]} writeTracks={writeTracks} />);
+    fireEvent.click(button("Give Guest to the other 2 tracks"));
+    expect(screen.queryByText("1/3")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Give Guest/ })).toBeNull();
+    fireEvent.click(button("Save 2 files"));
+    await screen.findByText("Tags saved to 2 files");
+    expect(writeTracks).toHaveBeenCalledWith([
+      { path: A.path, fields: { artists: ["Lead", "Guest"] } },
+      { path: B.path, fields: { artists: ["Lead", "Guest"] } },
+    ]);
+  });
+
+  it("names the one other track in singular", () => {
+    const G = track("/m/g.flac", { title: "G", artists: ["Lead", "Guest"] });
+    render(<Harness selection={[A, G]} writeTracks={okWrite()} />);
+    expect(button("Give Guest to the other 1 track").disabled).toBe(false);
+  });
+});
+
+describe("TagEditor lead artist", () => {
+  it("marks the first of several artists as the lead, visibly and to screen readers", () => {
+    const G = track("/m/g.flac", { artists: ["Lead", "Guest"] });
+    render(<Harness selection={[G]} writeTracks={okWrite()} />);
+    expect(screen.getByText("lead")).toBeTruthy();
+    expect(input("Artist: Lead, lead artist")).toBeTruthy();
+    expect(input("Artist: Guest")).toBeTruthy();
+  });
+
+  it("shows no lead marker for a single artist", () => {
+    render(<Harness selection={[A]} writeTracks={okWrite()} />);
+    expect(screen.queryByText("lead")).toBeNull();
+  });
+});
+
+describe("TagEditor renaming then removing a chip", () => {
+  it("lets the x click land on the chip that blur just renamed", async () => {
+    const writeTracks = okWrite();
+    const G = track("/m/g.flac", { artists: ["Lead", "Guest"] });
+    render(<Harness selection={[G]} writeTracks={writeTracks} />);
+    const remove = button("Remove Guest");
+    const chip = input(/^Artist: Guest/);
+    chip.focus();
+    fireEvent.change(chip, { target: { value: "Guest Star" } });
+    // Mouse-down on the x blurs the chip, which commits the rename, before the click arrives.
+    fireEvent.blur(chip);
+    fireEvent.click(remove);
+    expect(valuesOf("Artist")).toEqual(["Lead"]);
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"] } }]);
   });
 });
