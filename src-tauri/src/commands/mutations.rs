@@ -16,8 +16,6 @@ use crate::state::write_queue::WriteQueue;
 use lofty::ape::{ApeFile, ApeItem, ApeTag};
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::AudioFile;
-#[cfg(feature = "desktop")]
-use lofty::file::TaggedFileExt;
 use lofty::flac::FlacFile;
 use lofty::id3::v2::{
     BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
@@ -27,10 +25,6 @@ use lofty::iff::wav::WavFile;
 use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
-#[cfg(feature = "desktop")]
-use lofty::probe::Probe;
-#[cfg(feature = "desktop")]
-use lofty::tag::TagType;
 use lofty::tag::{Accessor, ItemValue, TagExt};
 use lofty::TextEncoding;
 use memchr::memmem::Finder;
@@ -755,6 +749,7 @@ pub(crate) async fn rename_track_queued(
                 if let Some(parent) = new_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                refuse_rename_onto_other_file(&old_path, &new_path)?;
                 fs::rename(old_path, new_path)?;
                 Ok::<(), ApiError>(())
             })
@@ -764,6 +759,34 @@ pub(crate) async fn rename_track_queued(
         .await
         .map_err(ApiError::WriteQueue)??;
     read_track_metadata(&readback_path)
+}
+
+/// `rename` silently replaces an existing destination, which would destroy
+/// another track. A destination that is the source itself, as a case-only
+/// rename on a case-insensitive volume is, may proceed.
+fn refuse_rename_onto_other_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(destination).is_err() || is_same_file(source, destination)? {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("rename target already exists: {}", destination.display()),
+    ))
+}
+
+/// Whether two existing paths name one file, including two spellings of a
+/// name on a case-insensitive volume.
+pub(crate) fn is_same_file(left: &Path, right: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (left, right) = (std::fs::symlink_metadata(left)?, std::fs::symlink_metadata(right)?);
+        Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(std::fs::canonicalize(left)? == std::fs::canonicalize(right)?)
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -1063,41 +1086,157 @@ pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-/// Remove all embedded cover art pictures from a single audio track file.
-/// Uses lofty's unified `Probe` + `TaggedFile` API to handle all formats.
+/// Remove all embedded cover art from a single audio track file. Each format
+/// edits only its own picture storage, through the same validated sibling and
+/// atomic replace as tag writes, so every other tag and the audio stay intact.
 #[cfg(feature = "desktop")]
 pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
-    let mut tagged_file = Probe::open(path)
-        .map_err(|e| ApiError::WriteTask(format!("Failed to open track for cover removal: {e}")))?
-        .options(ParseOptions::new().read_properties(false))
-        .read()
-        .map_err(|e| ApiError::WriteTask(format!("Failed to read track for cover removal: {e}")))?;
-
-    // Collect tag types first to avoid borrow conflicts with tag_mut.
-    let tag_types: Vec<TagType> = tagged_file.tags().iter().map(|t| t.tag_type()).collect();
-    let mut removed_any = false;
-    for tag_type in &tag_types {
-        if let Some(tag) = tagged_file.tag_mut(*tag_type) {
-            while !tag.pictures().is_empty() {
-                tag.remove_picture(0);
-                removed_any = true;
-            }
+    fn found(removed: usize) -> Result<(), ApiError> {
+        if removed == 0 {
+            return Err(ApiError::Message(
+                "No embedded cover art found in this track".into(),
+            ));
         }
+        Ok(())
     }
-
-    if !removed_any {
-        return Err(ApiError::Message(
-            "No embedded cover art found in this track".into(),
-        ));
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    // Formats Soundrobe has no tag writer for: Lofty edits a sibling copy.
+    match extension.as_deref() {
+        Some("wv") => {
+            rewrite_through_lofty_atomic(path, wavpack_audio, |temporary| {
+                let mut file = File::open(temporary)?;
+                let mut wavpack = lofty::wavpack::WavPackFile::read_from(
+                    &mut file,
+                    ParseOptions::new().read_properties(false),
+                )?;
+                let Some(tag) = wavpack.ape_mut() else {
+                    return found(0);
+                };
+                let pictures = lofty::ape::APE_PICTURE_TYPES;
+                found(pictures.iter().filter(|key| tag.get(key).is_some()).count())?;
+                for key in pictures {
+                    tag.remove(key);
+                }
+                wavpack.save_to_path(temporary, WriteOptions::new())?;
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        Some("aiff" | "aif") => {
+            rewrite_through_lofty_atomic(path, aiff_audio, |temporary| {
+                let mut file = File::open(temporary)?;
+                let aiff = lofty::iff::aiff::AiffFile::read_from(
+                    &mut file,
+                    ParseOptions::new().read_properties(false),
+                )?;
+                let mut tag = aiff.id3v2().cloned().unwrap_or_default();
+                found(tag.remove(&frame_id("APIC")).count())?;
+                // Saving the ID3v2 tag alone rewrites only its chunk.
+                tag.save_to_path(temporary, WriteOptions::new())?;
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        _ => {}
     }
-
-    tagged_file
-        .save_to_path(path, WriteOptions::new())
-        .map_err(|e| {
-            ApiError::WriteTask(format!("Failed to save track after cover removal: {e}"))
-        })?;
-
+    match validated_track_extension(path)?.as_str() {
+        extension @ ("mp3" | "wav") => write_id3_tag_atomic(path, extension == "wav", |tag| {
+            found(tag.remove(&frame_id("APIC")).count())
+        }),
+        "flac" => rewrite_flac_atomic(path, |temporary| {
+            rewrite_flac_at(temporary, |flac, comments| {
+                found(flac.remove_pictures().len() + comments.remove_pictures().len())
+            })
+        }),
+        "ogg" | "opus" => write_ogg_comments_atomic(path, |comments| {
+            found(comments.remove_pictures().len())
+        }),
+        "m4a" | "mp4" => write_mp4_ilst_atomic(path, |ilst| {
+            found(ilst.pictures().map_or(0, Iterator::count))?;
+            ilst.remove_pictures();
+            Ok(())
+        }),
+        _ => write_ape_tag_atomic(path, |tag| {
+            let removed = lofty::ape::APE_PICTURE_TYPES
+                .iter()
+                .filter(|key| tag.get(key).is_some())
+                .count();
+            found(removed)?;
+            for key in lofty::ape::APE_PICTURE_TYPES {
+                tag.remove(key);
+            }
+            Ok(())
+        }),
+    }?;
     Ok(())
+}
+
+/// Let `edit` rewrite a sibling copy of `path` through Lofty, and replace the
+/// track only when `audio` finds the same audio in both.
+#[cfg(feature = "desktop")]
+fn rewrite_through_lofty_atomic(
+    path: &Path,
+    audio: for<'a> fn(&'a [u8]) -> Option<Vec<&'a [u8]>>,
+    edit: impl FnOnce(&Path) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let original = fs::read(path)?;
+    let original_audio = audio(&original)
+        .ok_or_else(|| ApiError::MediaSafety("unrecognised audio layout".to_string()))?;
+    let temporary = sibling_temp_path(path);
+    let result = (|| {
+        write_loaded_file_data(&original, &temporary)?;
+        edit(&temporary)?;
+        let candidate = fs::read(&temporary)?;
+        if audio(&candidate).as_ref() != Some(&original_audio) {
+            return Err(ApiError::MediaSafety(
+                "audio changed during tag write".to_string(),
+            ));
+        }
+        read_track_metadata(&temporary)?;
+        replace_file_atomic(&temporary, path)?;
+        Ok(())
+    })();
+    if fs::metadata(&temporary).is_ok() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// A WavPack stream: its blocks, before the trailing APE and ID3v1 tags.
+#[cfg(feature = "desktop")]
+fn wavpack_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let audio = bytes.get(..ape_trailing_tags_start(bytes)?)?;
+    audio.starts_with(b"wvpk").then(|| vec![audio])
+}
+
+/// The chunks of an AIFF or AIFF-C file other than its ID3v2 tag, each with
+/// its id and size.
+#[cfg(feature = "desktop")]
+fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    if bytes.get(..4)? != b"FORM" || !matches!(bytes.get(8..12)?, b"AIFF" | b"AIFC") {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    let mut offset = 12_usize;
+    while offset < bytes.len() {
+        // Stray bytes too short for a chunk header end the file; they must
+        // come through unchanged like any other bytes.
+        let Some(header) = bytes.get(offset..offset.checked_add(8)?) else {
+            chunks.push(&bytes[offset..]);
+            break;
+        };
+        let size = u32::from_be_bytes(header[4..8].try_into().ok()?) as usize;
+        let end = offset.checked_add(8)?.checked_add(size)?;
+        let chunk = bytes.get(offset..end)?;
+        if !header[..4].eq_ignore_ascii_case(b"ID3 ") {
+            chunks.push(chunk);
+        }
+        offset = end + size % 2;
+    }
+    (!chunks.is_empty()).then_some(chunks)
 }
 
 /// Remove embedded cover art from a single track, queued through the global write lock.
@@ -1582,11 +1721,16 @@ fn write_extra_tags_dispatch(
         crate::infra::mock_run_authority::storage::stop_unsupported();
     }
     let outcome = match validate_extra_tag_extension(path)?.as_str() {
-        "mp3" => write_id3_extra_tags_atomic(path, tags, false),
-        "wav" => write_id3_extra_tags_atomic(path, tags, true),
+        extension @ ("mp3" | "wav") => write_id3_tag_atomic(path, extension == "wav", |tag| {
+            apply_id3_extra_tags(tag, tags);
+            Ok(())
+        }),
         "flac" => return write_flac_extra_tags_atomic(path, tags),
-        "ogg" | "opus" => write_ogg_extra_tags_atomic(path, tags),
-        _ => write_ape_extra_tags_atomic(path, tags),
+        "ogg" | "opus" => write_ogg_comments_atomic(path, |comments| {
+            apply_vorbis_extra_tags(comments, tags);
+            Ok(())
+        }),
+        _ => write_ape_tag_atomic(path, |tag| apply_ape_extra_tags(tag, tags)),
     }?;
     Ok(ExtraTagWriteReport::from_full_rewrite(outcome))
 }
@@ -1670,7 +1814,14 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
         }
     }
     tag.remove_comment();
-    let normalized = normalized_extra_tags(updates);
+    // A described comment whose row came back exactly as read keeps its frame
+    // untouched, so its row has nothing to write.
+    let written = updates
+        .iter()
+        .filter(|update| !(&*tag).into_iter().any(|frame| is_comment_row(frame, update)))
+        .cloned()
+        .collect::<Vec<_>>();
+    let normalized = normalized_extra_tags(&written);
     let comment = normalized
         .iter()
         .find(|tag| tag.key.eq_ignore_ascii_case("COMMENT"));
@@ -1692,15 +1843,63 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
             groups.push((description, vec![update.value.clone()]));
         }
     }
+    // Frames read back under their own id keep their bytes when their row is
+    // unchanged, and go when their row was deleted or changed.
+    let mut kept = Vec::new();
+    let mut replaced_comments = Vec::new();
+    tag.retain(|frame| {
+        let Some((key, value)) = crate::commands::tracks::id3_frame_row(frame) else {
+            return true;
+        };
+        if value.is_empty() || crate::commands::tracks::is_metadata_editor_key(&key) {
+            return true;
+        }
+        if let Frame::Comment(comment) = frame {
+            let unchanged = updates.iter().any(|update| is_comment_row(frame, update));
+            if !unchanged {
+                let mut owned = lofty::id3::v2::CommentFrame::new(
+                    comment.encoding,
+                    comment.language,
+                    comment.description.to_string(),
+                    comment.content.to_string(),
+                );
+                owned.set_flags(comment.flags());
+                replaced_comments.push(owned);
+            }
+            return unchanged;
+        }
+        let unchanged = groups
+            .iter()
+            .any(|(group, values)| group.eq_ignore_ascii_case(&key) && values.join("\0") == value);
+        if unchanged {
+            kept.push(key);
+        }
+        unchanged
+    });
     for (description, values) in groups {
-        // The reader keys a standard text frame by its frame id; write it back
-        // to that frame, never to a TXXX frame of the same name.
+        if kept.iter().any(|key| key.eq_ignore_ascii_case(&description)) {
+            continue;
+        }
+        // The reader keys a standard text or URL frame by its frame id; write
+        // it back to that frame, never to a TXXX frame of the same name.
         if let Some(id) = extra_text_frame_id(&description) {
             tag.insert(Frame::Text(TextInformationFrame::new(
                 id,
                 TextEncoding::UTF8,
                 values.join("\0"),
             )));
+            continue;
+        }
+        if let Some(frame) = extra_url_frame(&description, &values[0]) {
+            tag.insert(frame);
+            continue;
+        }
+        if let Some(comment) = description
+            .get(..5)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("COMM:"))
+            .map(|_| &description[5..])
+        {
+            insert_described_comments(tag, &mut replaced_comments, comment, values);
             continue;
         }
         let content = if plural_tags::canonical_txxx(&description).is_some() {
@@ -1715,6 +1914,63 @@ fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
     }
 }
 
+/// Whether `update` is the More tags row of the described comment `frame`
+/// exactly as read. The browser upper-cases keys, so the description matches
+/// in any case; the value must match byte for byte.
+fn is_comment_row(frame: &Frame<'_>, update: &ExtraTagUpdate) -> bool {
+    matches!(frame, Frame::Comment(_))
+        && crate::commands::tracks::id3_frame_row(frame)
+            .is_some_and(|(key, value)| same_comment_key(&key, &update.key) && value == update.value)
+}
+
+fn same_comment_key(left: &str, right: &str) -> bool {
+    left.trim().to_uppercase() == right.trim().to_uppercase()
+}
+
+/// Writes a described comment's new values. Each value takes the place of a
+/// removed frame with that description, keeping its language, description,
+/// and encoding where the encoding can carry the text, so comments in two
+/// languages stay two frames. Values beyond those go into one `XXX` frame,
+/// after the text of an `XXX` frame already there, which the insert replaces.
+fn insert_described_comments(
+    tag: &mut Id3v2Tag,
+    replaced: &mut Vec<lofty::id3::v2::CommentFrame<'static>>,
+    description: &str,
+    values: Vec<String>,
+) {
+    let mut added = Vec::new();
+    for value in values {
+        let Some(position) = replaced
+            .iter()
+            .position(|frame| same_comment_key(&frame.description, description))
+        else {
+            added.push(value);
+            continue;
+        };
+        let mut frame = replaced.remove(position);
+        if frame.encoding == TextEncoding::Latin1 && value.chars().any(|c| c > '\u{ff}') {
+            frame.encoding = TextEncoding::UTF8;
+        }
+        frame.content = Cow::Owned(value);
+        tag.insert(Frame::Comment(frame));
+    }
+    if added.is_empty() {
+        return;
+    }
+    let existing = (&*tag).into_iter().find_map(|frame| match frame {
+        Frame::Comment(frame) if frame.language == *b"XXX" && frame.description == description => {
+            Some(frame.content.to_string())
+        }
+        _ => None,
+    });
+    tag.insert(Frame::Comment(lofty::id3::v2::CommentFrame::new(
+        TextEncoding::UTF8,
+        *b"XXX",
+        description.to_string(),
+        existing.into_iter().chain(added).collect::<Vec<_>>().join("\0"),
+    )));
+}
+
 /// A key that names an ID3v2 text frame (`TPE4`, `TPUB`) other than TXXX and
 /// the frames the track editor owns.
 fn extra_text_frame_id(key: &str) -> Option<FrameId<'static>> {
@@ -1726,6 +1982,25 @@ fn extra_text_frame_id(key: &str) -> Option<FrameId<'static>> {
         return None;
     }
     FrameId::new(key.to_string()).ok()
+}
+
+/// A URL frame for a row keyed by a standard URL frame id (`WOAR`) or by
+/// `WXXX:<description>`. A URL frame holds one URL.
+fn extra_url_frame(key: &str, url: &str) -> Option<Frame<'static>> {
+    use lofty::id3::v2::{ExtendedUrlFrame, UrlLinkFrame};
+    let upper = key.to_ascii_uppercase();
+    if let Some(description) = upper.strip_prefix("WXXX:").map(|_| &key[5..]) {
+        return Some(Frame::UserUrl(ExtendedUrlFrame::new(
+            TextEncoding::UTF8,
+            description.to_string(),
+            url.to_string(),
+        )));
+    }
+    matches!(
+        upper.as_str(),
+        "WCOM" | "WCOP" | "WOAF" | "WOAR" | "WOAS" | "WORS" | "WPAY" | "WPUB"
+    )
+    .then(|| Frame::Url(UrlLinkFrame::new(FrameId::Valid(Cow::Owned(upper)), url.to_string())))
 }
 
 fn id3_extra_description(key: &str) -> String {
@@ -1972,7 +2247,11 @@ fn read_flac_prefix_layout(path: &Path) -> Result<Option<FlacPrefixLayout>, ApiE
         prefix.extend_from_slice(&data);
         if block_type == 4 {
             vorbis_count += 1;
-            vorbis_valid &= valid_flac_vorbis_comments(&data);
+            // Comments Lofty drops are put back only by the full rewrite.
+            vorbis_valid &= valid_flac_vorbis_comments(&data)
+                && parse_raw_vorbis_comments(&data).is_some_and(|comments| {
+                    !comments.items.iter().any(|item| lofty_drops_vorbis_item(item))
+                });
         }
         blocks.push(FlacMetadataBlock { block_type, data });
         if last {
@@ -2069,6 +2348,282 @@ fn valid_flac_vorbis_comments(data: &[u8]) -> bool {
     remaining.is_empty()
 }
 
+/// A Vorbis comment block as stored: its raw `KEY=VALUE` items, where its
+/// item count sits, and where the items end (an OGG Vorbis framing bit follows).
+struct RawVorbisComments<'a> {
+    count_at: usize,
+    items: Vec<&'a [u8]>,
+    items_end: usize,
+}
+
+fn parse_raw_vorbis_comments(block: &[u8]) -> Option<RawVorbisComments<'_>> {
+    let length_at = |at: usize| -> Option<usize> {
+        let bytes = block.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
+    };
+    let count_at = 4_usize.checked_add(length_at(0)?)?;
+    let count = length_at(count_at)?;
+    let mut offset = count_at + 4;
+    let mut items = Vec::new();
+    for _ in 0..count {
+        let start = offset.checked_add(4)?;
+        let end = start.checked_add(length_at(offset)?)?;
+        items.push(block.get(start..end)?);
+        offset = end;
+    }
+    Some(RawVorbisComments {
+        count_at,
+        items,
+        items_end: offset,
+    })
+}
+
+fn split_vorbis_item(item: &[u8]) -> Option<(&[u8], &[u8])> {
+    let separator = memchr::memchr(b'=', item)?;
+    Some((&item[..separator], &item[separator + 1..]))
+}
+
+fn is_vorbis_picture_key(key: &[u8]) -> bool {
+    key.eq_ignore_ascii_case(b"METADATA_BLOCK_PICTURE") || key.eq_ignore_ascii_case(b"COVERART")
+}
+
+/// Whether Lofty's Vorbis comment reader discards this item: it has no `=`,
+/// a key outside 0x20..=0x7D, a value that is not UTF-8, or it is a
+/// METADATA_BLOCK_PICTURE that does not decode. A COVERART whose base64 does
+/// not decode is also discarded; it is not mirrored here.
+fn lofty_drops_vorbis_item(item: &[u8]) -> bool {
+    let Some((key, value)) = split_vorbis_item(item) else {
+        return true;
+    };
+    if key.eq_ignore_ascii_case(b"METADATA_BLOCK_PICTURE") {
+        let mode = lofty::config::ParsingMode::BestAttempt;
+        return lofty::picture::Picture::from_flac_bytes(value, true, mode).is_err();
+    }
+    if key.eq_ignore_ascii_case(b"COVERART") {
+        return false;
+    }
+    let valid_key = key.iter().all(|byte| (b' '..=b'}').contains(byte));
+    !valid_key || std::str::from_utf8(value).is_err()
+}
+
+/// The values Lofty reads for `key`, as it reads them.
+fn readable_vorbis_values<'a>(items: &[&'a [u8]], key: &[u8]) -> Vec<&'a [u8]> {
+    items
+        .iter()
+        .filter(|item| !lofty_drops_vorbis_item(item))
+        .filter_map(|item| split_vorbis_item(item))
+        .filter(|(item_key, _)| item_key.eq_ignore_ascii_case(key))
+        // Lofty trims trailing NULs from a value.
+        .map(|(_, value)| {
+            let end = value.iter().rposition(|byte| *byte != 0).map_or(0, |at| at + 1);
+            &value[..end]
+        })
+        .collect()
+}
+
+fn readable_vorbis_pictures(items: &[&[u8]]) -> usize {
+    items
+        .iter()
+        .filter(|item| !lofty_drops_vorbis_item(item))
+        .filter(|item| split_vorbis_item(item).is_some_and(|(key, _)| is_vorbis_picture_key(key)))
+        .count()
+}
+
+/// Lofty discards, on read, every comment it cannot hold, so a rewrite would
+/// silently delete it. Return `candidate` (the block Lofty wrote) with each
+/// such item of the `original` blocks put back as stored, unless the edit
+/// replaced it: the edit changed the readable values of its key, or, for a
+/// picture, the number of pictures. `None` when nothing needs putting back.
+/// The picture counts include pictures held outside the blocks.
+fn restore_vorbis_items(
+    original_blocks: &[&[u8]],
+    original_other_pictures: usize,
+    candidate: &[u8],
+    candidate_other_pictures: usize,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let original = original_blocks
+        .iter()
+        .filter_map(|block| parse_raw_vorbis_comments(block))
+        .flat_map(|comments| comments.items)
+        .collect::<Vec<_>>();
+    if !original.iter().any(|item| lofty_drops_vorbis_item(item)) {
+        return Ok(None);
+    }
+    let unreadable = || ApiError::MediaSafety("written Vorbis comments are unreadable".to_string());
+    let written = parse_raw_vorbis_comments(candidate).ok_or_else(unreadable)?;
+    let pictures_kept = original_other_pictures + readable_vorbis_pictures(&original)
+        == candidate_other_pictures + readable_vorbis_pictures(&written.items);
+    let restore = original
+        .iter()
+        .copied()
+        .filter(|item| lofty_drops_vorbis_item(item))
+        .filter(|item| match split_vorbis_item(item) {
+            None => true,
+            Some((key, _)) if is_vorbis_picture_key(key) => pictures_kept,
+            Some((key, _)) => {
+                let before = readable_vorbis_values(&original, key);
+                before == readable_vorbis_values(&written.items, key)
+            }
+        })
+        .collect::<Vec<_>>();
+    if restore.is_empty() {
+        return Ok(None);
+    }
+    let too_large = || ApiError::MediaSafety("Vorbis comments are too large".to_string());
+    let count = u32::try_from(written.items.len() + restore.len()).map_err(|_| too_large())?;
+    let mut block = candidate[..written.count_at].to_vec();
+    block.extend_from_slice(&count.to_le_bytes());
+    block.extend_from_slice(&candidate[written.count_at + 4..written.items_end]);
+    for item in restore {
+        let length = u32::try_from(item.len()).map_err(|_| too_large())?;
+        block.extend_from_slice(&length.to_le_bytes());
+        block.extend_from_slice(item);
+    }
+    block.extend_from_slice(&candidate[written.items_end..]);
+    Ok(Some(block))
+}
+
+/// Each FLAC metadata block's type and data range.
+type FlacBlockRanges = Vec<(u8, Range<usize>)>;
+
+/// The metadata blocks of a FLAC: where they start, and each block's type
+/// and data range. The audio starts where the last range ends.
+fn flac_metadata_blocks(bytes: &[u8]) -> Option<(usize, FlacBlockRanges)> {
+    let metadata_start = bytes.windows(4).position(|window| window == b"fLaC")? + 4;
+    let mut blocks = Vec::new();
+    let mut offset = metadata_start;
+    loop {
+        let header = bytes.get(offset..offset.checked_add(4)?)?;
+        let length =
+            (usize::from(header[1]) << 16) | (usize::from(header[2]) << 8) | usize::from(header[3]);
+        let data = offset + 4..offset.checked_add(4 + length)?;
+        bytes.get(data.clone())?;
+        blocks.push((header[0] & 0x7f, data.clone()));
+        offset = data.end;
+        if header[0] & 0x80 != 0 {
+            return Some((metadata_start, blocks));
+        }
+    }
+}
+
+/// After Lofty rewrote the FLAC at `path` from `original`, put back the
+/// comments Lofty dropped that the edit left alone.
+fn restore_flac_comments_lofty_drops(original: &[u8], path: &Path) -> Result<(), ApiError> {
+    const COMMENTS: u8 = 4;
+    const PICTURE: u8 = 6;
+    let Some((_, original_blocks)) = flac_metadata_blocks(original) else {
+        return Ok(());
+    };
+    let original_comments = original_blocks
+        .iter()
+        .filter(|(block_type, _)| *block_type == COMMENTS)
+        .map(|(_, data)| &original[data.clone()])
+        .collect::<Vec<_>>();
+    let candidate = fs::read(path)?;
+    let invalid = || ApiError::MediaSafety("invalid written FLAC metadata".to_string());
+    let (metadata_start, mut blocks) = flac_metadata_blocks(&candidate).ok_or_else(invalid)?;
+    let audio_offset = blocks.last().map_or(metadata_start, |(_, data)| data.end);
+    let pictures =
+        |blocks: &[(u8, Range<usize>)]| blocks.iter().filter(|(kind, _)| *kind == PICTURE).count();
+    let comment_at = blocks.iter().position(|(block_type, _)| *block_type == COMMENTS);
+    // Lofty writes no comment block when it holds no comments; start from an
+    // empty block with the original vendor.
+    let empty = original_comments
+        .first()
+        .and_then(|block| parse_raw_vorbis_comments(block))
+        .map(|comments| [&original_comments[0][..comments.count_at], &[0; 4]].concat())
+        .unwrap_or_default();
+    let written = comment_at.map_or(empty.as_slice(), |at| &candidate[blocks[at].1.clone()]);
+    let Some(restored) = restore_vorbis_items(
+        &original_comments,
+        pictures(&original_blocks),
+        written,
+        pictures(&blocks),
+    )?
+    else {
+        return Ok(());
+    };
+    let restored_range = candidate.len()..candidate.len() + restored.len();
+    match comment_at {
+        Some(at) => blocks[at].1 = restored_range,
+        None => blocks.insert(1.min(blocks.len()), (COMMENTS, restored_range)),
+    }
+    let source = [candidate.as_slice(), &restored].concat();
+    let mut output = candidate[..metadata_start].to_vec();
+    for (index, (block_type, data)) in blocks.iter().enumerate() {
+        let last = index + 1 == blocks.len();
+        push_flac_block(&mut output, *block_type, &source[data.clone()], last).ok_or_else(|| {
+            ApiError::MediaSafety("FLAC Vorbis comment block is too large".to_string())
+        })?;
+    }
+    output.extend_from_slice(&candidate[audio_offset..]);
+    fs::write(path, output)?;
+    Ok(())
+}
+
+/// After Lofty rewrote the OGG Vorbis or Opus file at `path` from `original`,
+/// put back the comments Lofty dropped that the edit left alone, paginating
+/// the header packets the way Lofty's own writer does.
+fn restore_ogg_comments_lofty_drops(
+    original: &[u8],
+    path: &Path,
+    header_packets: usize,
+) -> Result<(), ApiError> {
+    use ogg_pager::{Packets, Page, PageHeader, CONTAINS_FIRST_PAGE_OF_BITSTREAM};
+    let header_packets = isize::try_from(header_packets).unwrap_or(isize::MAX);
+    let signature = |packet: &[u8]| {
+        [b"\x03vorbis".as_slice(), b"OpusTags"]
+            .into_iter()
+            .find(|signature| packet.starts_with(signature))
+            .map(<[u8]>::len)
+    };
+    let Some(original_packet) = Packets::read_count(&mut Cursor::new(original), header_packets)
+        .ok()
+        .and_then(|packets| packets.get(1).map(<[u8]>::to_vec))
+    else {
+        return Ok(());
+    };
+    let Some(original_signature) = signature(&original_packet) else {
+        return Ok(());
+    };
+    let pager = |error: ogg_pager::PageError| {
+        ApiError::MediaSafety(format!("OGG comment header rewrite failed: {error}"))
+    };
+    let candidate = fs::read(path)?;
+    let mut cursor = Cursor::new(candidate.as_slice());
+    let serial = PageHeader::read(&mut cursor).map_err(pager)?.stream_serial;
+    cursor.set_position(0);
+    let mut packets = Packets::read_count(&mut cursor, header_packets).map_err(pager)?;
+    let written = packets.get(1).unwrap_or_default();
+    let written_signature = signature(written).ok_or_else(|| {
+        ApiError::MediaSafety("written OGG comment header is unreadable".to_string())
+    })?;
+    let Some(restored) = restore_vorbis_items(
+        &[&original_packet[original_signature..]],
+        0,
+        &written[written_signature..],
+        0,
+    )?
+    else {
+        return Ok(());
+    };
+    let packet = [&written[..written_signature], restored.as_slice()].concat();
+    packets.set(1, packet);
+    let mut output = Vec::with_capacity(candidate.len());
+    let pages = packets
+        .write_to(&mut output, serial, 0, CONTAINS_FIRST_PAGE_OF_BITSTREAM)
+        .map_err(pager)?;
+    let mut sequence = u32::try_from(pages).unwrap_or(u32::MAX);
+    while let Ok(mut page) = Page::read(&mut cursor) {
+        page.header_mut().sequence_number = sequence;
+        page.gen_crc();
+        output.extend_from_slice(&page.as_bytes());
+        sequence = sequence.wrapping_add(1);
+    }
+    fs::write(path, output)?;
+    Ok(())
+}
+
 fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
     let [a, b, c, d]: [u8; 4] = bytes.try_into().ok()?;
     if [a, b, c, d].iter().any(|byte| byte & 0x80 != 0) {
@@ -2079,7 +2634,7 @@ fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
 
 fn read_flac_prefix_comments(prefix: &[u8]) -> Option<lofty::ogg::VorbisComments> {
     let mut cursor = Cursor::new(prefix);
-    FlacFile::read_from(&mut cursor, ParseOptions::new().read_properties(false))
+    FlacFile::read_from(&mut cursor, vorbis_writer_parse_options())
         .ok()
         .map(|flac| flac.vorbis_comments().cloned().unwrap_or_default())
 }
@@ -2253,10 +2808,11 @@ where
     Ok(())
 }
 
-fn write_id3_extra_tags_atomic(
+/// Edit the native ID3v2 tag of an MP3 or WAV through a validated sibling.
+fn write_id3_tag_atomic(
     path: &Path,
-    updates: &[ExtraTagUpdate],
     wav: bool,
+    edit: impl FnOnce(&mut Id3v2Tag) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let mut original = fs::read(path)?;
     if wav {
@@ -2280,9 +2836,10 @@ fn write_id3_extra_tags_atomic(
             .cloned()
             .unwrap_or_default()
     };
-    apply_id3_extra_tags(&mut tag, updates);
+    edit(&mut tag)?;
     let use_id3v23 = tag_has_lyrics(&tag);
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
+    normalize_user_url_encodings(&mut tag, use_id3v23)?;
     let original_wav_ranges = if wav {
         Some(
             wav_data_ranges(&original)
@@ -2318,7 +2875,7 @@ fn write_id3_extra_tags_atomic(
         };
         if !payload_equal {
             return Err(ApiError::MediaSafety(
-                "audio payload changed during extra-tag write".to_string(),
+                "audio payload changed during tag write".to_string(),
             ));
         }
         read_track_metadata(&temporary)?;
@@ -2341,7 +2898,21 @@ fn write_flac_extra_tags_atomic(
     if let Some(report) = try_flac_extra_tags_inplace(path, updates)? {
         return Ok(report);
     }
+    rewrite_flac_atomic(path, |temporary| {
+        rewrite_flac_comments_at(temporary, |comments| {
+            apply_vorbis_extra_tags(comments, updates)
+        })
+    })
+    .map(ExtraTagWriteReport::from_full_rewrite)
+}
 
+/// Rewrite a FLAC's metadata through a validated sibling. `edit` rewrites the
+/// sibling in place; the audio frames and, unless repairs need otherwise, the
+/// audio offset stay exactly as they were.
+fn rewrite_flac_atomic(
+    path: &Path,
+    edit: impl FnOnce(&Path) -> Result<(), ApiError>,
+) -> Result<TrackWriteOutcome, ApiError> {
     let original = fs::read(path)?;
     let (prepared, repairs) = prepare_flac_source(&original)
         .ok_or_else(|| ApiError::MediaSafety("invalid FLAC metadata boundary".to_string()))?;
@@ -2351,18 +2922,14 @@ fn write_flac_extra_tags_atomic(
     let target_offset = prepared.len() - payload.len();
     let payload = payload.to_vec();
 
-    // Fallback: full rewrite via local scratch → atomic rename.
     let temporary = sibling_temp_path(path);
     let result = (|| {
         fs::write(&temporary, &prepared)?;
-        let flac = read_flac(&temporary)?;
-        let mut comments = flac.vorbis_comments().cloned().unwrap_or_default();
-        apply_vorbis_extra_tags(&mut comments, updates);
-        comments.save_to_path(&temporary, WriteOptions::new())?;
+        edit(&temporary)?;
         let candidate = fs::read(&temporary)?;
         if flac_audio_payload(&candidate) != Some(payload.as_slice()) {
             return Err(ApiError::MediaSafety(
-                "FLAC audio payload changed during extra-tag write".to_string(),
+                "FLAC audio payload changed during tag write".to_string(),
             ));
         }
         if !repairs.force_full_rewrite {
@@ -2380,12 +2947,14 @@ fn write_flac_extra_tags_atomic(
     if fs::metadata(&temporary).is_ok() {
         let _ = fs::remove_file(&temporary);
     }
-    result.map(ExtraTagWriteReport::from_full_rewrite)
+    result
 }
 
-fn write_ogg_extra_tags_atomic(
+/// Edit the comment header of an OGG Vorbis or Opus file through a validated
+/// sibling.
+fn write_ogg_comments_atomic(
     path: &Path,
-    updates: &[ExtraTagUpdate],
+    edit: impl FnOnce(&mut lofty::ogg::VorbisComments) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let extension = path
         .extension()
@@ -2405,15 +2974,16 @@ fn write_ogg_extra_tags_atomic(
         let mut file = File::open(path)?;
         if extension.eq_ignore_ascii_case("opus") {
             let mut parsed =
-                OpusFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
-            apply_vorbis_extra_tags(parsed.vorbis_comments_mut(), updates);
+                OpusFile::read_from(&mut file, vorbis_writer_parse_options())?;
+            edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         } else {
             let mut parsed =
-                VorbisFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
-            apply_vorbis_extra_tags(parsed.vorbis_comments_mut(), updates);
+                VorbisFile::read_from(&mut file, vorbis_writer_parse_options())?;
+            edit(parsed.vorbis_comments_mut())?;
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         }
+        restore_ogg_comments_lofty_drops(&original, &temporary, header_packets)?;
         let candidate = fs::read(&temporary)?;
         let candidate_audio =
             ogg_audio_packet_ranges(&candidate, header_packets).ok_or_else(|| {
@@ -2421,7 +2991,7 @@ fn write_ogg_extra_tags_atomic(
             })?;
         if !payload_range_groups_equal(&original, &original_audio, &candidate, &candidate_audio) {
             return Err(ApiError::MediaSafety(
-                "OGG audio packets changed during extra-tag write".to_string(),
+                "OGG audio packets changed during tag write".to_string(),
             ));
         }
         read_track_metadata(&temporary)?;
@@ -2437,9 +3007,11 @@ fn write_ogg_extra_tags_atomic(
     result
 }
 
-fn write_ape_extra_tags_atomic(
+/// Edit the APEv2 tag of a Monkey's Audio file, written after the exact audio
+/// core through a validated sibling.
+fn write_ape_tag_atomic(
     path: &Path,
-    updates: &[ExtraTagUpdate],
+    edit: impl FnOnce(&mut ApeTag) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let original = fs::read(path)?;
     let core = ape_audio_core(&original)
@@ -2447,7 +3019,7 @@ fn write_ape_extra_tags_atomic(
     let mut file = File::open(path)?;
     let parsed = ApeFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
     let mut tag = parsed.ape().cloned().unwrap_or_default();
-    apply_ape_extra_tags(&mut tag, updates)?;
+    edit(&mut tag)?;
     let temporary = sibling_temp_path(path);
     let result = (|| {
         fs::write(&temporary, core)?;
@@ -2455,7 +3027,7 @@ fn write_ape_extra_tags_atomic(
         let candidate = fs::read(&temporary)?;
         if ape_audio_core(&candidate) != Some(core) {
             return Err(ApiError::MediaSafety(
-                "Monkey audio core changed during extra-tag write".to_string(),
+                "Monkey audio core changed during tag write".to_string(),
             ));
         }
         read_track_metadata(&temporary)?;
@@ -2492,10 +3064,13 @@ fn try_ape_inplace_update(
     apply_ape_patch(&mut tag, patch)?;
 
     let scratch = sibling_temp_path(path);
-    fs::write(&scratch, original_core)?;
-    tag.save_to_path(&scratch, WriteOptions::new())?;
-    let candidate = fs::read(&scratch)?;
+    let candidate = (|| -> Result<Vec<u8>, ApiError> {
+        fs::write(&scratch, original_core)?;
+        tag.save_to_path(&scratch, WriteOptions::new())?;
+        Ok(fs::read(&scratch)?)
+    })();
     let _ = fs::remove_file(&scratch);
+    let candidate = candidate?;
 
     // Verify audio core unchanged.
     let candidate_core = ape_audio_core(&candidate).ok_or_else(|| {
@@ -2673,6 +3248,7 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     }
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
+    normalize_user_url_encodings(&mut tag, use_id3v23)?;
 
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -2714,6 +3290,18 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
 /// Write M4A/MP4 ilst metadata through a validated sibling. Container atom
 /// offsets may change, but every top-level `mdat` payload must remain exact.
 pub fn write_mp4_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOutcome, ApiError> {
+    write_mp4_ilst_atomic(path, |ilst| {
+        apply_mp4_patch(ilst, patch);
+        Ok(())
+    })
+}
+
+/// Edit the `ilst` atom of an MP4 through a validated sibling; every `mdat`
+/// payload must stay exact.
+fn write_mp4_ilst_atomic(
+    path: &Path,
+    edit: impl FnOnce(&mut Ilst) -> Result<(), ApiError>,
+) -> Result<TrackWriteOutcome, ApiError> {
     let original_bytes = fs::read(path)?;
     let original_media = mp4_mdat_payload_ranges(&original_bytes)
         .ok_or_else(|| ApiError::MediaSafety("invalid MP4 atom structure".to_string()))?;
@@ -2723,7 +3311,7 @@ pub fn write_mp4_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let ilst = parsed
         .ilst_mut()
         .ok_or_else(|| ApiError::MediaSafety("MP4 has no ilst metadata atom".to_string()))?;
-    apply_mp4_patch(ilst, patch);
+    edit(ilst)?;
 
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -2773,7 +3361,7 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let result = (|| {
         write_loaded_file_data(&original_bytes, &temporary)?;
         let mut file = File::open(path)?;
-        let options = ParseOptions::new().read_properties(false);
+        let options = vorbis_writer_parse_options();
         if extension == "opus" {
             let mut parsed = OpusFile::read_from(&mut file, options)?;
             apply_vorbis_patch(parsed.vorbis_comments_mut(), patch);
@@ -2783,6 +3371,7 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
             apply_vorbis_patch(parsed.vorbis_comments_mut(), patch);
             parsed.save_to_path(&temporary, WriteOptions::new())?;
         }
+        restore_ogg_comments_lofty_drops(&original_bytes, &temporary, header_packets)?;
         let candidate_bytes = fs::read(&temporary)?;
         let candidate_audio = ogg_audio_packet_ranges(&candidate_bytes, header_packets)
             .ok_or_else(|| {
@@ -2840,16 +3429,7 @@ pub fn write_flac_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOu
     let result = (|| {
         fs::write(&temporary, &prepared)?;
         let before = read_track_metadata(&temporary)?;
-        let flac = read_flac(&temporary)?;
-        let mut comments = flac.vorbis_comments().cloned().unwrap_or_default();
-        apply_vorbis_patch(&mut comments, patch);
-        comments.save_to(
-            &mut fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&temporary)?,
-            WriteOptions::new(),
-        )?;
+        rewrite_flac_comments_at(&temporary, |comments| apply_vorbis_patch(comments, patch))?;
         let candidate_bytes = fs::read(&temporary)?;
         let candidate_payload = flac_audio_payload(&candidate_bytes).ok_or_else(|| {
             ApiError::MediaSafety("invalid written FLAC metadata boundary".to_string())
@@ -3001,6 +3581,7 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
+    normalize_user_url_encodings(&mut tag, use_id3v23)?;
 
     let temporary = sibling_temp_path(path);
     let result = (|| {
@@ -3115,12 +3696,51 @@ fn preserve_unchanged_user_text(original: &[u8], candidate: &[u8]) -> Option<Vec
 }
 
 
+/// Rewrite a FLAC's comments through `FlacFile`, which owns its PICTURE
+/// blocks. Saving a bare `VorbisComments` would drop every embedded picture.
+fn rewrite_flac_comments_at(
+    path: &Path,
+    edit: impl FnOnce(&mut lofty::ogg::VorbisComments),
+) -> Result<(), ApiError> {
+    rewrite_flac_at(path, |_, comments| {
+        edit(comments);
+        Ok(())
+    })
+}
+
+/// Rewrite the FLAC at `path` in place through Lofty. `edit` receives the
+/// file and its comments, always present so the writer replaces every
+/// comment and PICTURE block. Comments Lofty cannot hold are put back.
+fn rewrite_flac_at(
+    path: &Path,
+    edit: impl FnOnce(&mut FlacFile, &mut lofty::ogg::VorbisComments) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let original = fs::read(path)?;
+    let mut flac = read_flac(path)?;
+    let mut comments = flac.remove_vorbis_comments().unwrap_or_default();
+    edit(&mut flac, &mut comments)?;
+    flac.set_vorbis_comments(comments);
+    flac.save_to_path(path, WriteOptions::new())?;
+    restore_flac_comments_lofty_drops(&original, path)
+}
+
+/// Writers read Vorbis comments exactly as stored. Lofty's implicit
+/// conversions would rewrite TRACKNUMBER "03" as "3" and split "3/12" on any
+/// unrelated save.
+fn vorbis_writer_parse_options() -> ParseOptions {
+    ParseOptions::new()
+        .read_properties(false)
+        .implicit_conversions(false)
+}
+
+/// Read a FLAC for rewriting. Lofty cannot write an ID3v2 tag in a FLAC, so a
+/// save of the parsed file fails while it holds one; without it, the save
+/// leaves the leading ID3v2 bytes exactly as they are.
 fn read_flac(path: &Path) -> Result<FlacFile, ApiError> {
     let mut file = File::open(path)?;
-    Ok(FlacFile::read_from(
-        &mut file,
-        ParseOptions::new().read_properties(false),
-    )?)
+    let mut flac = FlacFile::read_from(&mut file, vorbis_writer_parse_options())?;
+    drop(flac.remove_id3v2());
+    Ok(flac)
 }
 
 fn read_id3v2(path: &Path) -> Result<Id3v2Tag, ApiError> {
@@ -3172,6 +3792,59 @@ fn normalize_empty_id3_picture_descriptions(tag: &mut Id3v2Tag, use_id3v23: bool
         }
         tag.insert(frame);
     }
+}
+
+/// Lofty writes a WXXX URL in the frame's text encoding, but the URL is always
+/// Latin-1 and is read back as such. Give each frame an encoding that keeps its
+/// URL intact: Latin-1 when the description fits, UTF-8 for an ASCII URL in
+/// ID3v2.4. Otherwise ID3v2.3 forces UTF-16, which Lofty would apply to the URL
+/// too, so write the frame's bytes directly: a UTF-16 description and a
+/// Latin-1 URL, as the specification lays it out. Only a URL that is not
+/// Latin-1 text is refused.
+fn normalize_user_url_encodings(tag: &mut Id3v2Tag, use_id3v23: bool) -> Result<(), ApiError> {
+    let safe = |frame: &Frame<'_>| match frame {
+        Frame::UserUrl(url) => {
+            url.encoding == TextEncoding::Latin1
+                || (url.encoding == TextEncoding::UTF8 && !use_id3v23 && url.content.is_ascii())
+        }
+        _ => true,
+    };
+    if (&*tag).into_iter().all(safe) {
+        return Ok(());
+    }
+    let frames = tag.remove(&frame_id("WXXX")).collect::<Vec<_>>();
+    for mut frame in frames {
+        if let Frame::UserUrl(url) = &mut frame {
+            if url.description.chars().all(|character| u32::from(character) <= 0xff) {
+                url.encoding = TextEncoding::Latin1;
+            } else if !use_id3v23 && url.content.is_ascii() {
+                url.encoding = TextEncoding::UTF8;
+            } else if let Some(bytes) = utf16_user_url_frame(&url.description, &url.content) {
+                frame = Frame::Binary(BinaryFrame::new(frame_id("WXXX"), bytes));
+            } else {
+                return Err(ApiError::MediaSafety(format!(
+                    "the web link tag \"{}\" cannot be saved without damaging its URL",
+                    url.description
+                )));
+            }
+        }
+        tag.insert(frame);
+    }
+    Ok(())
+}
+
+/// The body of a WXXX frame with a UTF-16 description and a Latin-1 URL, or
+/// `None` when the URL is not Latin-1 text.
+fn utf16_user_url_frame(description: &str, url: &str) -> Option<Vec<u8>> {
+    let mut bytes = vec![TextEncoding::UTF16 as u8, 0xff, 0xfe];
+    for unit in description.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    for character in url.chars() {
+        bytes.push(u8::try_from(u32::from(character)).ok()?);
+    }
+    Some(bytes)
 }
 
 fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError> {
@@ -3553,6 +4226,10 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     }
     apply_vorbis_album_artists(tag, patch);
     apply_vorbis_string(tag, "DATE", &patch.year);
+    let track_patches = [&patch.track_number, &patch.track_total];
+    split_vorbis_number_pair(tag, "TRACKNUMBER", "TRACKTOTAL", track_patches);
+    let disc_patches = [&patch.disc_number, &patch.disc_total];
+    split_vorbis_number_pair(tag, "DISCNUMBER", "DISCTOTAL", disc_patches);
     apply_vorbis_number(tag, "TRACKNUMBER", &patch.track_number);
     apply_vorbis_number(tag, "TRACKTOTAL", &patch.track_total);
     apply_vorbis_number(tag, "DISCNUMBER", &patch.disc_number);
@@ -3626,6 +4303,34 @@ fn apply_vorbis_list(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Pa
                 tag.push(key.to_string(), value);
             }
         }
+    }
+}
+
+/// Writers read numbers as stored, so a "3/12" arrives whole. When the edit
+/// changes the number or its total, split the pair first as Lofty's reader
+/// does, so the half the edit leaves alone survives. A total already stored
+/// on its own wins over the one inside the pair.
+fn split_vorbis_number_pair(
+    tag: &mut lofty::ogg::VorbisComments,
+    number_key: &str,
+    total_key: &str,
+    patches: [&Patch<u32>; 2],
+) {
+    if patches.iter().all(|patch| matches!(patch, Patch::Omitted)) {
+        return;
+    }
+    let Some((number, total)) = tag
+        .get(number_key)
+        .and_then(|value| value.split_once('/'))
+        .map(|(number, total)| (number.parse::<u32>(), total.parse::<u32>()))
+    else {
+        return;
+    };
+    if let (Ok(total), None) = (total, tag.get(total_key)) {
+        tag.insert(total_key.to_string(), total.to_string());
+    }
+    if let Ok(number) = number {
+        tag.insert(number_key.to_string(), number.to_string());
     }
 }
 
@@ -4011,17 +4716,57 @@ fn same_metadata_ignoring_container_size(before: TrackData, mut after: TrackData
     before == after
 }
 
+/// The Monkey's Audio stream before its trailing tags. Only the descriptor of
+/// version 3.98 and later declares every section's size, and the declared end
+/// must be exactly where the trailing tags begin, or the writer would cut audio.
 fn ape_audio_core(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() < 52 || bytes.get(..4)? != b"MAC " {
         return None;
     }
-    let fields = [8_usize, 12, 16, 20, 24, 32];
-    let mut audio_end = 0_usize;
-    for offset in fields {
-        let value = u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize;
-        audio_end = audio_end.checked_add(value)?;
+    if u16::from_le_bytes(bytes.get(4..6)?.try_into().ok()?) < 3980 {
+        return None;
     }
-    (audio_end > 0).then(|| bytes.get(..audio_end)).flatten()
+    let field = |offset: usize| -> Option<u64> {
+        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?).into())
+    };
+    // Descriptor, header, seek table, WAV header, frame data (low and high
+    // words) and terminating data.
+    let frame_data = field(24)? | (field(28)? << 32);
+    let audio_end = [8, 12, 16, 20, 32]
+        .into_iter()
+        .try_fold(frame_data, |sum, offset| sum.checked_add(field(offset)?))?;
+    let audio_end = usize::try_from(audio_end).ok()?;
+    (audio_end > 0 && audio_end == ape_trailing_tags_start(bytes)?).then(|| &bytes[..audio_end])
+}
+
+/// Where the trailing tags of a Monkey's Audio file begin: an optional APE tag,
+/// with or without its header, then an optional ID3v1 tag.
+fn ape_trailing_tags_start(bytes: &[u8]) -> Option<usize> {
+    const ID3V1_BYTES: usize = 128;
+    const APE_HEADER_BYTES: usize = 32;
+    let mut end = bytes.len();
+    // An APE footer at the very end means no ID3v1 follows, whatever bytes
+    // its items hold 128 bytes before the end.
+    let ends_in_ape_footer = bytes
+        .get(end.saturating_sub(APE_HEADER_BYTES)..)
+        .is_some_and(|footer| footer.len() == APE_HEADER_BYTES && footer.starts_with(b"APETAGEX"));
+    let ends_in_id3v1 = end >= ID3V1_BYTES && bytes[end - ID3V1_BYTES..].starts_with(b"TAG");
+    if ends_in_id3v1 && !ends_in_ape_footer {
+        end -= ID3V1_BYTES;
+    }
+    let Some(footer) = end
+        .checked_sub(APE_HEADER_BYTES)
+        .and_then(|start| bytes.get(start..end))
+        .filter(|footer| footer.starts_with(b"APETAGEX"))
+    else {
+        return Some(end);
+    };
+    // The footer's size counts the items and the footer, never the header.
+    let items_start = end.checked_sub(u32::from_le_bytes(footer[12..16].try_into().ok()?) as usize)?;
+    let has_header = items_start
+        .checked_sub(APE_HEADER_BYTES)
+        .is_some_and(|start| bytes[start..].starts_with(b"APETAGEX"));
+    Some(if has_header { items_start - APE_HEADER_BYTES } else { items_start })
 }
 
 /// If the last declared WAV chunk (typically `data`) is followed by orphan
@@ -4737,9 +5482,20 @@ fn mpeg_payload(bytes: &[u8]) -> Option<&[u8]> {
 
 #[cfg(not(windows))]
 pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // The replacement keeps the track's permissions, and its bytes reach the
+    // disk before a rename can make them the track. Permissions are best
+    // effort: SMB and FAT volumes may refuse them, and that must not fail
+    // the save.
+    if let Ok(existing) = std::fs::metadata(destination) {
+        let _ = std::fs::set_permissions(source, existing.permissions());
+    }
+    File::open(source)?.sync_all()?;
     // Fast path: same-filesystem rename (atomic on Unix).
     match fs::rename(source, destination) {
-        Ok(()) => return Ok(()),
+        Ok(()) => {
+            sync_parent_directory(destination);
+            return Ok(());
+        }
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
             // Cross-filesystem rename — fall through to copy+rename.
         }
@@ -4770,8 +5526,12 @@ pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io:
         let _ = fs::remove_file(&staging);
         return Err(e);
     }
+    if let Ok(source_metadata) = std::fs::metadata(source) {
+        let _ = std::fs::set_permissions(&staging, source_metadata.permissions());
+    }
     match fs::rename(&staging, destination) {
         Ok(()) => {
+            sync_parent_directory(destination);
             let _ = fs::remove_file(source);
             Ok(())
         }
@@ -4779,6 +5539,15 @@ pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io:
             let _ = fs::remove_file(&staging);
             Err(e)
         }
+    }
+}
+
+/// Make a completed rename durable. Best effort: the rename has already
+/// happened, and some network volumes cannot sync a directory.
+#[cfg(not(windows))]
+fn sync_parent_directory(path: &Path) {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        let _ = std::fs::File::open(parent).and_then(|directory| directory.sync_all());
     }
 }
 
@@ -4851,7 +5620,7 @@ fn write_loaded_file_data(bytes: &[u8], destination: &Path) -> std::io::Result<(
 ///   copies the result once to a sibling temp on the remote filesystem and
 ///   renames it over the original, reducing SMB traffic from (3 writes +
 ///   2 reads) to (1 read + 1 write).
-fn sibling_temp_path(path: &Path) -> PathBuf {
+pub(crate) fn sibling_temp_path(path: &Path) -> PathBuf {
     let is_remote = on_different_filesystem(path);
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -4906,7 +5675,9 @@ fn on_different_filesystem(path: &Path) -> bool {
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
+    use lofty::file::TaggedFileExt;
     use lofty::id3::v2::BinaryFrame;
+    use lofty::tag::TagType;
     use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
 
     #[tokio::test]
@@ -5700,15 +6471,15 @@ mod tests {
         let before = fs::read(&path).unwrap();
 
         assert_eq!(
-            write_id3_extra_tags_atomic(
+            write_extra_tags_dispatch(
                 &path,
                 &[ExtraTagUpdate {
                     key: "MOOD".to_string(),
                     value: "Bright".to_string(),
                 }],
-                false,
             )
-            .unwrap(),
+            .unwrap()
+            .outcome,
             TrackWriteOutcome::Replaced
         );
         let written = read_id3v2(&path).unwrap();
@@ -6295,15 +7066,15 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
 
         assert_eq!(
-            write_id3_extra_tags_atomic(
+            write_extra_tags_dispatch(
                 &path,
                 &[ExtraTagUpdate {
                     key: "MOOD".to_string(),
                     value: "Bright".to_string(),
                 }],
-                true,
             )
-            .unwrap(),
+            .unwrap()
+            .outcome,
             TrackWriteOutcome::Replaced
         );
         let written = fs::read(&path).unwrap();
@@ -7024,7 +7795,10 @@ mod tests {
             serde_json::from_value(serde_json::json!({"title": "RealTitle"})).unwrap();
         write_flac_atomic(&path, &patch).unwrap();
         let after = fs::read(&path).unwrap();
-        assert!(after.len() > before.len());
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.as_deref(),
+            Some("RealTitle")
+        );
         assert_eq!(flac_audio_payload(&after).unwrap(), expected_audio);
         fs::remove_dir_all(root).unwrap();
     }
@@ -7462,6 +8236,722 @@ mod tests {
             1
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn copy_flac_with_front_cover(name: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+        let (root, path) = copy_to_temp(&writer_fixture("padded.flac"), name);
+        let cover = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+        let mut flac = read_flac(&path).unwrap();
+        flac.insert_picture(
+            Picture::unchecked(cover.clone())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+            Some(PictureInformation::default()),
+        )
+        .unwrap();
+        flac.save_to_path(&path, WriteOptions::new()).unwrap();
+        (root, path, cover)
+    }
+
+    fn flac_cover_bytes(path: &Path) -> Vec<Vec<u8>> {
+        read_flac(path)
+            .unwrap()
+            .pictures()
+            .iter()
+            .map(|(picture, _)| picture.data().to_vec())
+            .collect()
+    }
+
+    /// An edit too large for the padding takes the full-rewrite fallback; the
+    /// user's embedded cover must still be there afterwards.
+    #[test]
+    fn flac_full_rewrite_keeps_embedded_cover() {
+        let (root, path, cover) = copy_flac_with_front_cover("rewrite-cover.flac");
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "x".repeat(40_000)})).unwrap();
+        assert_eq!(
+            write_flac_atomic(&path, &patch).unwrap(),
+            TrackWriteOutcome::Replaced
+        );
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.map(|t| t.len()),
+            Some(40_000)
+        );
+        assert_eq!(flac_cover_bytes(&path), vec![cover]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn flac_extra_tags_full_rewrite_keeps_embedded_cover() {
+        let (root, path, cover) = copy_flac_with_front_cover("extra-rewrite-cover.flac");
+        let report = write_flac_extra_tags_atomic(
+            &path,
+            &[ExtraTagUpdate {
+                key: "NOTES".to_string(),
+                value: "y".repeat(40_000),
+            }],
+        )
+        .unwrap();
+        assert_eq!(report.strategy, ExtraTagWriteStrategy::FullRewrite);
+        assert_eq!(flac_cover_bytes(&path), vec![cover]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Removing a cover must not cost the file its provider IDs or the tags
+    /// Soundrobe has no field for.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn mp3_cover_removal_keeps_user_text_and_audio() {
+        let (root, path) = copy_valid_mpeg_fixture();
+        let mut tag = Id3v2Tag::default();
+        tag.set_title("Kept".to_string());
+        tag.insert_user_text("MusicBrainz Album Id".into(), "mb-album".into());
+        tag.insert_user_text("CUSTOM_KEY".into(), "keep".into());
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            frame_id("TPUB"),
+            TextEncoding::UTF8,
+            "Label".to_string(),
+        )));
+        tag.insert_picture(
+            Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Jpeg)
+                .build(),
+        );
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        remove_embedded_cover_at(&path).unwrap();
+
+        let after = fs::read(&path).unwrap();
+        assert_eq!(mpeg_payload(&after), mpeg_payload(&before));
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(tag.get_user_text("MusicBrainz Album Id"), Some("mb-album"));
+        assert_eq!(tag.get_user_text("CUSTOM_KEY"), Some("keep"));
+        assert_eq!(tag.get_text(&frame_id("TPUB")), Some("Label"));
+        assert!(!tag.into_iter().any(|frame| frame.id_str() == "APIC"));
+        assert!(!read_track_metadata(&path).unwrap().has_cover);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn flac_cover_removal_keeps_every_comment_exactly() {
+        let (root, path, _) = copy_flac_with_front_cover("remove-cover.flac");
+        let mut flac = read_flac(&path).unwrap();
+        let comments = flac.vorbis_comments_mut().unwrap();
+        comments.push("UNRELATED".into(), "keep-me".into());
+        comments.push("MUSICBRAINZ_ALBUMID".into(), "mb-album".into());
+        flac.save_to_path(&path, WriteOptions::new()).unwrap();
+        let items = |path: &Path| {
+            read_flac(path)
+                .unwrap()
+                .vorbis_comments()
+                .unwrap()
+                .items()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let before_items = items(&path);
+        let before_audio = flac_audio_payload(&fs::read(&path).unwrap())
+            .unwrap()
+            .to_vec();
+
+        remove_embedded_cover_at(&path).unwrap();
+
+        assert!(flac_cover_bytes(&path).is_empty());
+        assert_eq!(items(&path), before_items);
+        assert_eq!(
+            flac_audio_payload(&fs::read(&path).unwrap()).unwrap(),
+            before_audio
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Some rippers put an ID3v2 tag before a FLAC's `fLaC` marker. Lofty
+    /// cannot write that tag, so every full rewrite must leave it exactly as
+    /// it was, along with the audio and the Vorbis comments.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn flac_with_leading_id3v2_survives_full_rewrites_and_cover_removal() {
+        let (root, path, _) = copy_flac_with_front_cover("id3-prefixed.flac");
+        let mut id3 = Id3v2Tag::default();
+        // A field Soundrobe does not read, so the edits below are not masked.
+        id3.insert_user_text("Ripper".into(), "EAC".into());
+        let mut prefix = Vec::new();
+        id3.dump_to(&mut prefix, WriteOptions::new()).unwrap();
+        let mut bytes = prefix.clone();
+        bytes.extend_from_slice(&fs::read(&path).unwrap());
+        fs::write(&path, &bytes).unwrap();
+        let audio = flac_audio_payload(&bytes).unwrap().to_vec();
+        let comment = |path: &Path, key: &str| {
+            read_flac(path)
+                .unwrap()
+                .vorbis_comments()
+                .and_then(|comments| comments.get(key).map(str::to_string))
+        };
+        let album = comment(&path, "ALBUM");
+        assert!(album.is_some(), "fixture has an album comment");
+        let assert_intact = |step: &str| {
+            let written = fs::read(&path).unwrap();
+            assert_eq!(&written[..prefix.len()], prefix.as_slice(), "{step}: ID3v2");
+            assert_eq!(&written[prefix.len()..prefix.len() + 4], b"fLaC", "{step}");
+            assert_eq!(flac_audio_payload(&written).unwrap(), audio, "{step}: audio");
+            assert_eq!(comment(&path, "ALBUM"), album, "{step}: comments");
+        };
+
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "x".repeat(40_000)})).unwrap();
+        assert_eq!(
+            write_flac_atomic(&path, &patch).unwrap(),
+            TrackWriteOutcome::Replaced
+        );
+        assert_intact("track write");
+        assert_eq!(comment(&path, "TITLE").map(|title| title.len()), Some(40_000));
+        assert_eq!(flac_cover_bytes(&path).len(), 1, "track write keeps the cover");
+
+        let notes = [ExtraTagUpdate {
+            key: "NOTES".to_string(),
+            value: "y".repeat(80_000),
+        }];
+        let report = write_flac_extra_tags_atomic(&path, &notes).unwrap();
+        assert_eq!(report.strategy, ExtraTagWriteStrategy::FullRewrite);
+        assert_intact("more tags");
+        assert_eq!(comment(&path, "NOTES").map(|notes| notes.len()), Some(80_000));
+
+        remove_embedded_cover_at(&path).unwrap();
+        assert_intact("cover removal");
+        assert!(flac_cover_bytes(&path).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Every writable format loses only its pictures: the other tags and the
+    /// encoded audio read back the same.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn cover_removal_changes_only_pictures_in_every_writable_format() {
+        for (source, name) in [
+            (writer_fixture("vorbis.ogg"), "track.ogg"),
+            (writer_fixture("opus.opus"), "track.opus"),
+            (media_fixture("minimal.m4a"), "track.m4a"),
+            (media_fixture("minimal.wav"), "track.wav"),
+            (media_fixture("ape-id3v1-fallback.ape"), "track.ape"),
+        ] {
+            let (root, path) = copy_to_temp(&source, name);
+            let cover = Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Jpeg)
+                .build();
+            if name.ends_with(".ape") {
+                let mut file = File::open(&path).unwrap();
+                let mut tag = ApeFile::read_from(&mut file, ParseOptions::new())
+                    .unwrap()
+                    .ape()
+                    .cloned()
+                    .unwrap();
+                let mut value = b"cover.jpg\0".to_vec();
+                value.extend_from_slice(cover.data());
+                tag.insert(
+                    ApeItem::new("Cover Art (Front)".into(), ItemValue::Binary(value)).unwrap(),
+                );
+                // Write the tag after the bare audio core: the fixture's footer
+                // claims a header it lacks, which Lofty would overwrite audio for.
+                let core = ape_audio_core(&fs::read(&path).unwrap()).unwrap().to_vec();
+                fs::write(&path, core).unwrap();
+                tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            } else {
+                let mut tagged = lofty::read_from_path(&path).unwrap();
+                if tagged.primary_tag().is_none() {
+                    tagged.insert_tag(lofty::tag::Tag::new(tagged.primary_tag_type()));
+                }
+                tagged.primary_tag_mut().unwrap().push_picture(cover);
+                tagged.save_to_path(&path, WriteOptions::new()).unwrap();
+            }
+            // Lofty's generic APE view has no pictures; count its cover items.
+            let pictures = |path: &Path| {
+                if name.ends_with(".ape") {
+                    let mut file = File::open(path).unwrap();
+                    let parsed = ApeFile::read_from(&mut file, ParseOptions::new()).unwrap();
+                    let tag = parsed.ape().unwrap();
+                    return lofty::ape::APE_PICTURE_TYPES
+                        .iter()
+                        .filter(|key| tag.get(key).is_some())
+                        .count();
+                }
+                lofty::read_from_path(path)
+                    .unwrap()
+                    .tags()
+                    .iter()
+                    .map(|tag| tag.pictures().len())
+                    .sum::<usize>()
+            };
+            assert_eq!(pictures(&path), 1, "{name}: seeded cover");
+            let before = read_track_metadata(&path).unwrap();
+            let before_audio = track_payload_digest(&path).unwrap();
+
+            remove_embedded_cover_at(&path).unwrap();
+
+            assert_eq!(pictures(&path), 0, "{name}: cover removed");
+            let mut after = read_track_metadata(&path).unwrap();
+            assert!(!after.has_cover, "{name}: cover removed");
+            after.has_cover = before.has_cover;
+            assert!(same_metadata(before, after), "{name}: other tags kept");
+            assert_eq!(track_payload_digest(&path).unwrap(), before_audio, "{name}");
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                1,
+                "{name}: no temp file left"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// WavPack and AIFF have no Soundrobe tag writer, but removing their cover
+    /// worked before and must still work: only the pictures go, and the
+    /// audio, the other tags and the file name stay.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn cover_removal_supports_wavpack_and_aiff() {
+        // The audio as each format stores it, found without the writer's code:
+        // WavPack blocks before the APE tag, the AIFF SSND chunk.
+        fn audio(name: &str, bytes: &[u8]) -> Vec<u8> {
+            if name.ends_with(".wv") {
+                let end = bytes.windows(8).position(|window| window == b"APETAGEX").unwrap();
+                return bytes[..end].to_vec();
+            }
+            let at = bytes.windows(4).position(|window| window == b"SSND").unwrap();
+            let length = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            bytes[at + 8..at + 8 + length].to_vec()
+        }
+        for (source, name) in [
+            (writer_fixture("wavpack.wv"), "track.wv"),
+            (media_fixture("minimal.aiff"), "track.aiff"),
+            (media_fixture("minimal.aiff"), "track.aif"),
+        ] {
+            let (root, path) = copy_to_temp(&source, name);
+            let wavpack = |path: &Path| {
+                let mut file = File::open(path).unwrap();
+                lofty::wavpack::WavPackFile::read_from(&mut file, ParseOptions::new()).unwrap()
+            };
+            if name.ends_with(".wv") {
+                // WavPack keeps covers as APE binary items, which Lofty's
+                // generic tag view does not show as pictures.
+                let mut file = wavpack(&path);
+                let tag = file.ape_mut().unwrap();
+                tag.set_title("Kept title".to_string());
+                let mut value = b"cover.jpg\0".to_vec();
+                value.extend_from_slice(&[0xff, 0xd8, 0xff, 0xd9]);
+                tag.insert(
+                    ApeItem::new("Cover Art (Front)".into(), ItemValue::Binary(value)).unwrap(),
+                );
+                file.save_to_path(&path, WriteOptions::new()).unwrap();
+            } else {
+                let mut tagged = lofty::read_from_path(&path).unwrap();
+                if tagged.primary_tag().is_none() {
+                    tagged.insert_tag(lofty::tag::Tag::new(tagged.primary_tag_type()));
+                }
+                let tag = tagged.primary_tag_mut().unwrap();
+                tag.set_title("Kept title".to_string());
+                tag.push_picture(
+                    Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                        .pic_type(PictureType::CoverFront)
+                        .mime_type(MimeType::Jpeg)
+                        .build(),
+                );
+                tagged.save_to_path(&path, WriteOptions::new()).unwrap();
+            }
+            let pictures = |path: &Path| {
+                if name.ends_with(".wv") {
+                    let file = wavpack(path);
+                    let tag = file.ape().unwrap();
+                    return lofty::ape::APE_PICTURE_TYPES
+                        .iter()
+                        .filter(|key| tag.get(key).is_some())
+                        .count();
+                }
+                lofty::read_from_path(path)
+                    .unwrap()
+                    .tags()
+                    .iter()
+                    .map(|tag| tag.pictures().len())
+                    .sum::<usize>()
+            };
+            assert_eq!(pictures(&path), 1, "{name}: seeded cover");
+            let before_audio = audio(name, &fs::read(&path).unwrap());
+            let before = read_track_metadata(&path).unwrap();
+
+            remove_embedded_cover_at(&path).unwrap();
+
+            assert_eq!(pictures(&path), 0, "{name}: cover removed");
+            assert_eq!(audio(name, &fs::read(&path).unwrap()), before_audio, "{name}");
+            let mut after = read_track_metadata(&path).unwrap();
+            assert!(!after.has_cover, "{name}: cover removed");
+            after.has_cover = before.has_cover;
+            assert!(same_metadata(before, after), "{name}: other tags kept");
+            let title = if name.ends_with(".wv") {
+                wavpack(&path).ape().unwrap().title().map(|title| title.to_string())
+            } else {
+                let mut file = File::open(&path).unwrap();
+                let aiff = lofty::iff::aiff::AiffFile::read_from(&mut file, ParseOptions::new());
+                aiff.unwrap().id3v2().unwrap().title().map(|title| title.to_string())
+            };
+            assert_eq!(
+                title.as_deref(),
+                Some("Kept title"),
+                "{name}: the tag holding the cover keeps its other frames"
+            );
+            assert_eq!(
+                remove_embedded_cover_at(&path).unwrap_err().to_string(),
+                "No embedded cover art found in this track",
+                "{name}"
+            );
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "{name}: no temp file");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Some rippers leave a few stray bytes after an AIFF's FORM chunk, too few
+    /// to be a chunk. Cover removal worked on those files before; it still
+    /// must, and the stray bytes stay as they were.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn aiff_cover_removal_keeps_stray_trailing_bytes() {
+        for stray in [&[0xab][..], &[0xab, 0xcd], &[0xab, 0xcd, 0xef], &[1, 2, 3, 4, 5, 6, 7]] {
+            let (root, path) = copy_to_temp(&media_fixture("minimal.aiff"), "track.aiff");
+            let mut tagged = lofty::read_from_path(&path).unwrap();
+            if tagged.primary_tag().is_none() {
+                tagged.insert_tag(lofty::tag::Tag::new(tagged.primary_tag_type()));
+            }
+            tagged.primary_tag_mut().unwrap().push_picture(
+                Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(MimeType::Jpeg)
+                    .build(),
+            );
+            tagged.save_to_path(&path, WriteOptions::new()).unwrap();
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(stray);
+            fs::write(&path, &bytes).unwrap();
+
+            remove_embedded_cover_at(&path).unwrap();
+
+            let pictures = lofty::read_from_path(&path)
+                .unwrap()
+                .tags()
+                .iter()
+                .map(|tag| tag.pictures().len())
+                .sum::<usize>();
+            assert_eq!(pictures, 0, "{} stray bytes", stray.len());
+            assert!(fs::read(&path).unwrap().ends_with(stray), "{} stray bytes", stray.len());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Append one raw `KEY=VALUE` item to an encoded Vorbis comment block.
+    fn with_raw_vorbis_item(block: &[u8], item: &[u8]) -> Vec<u8> {
+        let vendor_end = 4 + u32::from_le_bytes(block[..4].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(block[vendor_end..vendor_end + 4].try_into().unwrap());
+        let mut data = block[..vendor_end].to_vec();
+        data.extend_from_slice(&(count + 1).to_le_bytes());
+        data.extend_from_slice(&block[vendor_end + 4..]);
+        data.extend_from_slice(&(item.len() as u32).to_le_bytes());
+        data.extend_from_slice(item);
+        data
+    }
+
+    /// Comments Lofty cannot hold: a Latin-1 value, a GBK key, an item with no
+    /// `=`, and a picture that does not decode.
+    const UNREADABLE_COMMENTS: [&[u8]; 4] = [
+        b"LABEL=Caf\xe9 Records",
+        b"\xb1\xea\xcc\xe2=GBK key",
+        b"RIPPED BY EAC",
+        b"METADATA_BLOCK_PICTURE=not a picture",
+    ];
+
+    /// Add raw items to the comment packet of an OGG Vorbis or Opus file.
+    fn seed_raw_ogg_comments(path: &Path, items: &[&[u8]]) {
+        use ogg_pager::{Packets, Page, PageHeader, CONTAINS_FIRST_PAGE_OF_BITSTREAM};
+        let vorbis = path.extension().is_some_and(|ext| ext == "ogg");
+        let bytes = fs::read(path).unwrap();
+        let mut cursor = Cursor::new(bytes.as_slice());
+        let serial = PageHeader::read(&mut cursor).unwrap().stream_serial;
+        cursor.set_position(0);
+        let mut packets = Packets::read_count(&mut cursor, if vorbis { 3 } else { 2 }).unwrap();
+        let packet = packets.get(1).unwrap();
+        let signature = if vorbis { 7 } else { 8 };
+        let framing = usize::from(vorbis);
+        let mut block = packet[signature..packet.len() - framing].to_vec();
+        for item in items {
+            block = with_raw_vorbis_item(&block, item);
+        }
+        let mut seeded = packet[..signature].to_vec();
+        seeded.extend_from_slice(&block);
+        seeded.extend_from_slice(&packet[packet.len() - framing..]);
+        packets.set(1, seeded);
+        let mut output = Vec::new();
+        let pages = packets
+            .write_to(&mut output, serial, 0, CONTAINS_FIRST_PAGE_OF_BITSTREAM)
+            .unwrap() as u32;
+        let mut sequence = pages;
+        while let Ok(mut page) = Page::read(&mut cursor) {
+            page.header_mut().sequence_number = sequence;
+            page.gen_crc();
+            output.extend_from_slice(&page.as_bytes());
+            sequence += 1;
+        }
+        fs::write(path, output).unwrap();
+    }
+
+    fn seed_raw_flac_comments(path: &Path, items: &[&[u8]]) {
+        let layout = read_flac_prefix_layout(path).unwrap().unwrap();
+        let mut block = layout
+            .blocks
+            .iter()
+            .find(|block| block.block_type == 4)
+            .unwrap()
+            .data
+            .clone();
+        for item in items {
+            block = with_raw_vorbis_item(&block, item);
+        }
+        let prefix = rebuild_flac_prefix(&layout, &block).unwrap();
+        commit_flac_metadata_prefix(path, &layout.prefix, &prefix, layout.file_len, |_| Ok(()))
+            .unwrap();
+    }
+
+    fn raw_item_count(path: &Path, item: &[u8]) -> usize {
+        let mut needle = (item.len() as u32).to_le_bytes().to_vec();
+        needle.extend_from_slice(item);
+        let bytes = fs::read(path).unwrap();
+        bytes.windows(needle.len()).filter(|window| *window == needle).count()
+    }
+
+    /// Lofty discards, on read, a comment it cannot hold, so every rewrite
+    /// would delete it; legacy GBK and Latin-1 comments are common. Saves put
+    /// each one back as stored, unless the edit itself sets that tag: then
+    /// the new value replaces it, which is how such a tag gets fixed.
+    #[test]
+    fn vorbis_saves_keep_comments_lofty_cannot_read() {
+        for name in ["keep.flac", "vorbis.ogg", "opus.opus"] {
+            let (root, path) = if name.ends_with(".flac") {
+                let (root, path, _) = copy_flac_with_front_cover(name);
+                seed_raw_flac_comments(&path, &UNREADABLE_COMMENTS);
+                (root, path)
+            } else {
+                let (root, path) = copy_ogg_fixture(name);
+                let cover = Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(MimeType::Jpeg)
+                    .build();
+                write_ogg_comments_atomic(&path, |comments| {
+                    comments.insert_picture(cover, Some(PictureInformation::default()))?;
+                    Ok(())
+                })
+                .unwrap();
+                seed_raw_ogg_comments(&path, &UNREADABLE_COMMENTS);
+                (root, path)
+            };
+            let kept = |step: &str, items: &[&[u8]]| {
+                for item in items {
+                    let shown = String::from_utf8_lossy(item);
+                    assert_eq!(raw_item_count(&path, item), 1, "{name} {step}: {shown}");
+                }
+            };
+            kept("seeded", &UNREADABLE_COMMENTS);
+
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+            assert_eq!(
+                write_track_dispatch(&path, &patch).unwrap(),
+                TrackWriteOutcome::Replaced,
+                "{name}"
+            );
+            assert_eq!(
+                read_track_metadata(&path).unwrap().title.as_deref(),
+                Some("Changed")
+            );
+            kept("track write", &UNREADABLE_COMMENTS);
+
+            let mood = ExtraTagUpdate {
+                key: "MOOD".to_string(),
+                value: "Calm".to_string(),
+            };
+            write_extra_tags_dispatch(&path, std::slice::from_ref(&mood)).unwrap();
+            kept("more tags", &UNREADABLE_COMMENTS);
+
+            let label = ExtraTagUpdate {
+                key: "LABEL".to_string(),
+                value: "Caf\u{e9} Records".to_string(),
+            };
+            write_extra_tags_dispatch(&path, &[mood, label]).unwrap();
+            assert_eq!(raw_item_count(&path, UNREADABLE_COMMENTS[0]), 0, "{name}");
+            assert_eq!(
+                raw_item_count(&path, "LABEL=Caf\u{e9} Records".as_bytes()),
+                1,
+                "{name}: the edit replaces the unreadable label"
+            );
+            kept("label fixed", &UNREADABLE_COMMENTS[1..]);
+
+            remove_embedded_cover_at(&path).unwrap();
+            assert!(!read_track_metadata(&path).unwrap().has_cover, "{name}");
+            assert_eq!(
+                raw_item_count(&path, UNREADABLE_COMMENTS[3]),
+                0,
+                "{name}: cover removal removes the broken picture too"
+            );
+            kept("cover removal", &UNREADABLE_COMMENTS[1..3]);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Lofty's default read parses TRACKNUMBER, so an unrelated save rewrote
+    /// "03" as "3" and split "1/2" into two tags.
+    #[test]
+    fn unrelated_vorbis_edits_keep_track_numbers_as_stored() {
+        let raw_numbers = |path: &Path| {
+            let bytes = fs::read(path).unwrap();
+            ["TRACKNUMBER=03", "DISCNUMBER=1/2", "DISCTOTAL="]
+                .map(|needle| bytes.windows(needle.len()).any(|window| window == needle.as_bytes()))
+        };
+        for (fixture, name) in [
+            (writer_fixture("padded.flac"), "numbers.flac"),
+            (writer_fixture("padded.flac"), "numbers-rewrite.flac"),
+            (writer_fixture("vorbis.ogg"), "numbers.ogg"),
+            (writer_fixture("opus.opus"), "numbers.opus"),
+        ] {
+            let (root, path) = copy_to_temp(&fixture, name);
+            let seed = |comments: &mut lofty::ogg::VorbisComments| {
+                comments.remove("DISCTOTAL").for_each(drop);
+                comments.insert("TRACKNUMBER".into(), "03".into());
+                comments.insert("DISCNUMBER".into(), "1/2".into());
+            };
+            if name.ends_with(".flac") {
+                rewrite_flac_comments_at(&path, seed).unwrap();
+            } else {
+                write_ogg_comments_atomic(&path, |comments| {
+                    seed(comments);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert_eq!(raw_numbers(&path), [true, true, false], "{name}: seeded");
+
+            // A long title forces the FLAC full rewrite for the second copy.
+            let title = if name == "numbers-rewrite.flac" {
+                "x".repeat(40_000)
+            } else {
+                "Changed".into()
+            };
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": title})).unwrap();
+            write_track_dispatch(&path, &patch).unwrap();
+            assert_eq!(raw_numbers(&path), [true, true, false], "{name}: track write");
+
+            let mood = [ExtraTagUpdate { key: "MOOD".into(), value: "Calm".into() }];
+            write_extra_tags_dispatch(&path, &mood).unwrap();
+            assert_eq!(raw_numbers(&path), [true, true, false], "{name}: extra tags");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// The editor sends a track or disc number without its total. On a file
+    /// that stores "3/12", changing the number must keep the total 12, and
+    /// changing only the total must reach the file; a pair the edit does not
+    /// touch stays as stored.
+    #[test]
+    fn vorbis_number_and_total_edits_split_a_stored_pair() {
+        let stored_numbers = |path: &Path| {
+            let comments = if path.extension().is_some_and(|ext| ext == "flac") {
+                read_flac(path).unwrap().vorbis_comments().cloned().unwrap()
+            } else if path.extension().is_some_and(|ext| ext == "opus") {
+                let mut file = File::open(path).unwrap();
+                OpusFile::read_from(&mut file, vorbis_writer_parse_options())
+                    .unwrap()
+                    .vorbis_comments()
+                    .clone()
+            } else {
+                let mut file = File::open(path).unwrap();
+                VorbisFile::read_from(&mut file, vorbis_writer_parse_options())
+                    .unwrap()
+                    .vorbis_comments()
+                    .clone()
+            };
+            let mut numbers = comments
+                .items()
+                .filter(|(key, _)| key.contains("NUMBER") || key.contains("TOTAL"))
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>();
+            numbers.sort();
+            numbers
+        };
+        let cases = [
+            (
+                serde_json::json!({"trackNumber": 4}),
+                ["DISCNUMBER=1/2", "TRACKNUMBER=4", "TRACKTOTAL=12"].as_slice(),
+                (4, 12, 1, 2),
+            ),
+            (
+                serde_json::json!({"trackTotal": 13}),
+                ["DISCNUMBER=1/2", "TRACKNUMBER=3", "TRACKTOTAL=13"].as_slice(),
+                (3, 13, 1, 2),
+            ),
+            (
+                serde_json::json!({"discTotal": 3}),
+                ["DISCNUMBER=1", "DISCTOTAL=3", "TRACKNUMBER=3/12"].as_slice(),
+                (3, 12, 1, 3),
+            ),
+        ];
+        for (fixture, name) in [
+            (writer_fixture("padded.flac"), "pair.flac"),
+            (writer_fixture("padded.flac"), "pair-rewrite.flac"),
+            (writer_fixture("vorbis.ogg"), "pair.ogg"),
+            (writer_fixture("opus.opus"), "pair.opus"),
+        ] {
+            for (patch, expected_stored, expected_read) in &cases {
+                let (root, path) = copy_to_temp(&fixture, name);
+                let seed = |comments: &mut lofty::ogg::VorbisComments| {
+                    for key in ["TRACKTOTAL", "DISCTOTAL", "TOTALTRACKS", "TOTALDISCS"] {
+                        comments.remove(key).for_each(drop);
+                    }
+                    comments.insert("TRACKNUMBER".into(), "3/12".into());
+                    comments.insert("DISCNUMBER".into(), "1/2".into());
+                };
+                if name.ends_with(".flac") {
+                    rewrite_flac_comments_at(&path, seed).unwrap();
+                } else {
+                    write_ogg_comments_atomic(&path, |comments| {
+                        seed(comments);
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                let mut patch = patch.clone();
+                if name == "pair-rewrite.flac" {
+                    // Too long for the padding: forces the FLAC full rewrite.
+                    patch["title"] = serde_json::json!("x".repeat(40_000));
+                }
+                let patch: TrackPatch = serde_json::from_value(patch).unwrap();
+
+                assert_eq!(
+                    write_track_dispatch(&path, &patch).unwrap(),
+                    TrackWriteOutcome::Replaced,
+                    "{name}: {patch:?}"
+                );
+                assert_eq!(stored_numbers(&path), *expected_stored, "{name}: {patch:?}");
+                let track = read_track_metadata(&path).unwrap();
+                let read = [
+                    track.track_number,
+                    track.track_total,
+                    track.disc_number,
+                    track.disc_total,
+                ];
+                let (number, total, disc, discs) = *expected_read;
+                let expected = [number, total, disc, discs].map(Some);
+                assert_eq!(read, expected, "{name}: {patch:?}");
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -8037,6 +9527,25 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// A tag edit replaces the file with a validated sibling; the track must
+    /// keep the permissions it had, not take the sibling's defaults.
+    #[cfg(unix)]
+    #[test]
+    fn tag_write_keeps_the_track_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, path) = copy_valid_mpeg_fixture();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        assert_eq!(
+            write_mp3_atomic(&path, &patch).unwrap(),
+            TrackWriteOutcome::Replaced
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn rename_creates_nested_parent_and_returns_new_path_metadata() {
         let (root, source) = copy_to_temp(&media_fixture("minimal.mp3"), "source.mp3");
@@ -8053,19 +9562,38 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(unix)]
+    /// A rename onto another file would destroy that track with no undo, so
+    /// it is refused and both files stay as they were.
     #[tokio::test]
-    async fn rename_matches_unix_collision_replacement_semantics() {
+    async fn rename_refuses_to_replace_another_file() {
         let (root, source) = copy_to_temp(&media_fixture("minimal.mp3"), "source.mp3");
+        let source_bytes = fs::read(&source).unwrap();
         let target = root.join("target.mp3");
-        fs::write(&target, b"old target").unwrap();
-        rename_track_queued(&WriteQueue::default(), source, target.clone())
+        fs::write(&target, b"another track").unwrap();
+        let error = rename_track_queued(&WriteQueue::default(), source.clone(), target.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(fs::read(&target).unwrap(), b"another track");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// On a case-insensitive volume the new name already "exists" as the
+    /// same file; changing only the case must still work.
+    #[tokio::test]
+    async fn rename_changes_only_the_case_of_a_name() {
+        let (root, source) = copy_to_temp(&media_fixture("minimal.mp3"), "source.mp3");
+        let target = root.join("Source.mp3");
+        let track = rename_track_queued(&WriteQueue::default(), source, target.clone())
             .await
             .unwrap();
-        assert_eq!(
-            read_track_metadata(&target).unwrap().title.as_deref(),
-            Some("Corpus MP3")
-        );
+        assert_eq!(track.path, target.to_string_lossy());
+        let names = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Source.mp3"]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -8321,6 +9849,93 @@ mod tests {
             .to_string()
             .contains("other than MP3/FLAC/OGG/Opus/M4A/MP4/WAV/APE"));
         assert_eq!(fs::read(&path).unwrap(), b"unchanged");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn ape_fixture_bytes() -> Vec<u8> {
+        fs::read(media_fixture("ape-id3v1-fallback.ape")).unwrap()
+    }
+
+    /// The writer keeps exactly the audio core and rewrites what follows, so a
+    /// core that ends anywhere but where the tags begin would cut audio off.
+    #[test]
+    fn ape_audio_core_ends_where_the_trailing_tags_begin() {
+        let fixture = ape_fixture_bytes();
+        // Footer claims a header the file lacks; the core still ends at the items.
+        assert_eq!(ape_audio_core(&fixture).map(<[u8]>::len), Some(4172));
+        let core = fixture[..4172].to_vec();
+        assert_eq!(ape_audio_core(&core).map(<[u8]>::len), Some(4172));
+
+        let mut trailing_junk = core.clone();
+        trailing_junk.extend_from_slice(&[0x55; 64]);
+        assert_eq!(ape_audio_core(&trailing_junk), None);
+
+        let mut large_frame_data = fixture.clone();
+        large_frame_data[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(ape_audio_core(&large_frame_data), None);
+    }
+
+    /// An ID3v1 tag can only follow the APE tag, so a file that ends in an APE
+    /// footer has none, even when an item value holds "TAG" 128 bytes from
+    /// the end.
+    #[test]
+    fn ape_audio_core_ignores_tag_text_inside_a_trailing_ape_tag() {
+        let root = std::env::temp_dir().join(format!(
+            "soundrobe-ape-tag-text-{}",
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("track.ape");
+        let core = ape_fixture_bytes()[..4172].to_vec();
+        fs::write(&path, &core).unwrap();
+        let mut tag = ApeTag::default();
+        tag.insert(ApeItem::new("NOTES".into(), ItemValue::Text("a".repeat(200))).unwrap());
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.len() - 128;
+        assert_eq!(&bytes[at..at + 3], b"aaa", "128 bytes from the end is item text");
+        bytes[at..at + 3].copy_from_slice(b"TAG");
+        fs::write(&path, &bytes).unwrap();
+
+        assert_eq!(ape_audio_core(&bytes).map(<[u8]>::len), Some(core.len()));
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        write_ape_atomic(&path, &patch).unwrap();
+        assert_eq!(&fs::read(&path).unwrap()[..core.len()], core.as_slice());
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.as_deref(),
+            Some("Changed")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Monkey's Audio before 3.98 has no descriptor: offsets 8..36 hold format
+    /// fields, not section sizes, and summing them truncates the audio.
+    #[test]
+    fn ape_audio_core_refuses_pre_descriptor_versions() {
+        let mut old = vec![0_u8; 300_000];
+        old[..4].copy_from_slice(b"MAC ");
+        old[4..6].copy_from_slice(&3950_u16.to_le_bytes());
+        old[6..8].copy_from_slice(&2000_u16.to_le_bytes()); // compression level
+        old[8..10].copy_from_slice(&0_u16.to_le_bytes()); // format flags
+        old[10..12].copy_from_slice(&2_u16.to_le_bytes()); // channels
+        old[12..16].copy_from_slice(&44_100_u32.to_le_bytes()); // sample rate
+        old[16..20].copy_from_slice(&44_u32.to_le_bytes()); // WAV header bytes
+        old[24..28].copy_from_slice(&20_u32.to_le_bytes()); // total frames
+        old[28..32].copy_from_slice(&50_000_u32.to_le_bytes()); // final frame blocks
+        assert_eq!(ape_audio_core(&old), None);
+
+        let root = std::env::temp_dir().join(format!(
+            "soundrobe-old-ape-{}",
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("old.ape");
+        fs::write(&path, &old).unwrap();
+        let patch: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        assert!(write_ape_atomic(&path, &patch).is_err());
+        assert_eq!(fs::read(&path).unwrap(), old);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -8690,7 +10305,7 @@ mod tests {
         }
         fn ape_seed(path: &Path) {
             let legacy = ExtraTagUpdate { key: "MixArtist".into(), value: "Old Remixer".into() };
-            write_ape_extra_tags_atomic(path, &[legacy]).unwrap();
+            write_extra_tags_dispatch(path, &[legacy]).unwrap();
         }
         fn ape_legacy(path: &Path) -> Vec<String> {
             let tagged = lofty::read_from_path(path).unwrap();
@@ -8799,6 +10414,474 @@ mod tests {
             assert_eq!(read_track_metadata(&path).unwrap().remixers, ["Old Remixer"], "{name}");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// More tags writes back every row it read. Saving the rows unchanged must
+    /// leave iTunes' described comments out of the user's comment and URL
+    /// frames in their own frames, and a deleted text-frame row must delete
+    /// that frame.
+    #[test]
+    fn more_tags_round_trip_is_lossless_for_comments_urls_and_deleted_frames() {
+        use lofty::id3::v2::{CommentFrame, ExtendedUrlFrame, UrlLinkFrame};
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.remove_comment();
+        tag.insert(Frame::Comment(CommentFrame::new(
+            TextEncoding::Latin1,
+            *b"eng",
+            "iTunNORM",
+            " 00000A12 00000B34",
+        )));
+        tag.set_comment("User comment".to_string());
+        apply_text_frame(&mut tag, "TPUB", &Patch::Value("Old Label".into()));
+        tag.insert(Frame::Url(UrlLinkFrame::new(
+            frame_id("WOAR"),
+            "https://artist.example/",
+        )));
+        tag.insert(Frame::UserUrl(ExtendedUrlFrame::new(
+            TextEncoding::Latin1,
+            "Bandcamp",
+            "https://artist.bandcamp.example/",
+        )));
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+
+        let rows = |path: &Path| {
+            crate::commands::tracks::read_extra_tags(path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+                .collect::<Vec<_>>()
+        };
+        let mut edited = rows(&path);
+        edited.retain(|row| row.key != "TPUB");
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+
+        let tag = read_id3v2(&path).unwrap();
+        assert_eq!(tag.comment().as_deref(), Some("User comment"));
+        assert!((&tag).into_iter().any(|frame| matches!(
+            frame,
+            Frame::Comment(comment)
+                if comment.description == "iTunNORM" && comment.content == " 00000A12 00000B34"
+        )));
+        assert_eq!(tag.get_text(&frame_id("TPUB")), None);
+        assert!(matches!(
+            tag.get(&frame_id("WOAR")),
+            Some(Frame::Url(url)) if url.url() == "https://artist.example/"
+        ));
+        assert!((&tag).into_iter().any(|frame| matches!(
+            frame,
+            Frame::UserUrl(url)
+                if url.description == "Bandcamp" && url.content == "https://artist.bandcamp.example/"
+        )));
+        let user_text = (&tag)
+            .into_iter()
+            .filter_map(|frame| match frame {
+                Frame::UserText(frame) => Some(frame.description.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !user_text.iter().any(|key| key.contains("WOAR") || key.contains("Bandcamp")),
+            "{user_text:?}"
+        );
+        let mut expected = edited.iter().map(|row| (row.key.clone(), row.value.clone())).collect::<Vec<_>>();
+        let mut actual = rows(&path).into_iter().map(|row| (row.key, row.value)).collect::<Vec<_>>();
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A comment frame with a description is not always player data: taggers
+    /// write "ID3v1 Comment" and the like for the user. Only iTunes' machine
+    /// comments stay out of More tags; a user's described comment shows,
+    /// survives an unrelated save, and can be edited or deleted.
+    #[test]
+    fn more_tags_show_and_keep_a_user_described_comment() {
+        use lofty::id3::v2::CommentFrame;
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        tag.remove_comment();
+        for (description, content) in [
+            ("", "User comment"),
+            ("iTunNORM", " 00000A12 00000B34"),
+            ("iTunes_CDDB_IDs", "12+ABCDEF"),
+            ("ID3v1 Comment", "Ripped from CD"),
+        ] {
+            tag.insert(Frame::Comment(CommentFrame::new(
+                TextEncoding::Latin1,
+                *b"eng",
+                description,
+                content,
+            )));
+        }
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        let rows = |path: &Path| {
+            crate::commands::tracks::read_extra_tags(path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate {
+                    key: row.key,
+                    value: row.value,
+                })
+                .collect::<Vec<_>>()
+        };
+        let comments = |path: &Path| {
+            let mut comments = read_id3v2(path)
+                .unwrap()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::Comment(frame) => {
+                        Some(format!("{}={}", frame.description, frame.content))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            comments.sort();
+            comments
+        };
+        let keys = rows(&path).into_iter().map(|row| row.key).collect::<Vec<_>>();
+        assert!(keys.iter().any(|key| key.contains("ID3v1 Comment")), "{keys:?}");
+        assert!(!keys.iter().any(|key| key.contains("iTun")), "{keys:?}");
+
+        let mut edited = rows(&path);
+        edited.push(ExtraTagUpdate {
+            key: "MOOD".into(),
+            value: "Calm".into(),
+        });
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+        assert_eq!(
+            comments(&path),
+            [
+                "=User comment",
+                "ID3v1 Comment=Ripped from CD",
+                "iTunNORM= 00000A12 00000B34",
+                "iTunes_CDDB_IDs=12+ABCDEF",
+            ],
+            "unrelated save"
+        );
+
+        let described = rows(&path)
+            .into_iter()
+            .find(|row| row.key.contains("ID3v1 Comment"))
+            .unwrap()
+            .key;
+        let mut edited = rows(&path);
+        edited
+            .iter_mut()
+            .filter(|row| row.key == described)
+            .for_each(|row| row.value = "Vinyl rip".into());
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+        assert!(comments(&path).contains(&"ID3v1 Comment=Vinyl rip".to_string()));
+
+        let mut edited = rows(&path);
+        edited.retain(|row| row.key != described);
+        write_extra_tags_dispatch(&path, &edited).unwrap();
+        assert_eq!(
+            comments(&path),
+            [
+                "=User comment",
+                "iTunNORM= 00000A12 00000B34",
+                "iTunes_CDDB_IDs=12+ABCDEF",
+            ],
+            "deleted row"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The tag version and each COMM frame exactly as stored: id, size, flags,
+    /// encoding, language, description and text.
+    fn stored_comment_frames(path: &Path) -> (u8, Vec<Vec<u8>>) {
+        let bytes = fs::read(path).unwrap();
+        let start = if path.extension().is_some_and(|ext| ext == "wav") {
+            bytes
+                .windows(4)
+                .position(|id| id.eq_ignore_ascii_case(b"id3 "))
+                .unwrap()
+                + 8
+        } else {
+            0
+        };
+        let header = &bytes[start..start + 10];
+        assert_eq!(&header[..3], b"ID3");
+        let syncsafe = |b: &[u8]| b.iter().fold(0usize, |n, &b| (n << 7) | usize::from(b));
+        let version = header[3];
+        let end = start + 10 + syncsafe(&header[6..10]);
+        let mut frames = Vec::new();
+        let mut at = start + 10;
+        while at + 10 <= end && bytes[at] != 0 {
+            let size = if version == 4 {
+                syncsafe(&bytes[at + 4..at + 8])
+            } else {
+                u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize
+            };
+            if &bytes[at..at + 4] == b"COMM" {
+                frames.push(bytes[at..at + 10 + size].to_vec());
+            }
+            at += 10 + size;
+        }
+        (version, frames)
+    }
+
+    /// Four described comments as other taggers leave them: Latin-1, a real
+    /// language, a value with trailing spaces, one description in two
+    /// languages, and a description with a trailing space. ID3v2.3 is what a
+    /// file with lyrics is saved as, so that variant carries lyrics.
+    fn seed_described_comments(name: &str, id3v23: bool) -> (PathBuf, PathBuf) {
+        use lofty::id3::v2::{CommentFrame, UnsynchronizedTextFrame};
+        let (root, path) = copy_to_temp(&media_fixture(name), name);
+        let mut tag = Id3v2Tag::new();
+        tag.set_title("Seed".into());
+        for (language, description, content) in [
+            (*b"eng", "ID3v1 Comment", "Ripped by EAC   "),
+            (*b"eng", "Notes", "english note"),
+            (*b"deu", "Notes", "deutsche notiz"),
+            (*b"eng", "Trailing ", "kept as written"),
+        ] {
+            tag.insert(Frame::Comment(CommentFrame::new(
+                TextEncoding::Latin1,
+                language,
+                description.to_string(),
+                content.to_string(),
+            )));
+        }
+        if id3v23 {
+            tag.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+                TextEncoding::Latin1,
+                *b"eng",
+                String::new(),
+                "First line".to_string(),
+            )));
+        }
+        tag.save_to_path(&path, WriteOptions::new().use_id3v23(id3v23)).unwrap();
+        let (version, frames) = stored_comment_frames(&path);
+        assert_eq!((version, frames.len()), (if id3v23 { 3 } else { 4 }, 4), "{name} seed");
+        (root, path)
+    }
+
+    /// The rows More tags sends back: every row as read, keys upper-cased the
+    /// way the browser files them.
+    fn more_tags_rows(path: &Path, upper: bool) -> Vec<ExtraTagUpdate> {
+        crate::commands::tracks::read_extra_tags(path)
+            .into_iter()
+            .map(|row| ExtraTagUpdate {
+                key: if upper { row.key.to_uppercase() } else { row.key },
+                value: row.value,
+            })
+            .collect()
+    }
+
+    /// A user who only adds a mood must not find other taggers' comments
+    /// rewritten: their language, encoding, description and spacing are
+    /// theirs, and two comments that share a description are two comments.
+    #[test]
+    fn more_tags_save_keeps_untouched_described_comments_byte_exact() {
+        for (name, id3v23) in [
+            ("minimal.mp3", false),
+            ("minimal.mp3", true),
+            ("minimal.wav", false),
+            ("minimal.wav", true),
+        ] {
+            for upper in [false, true] {
+                let (root, path) = seed_described_comments(name, id3v23);
+                let before = stored_comment_frames(&path);
+                let mut rows = more_tags_rows(&path, upper);
+                rows.push(ExtraTagUpdate { key: "MOOD".into(), value: "Calm".into() });
+                write_extra_tags_dispatch(&path, &rows).unwrap();
+                assert_eq!(
+                    stored_comment_frames(&path),
+                    before,
+                    "{name} id3v23={id3v23} upper={upper}"
+                );
+                assert!(
+                    crate::commands::tracks::read_extra_tags(&path)
+                        .iter()
+                        .any(|row| row.key.eq_ignore_ascii_case("MOOD") && row.value == "Calm"),
+                    "{name}: the mood is saved"
+                );
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+
+    /// Editing or deleting one described comment touches that comment's frame
+    /// alone: the German note keeps its language and description when its
+    /// text changes, and the other three frames keep their bytes.
+    #[test]
+    fn editing_one_described_comment_changes_only_its_frame() {
+        let comments = |path: &Path| {
+            let mut comments = read_any_id3v2(path)
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::Comment(frame) => Some(format!(
+                        "{}|{}|{}",
+                        String::from_utf8_lossy(&frame.language),
+                        frame.description,
+                        frame.content
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            comments.sort();
+            comments
+        };
+        for (name, id3v23) in [
+            ("minimal.mp3", false),
+            ("minimal.mp3", true),
+            ("minimal.wav", false),
+            ("minimal.wav", true),
+        ] {
+            let (root, path) = seed_described_comments(name, id3v23);
+            let (_, before) = stored_comment_frames(&path);
+            let german = |frame: &Vec<u8>| frame.windows(3).any(|w| w == b"deu");
+            let mut rows = more_tags_rows(&path, true);
+            rows.iter_mut()
+                .filter(|row| row.value == "deutsche notiz")
+                .for_each(|row| row.value = "neue notiz".into());
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(
+                comments(&path),
+                [
+                    "deu|Notes|neue notiz",
+                    "eng|ID3v1 Comment|Ripped by EAC   ",
+                    "eng|Notes|english note",
+                    "eng|Trailing |kept as written",
+                ],
+                "{name} id3v23={id3v23}: edited"
+            );
+            let (_, after) = stored_comment_frames(&path);
+            let untouched = |frames: &[Vec<u8>]| {
+                let mut frames = frames.iter().filter(|f| !german(f)).cloned().collect::<Vec<_>>();
+                frames.sort();
+                frames
+            };
+            assert_eq!(untouched(&after), untouched(&before), "{name} id3v23={id3v23}: edited");
+
+            let mut rows = more_tags_rows(&path, true);
+            rows.retain(|row| row.value != "english note");
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(
+                comments(&path),
+                [
+                    "deu|Notes|neue notiz",
+                    "eng|ID3v1 Comment|Ripped by EAC   ",
+                    "eng|Trailing |kept as written",
+                ],
+                "{name} id3v23={id3v23}: deleted"
+            );
+            let (_, deleted) = stored_comment_frames(&path);
+            let mut expected = after
+                .into_iter()
+                .filter(|frame| !frame.windows(12).any(|w| w == b"english note"))
+                .collect::<Vec<_>>();
+            expected.sort();
+            let mut deleted = deleted;
+            deleted.sort();
+            assert_eq!(deleted, expected, "{name} id3v23={id3v23}: deleted");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    fn read_any_id3v2(path: &Path) -> Id3v2Tag {
+        let bytes = fs::read(path).unwrap();
+        let options = ParseOptions::new().read_properties(false);
+        if path.extension().is_some_and(|ext| ext == "wav") {
+            WavFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
+        } else {
+            MpegFile::read_from(&mut Cursor::new(&bytes), options).unwrap().id3v2().cloned()
+        }
+        .unwrap()
+    }
+
+    /// Lofty writes a WXXX URL in the frame's text encoding although the URL
+    /// is always Latin-1. A UTF-8 frame becomes UTF-16 in the ID3v2.3 save that
+    /// lyrics force, and its URL came back as garbage after an unrelated edit.
+    /// (Lofty cannot seed a correct UTF-16 frame for the same reason.)
+    #[test]
+    fn id3_saves_keep_user_url_frames_readable() {
+        use lofty::id3::v2::ExtendedUrlFrame;
+        let url = "https://artist.bandcamp.example/";
+        let stored_url = |path: &Path| {
+            read_id3v2(path).unwrap().into_iter().find_map(|frame| match frame {
+                Frame::UserUrl(frame) if frame.description == "Bandcamp" => {
+                    Some(frame.content.to_string())
+                }
+                _ => None,
+            })
+        };
+        for encoding in [TextEncoding::UTF8, TextEncoding::Latin1] {
+            let (root, path) = copy_fixture();
+            let mut tag = read_id3v2(&path).unwrap();
+            assert!(tag_has_lyrics(&tag), "fixture forces an ID3v2.3 save");
+            tag.insert(Frame::UserUrl(ExtendedUrlFrame::new(encoding, "Bandcamp", url)));
+            tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            assert_eq!(stored_url(&path).as_deref(), Some(url));
+
+            let title: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+            write_mp3_atomic(&path, &title).unwrap();
+            assert_eq!(stored_url(&path).as_deref(), Some(url), "{encoding:?} track write");
+
+            let rows = crate::commands::tracks::read_extra_tags(&path)
+                .into_iter()
+                .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+                .chain([ExtraTagUpdate { key: "MOOD".into(), value: "Calm".into() }])
+                .collect::<Vec<_>>();
+            write_extra_tags_dispatch(&path, &rows).unwrap();
+            assert_eq!(stored_url(&path).as_deref(), Some(url), "{encoding:?} extra tags");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// A web link named in Japanese cannot be Latin-1, and the ID3v2.3 save
+    /// that lyrics force would write its URL as UTF-16 garbage. Saving such a
+    /// file must still succeed and keep both the name and the URL readable.
+    #[test]
+    fn id3v23_saves_keep_a_non_latin1_web_link_name() {
+        use lofty::id3::v2::ExtendedUrlFrame;
+        let name = "\u{516c}\u{5f0f}\u{30b5}\u{30a4}\u{30c8}";
+        let url = "https://artist.example.jp/";
+        let links = |path: &Path| {
+            read_id3v2(path)
+                .unwrap()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    Frame::UserUrl(frame) => {
+                        Some((frame.description.to_string(), frame.content.to_string()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![(name.to_string(), url.to_string())];
+        let (root, path) = copy_fixture();
+        let mut tag = read_id3v2(&path).unwrap();
+        assert!(tag_has_lyrics(&tag), "fixture forces an ID3v2.3 save");
+        tag.insert(Frame::UserUrl(ExtendedUrlFrame::new(TextEncoding::UTF8, name, url)));
+        tag.save_to_path(&path, WriteOptions::new()).unwrap();
+        assert_eq!(links(&path), expected);
+
+        let title: TrackPatch =
+            serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+        write_mp3_atomic(&path, &title).unwrap();
+        assert_eq!(links(&path), expected, "track write");
+        assert_eq!(
+            read_track_metadata(&path).unwrap().title.as_deref(),
+            Some("Changed")
+        );
+
+        let rows = crate::commands::tracks::read_extra_tags(&path)
+            .into_iter()
+            .map(|row| ExtraTagUpdate {
+                key: row.key,
+                value: row.value,
+            })
+            .chain([ExtraTagUpdate {
+                key: "MOOD".into(),
+                value: "Calm".into(),
+            }])
+            .collect::<Vec<_>>();
+        write_extra_tags_dispatch(&path, &rows).unwrap();
+        assert_eq!(links(&path), expected, "more tags");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
