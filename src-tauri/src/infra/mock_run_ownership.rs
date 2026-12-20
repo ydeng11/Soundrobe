@@ -1252,7 +1252,9 @@ mod tests {
             .stderr(log)
             .spawn()
             .unwrap();
-        let until = Instant::now() + Duration::from_millis(2000);
+        // The broker takes 1-2 s to start here; the fault must still land
+        // inside the child's 5 s preparation window.
+        let until = Instant::now() + Duration::from_millis(4500);
         while !root.join("authority/ready.json").exists() && Instant::now() < until {
             if child.try_wait().unwrap().is_some() {
                 break;
