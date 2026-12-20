@@ -9,11 +9,16 @@
 //!   release waits for the operator instead of entering the library;
 //! - the file cannot be decoded at all: the release waits too.
 //!
+//! How far the audio got comes from a strict decode, counted in samples, not
+//! from flac's messages: flac 1.5 names the sample count in its error, the 1.4
+//! line the server image ships does not.
+//!
 //! A damaged file is never repaired or moved: the operator decides about it.
 
 use super::pipeline::list_files;
 use super::{extension_lower, io_err, run_tool, Result, StagingError, Tools};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -34,29 +39,27 @@ pub enum AudioCheck {
     },
 }
 
-/// Read a `flac -t` run: whether it succeeded, its stderr, and the sample
-/// total STREAMINFO declares (`None` when it declares none).
-pub(crate) fn classify(success: bool, stderr: &str, total: Option<u64>) -> AudioCheck {
-    if success {
-        return AudioCheck::Sound;
-    }
+/// Read a failed `flac -t`: its stderr, the samples a strict decode wrote
+/// before its first error, and the total STREAMINFO declares (`None` when
+/// either is unknown).
+pub(crate) fn classify(stderr: &str, decoded: Option<u64>, total: Option<u64>) -> AudioCheck {
     let error = stderr
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("flac could not decode the file")
         .to_string();
-    if stderr.contains("while decoding metadata") {
+    // Every sample may decode and still not be the audio that was encoded.
+    if stderr.contains("while decoding metadata") || stderr.contains("MD5 signature mismatch") {
         return AudioCheck::Unreadable { error };
     }
-    let decoded = stderr
-        .split("after processing ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|number| number.parse::<u64>().ok());
     match (decoded, total) {
-        (Some(decoded), Some(total)) if total > 0 && decoded >= total => AudioCheck::TrailingJunk,
-        (Some(decoded), Some(total)) if total > 0 => AudioCheck::MissingAudio { decoded, total },
+        (Some(decoded), Some(total)) => match decoded.cmp(&total) {
+            Ordering::Equal => AudioCheck::TrailingJunk,
+            Ordering::Less => AudioCheck::MissingAudio { decoded, total },
+            // More than STREAMINFO declares: the header cannot be trusted.
+            Ordering::Greater => AudioCheck::Unreadable { error },
+        },
         _ => AudioCheck::Unreadable { error },
     }
 }
@@ -95,7 +98,11 @@ pub fn check_file(path: &Path, tools: &Tools) -> Result<AudioCheck> {
         Err(StagingError::ToolFailed { stderr, .. }) => {
             // flac prefixes each message with the path it was given.
             let stderr = stderr.replace(&format!("{}: ", path.display()), "");
-            Ok(classify(false, &stderr, total_samples(path)))
+            Ok(classify(
+                &stderr,
+                decoded_samples(path, tools)?,
+                total_samples(path),
+            ))
         }
         Err(other) => Err(other),
     }
@@ -153,19 +160,71 @@ fn reencode_verified(source: &Path, temp: &Path, tools: &Tools) -> Result<()> {
 /// SHA-256 of the decoded samples, streamed. `through_errors` decodes past
 /// the bytes that follow the audio in the damaged original.
 fn pcm_digest(path: &Path, through_errors: bool, tools: &Tools) -> Result<[u8; 32]> {
-    let mut command = Command::new(&tools.flac);
-    command.args([
-        "-s",
-        "-d",
-        "-c",
-        "--force-raw-format",
-        "--endian=little",
-        "--sign=signed",
-    ]);
+    let mut args = vec!["--force-raw-format", "--endian=little", "--sign=signed"];
     if through_errors {
-        command.arg("-F");
+        args.push("-F");
     }
-    let mut child = command
+    let mut hasher = Sha256::new();
+    let clean = decode(path, &args, tools, |chunk| hasher.update(chunk))?;
+    if !through_errors && !clean {
+        return Err(StagingError::Unsupported(format!(
+            "flac could not decode {}",
+            path.display()
+        )));
+    }
+    Ok(hasher.finalize().into())
+}
+
+/// How many samples a strict decode writes before its first error, so a
+/// decode that stops at the last frame tells stray bytes from lost audio.
+/// RF64 rather than WAV keeps a stream past 4 GiB decodable, and its header
+/// gives the bytes per sample for any bit depth. `None` when no header came
+/// out, as for a file that is not FLAC.
+fn decoded_samples(path: &Path, tools: &Tools) -> Result<Option<u64>> {
+    const HEAD: usize = 512;
+    let mut head = Vec::with_capacity(HEAD);
+    let mut written = 0u64;
+    decode(path, &["--force-rf64-format"], tools, |chunk| {
+        let room = HEAD - head.len();
+        head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        written += chunk.len() as u64;
+    })?;
+    Ok(rf64_samples_start(&head).map(|(start, block_align)| (written - start) / block_align))
+}
+
+/// Where the samples start in an RF64 stream and how many bytes one sample
+/// of every channel takes, from its `fmt ` and `data` chunks.
+fn rf64_samples_start(head: &[u8]) -> Option<(u64, u64)> {
+    if head.get(..4)? != b"RF64" || head.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut at = 12;
+    let mut block_align = None;
+    loop {
+        let id = head.get(at..at + 4)?;
+        let size = u32::from_le_bytes(head.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        let body = at + 8;
+        match id {
+            b"fmt " => {
+                let bytes = head.get(body + 12..body + 14)?;
+                block_align = Some(u16::from_le_bytes(bytes.try_into().ok()?));
+            }
+            b"data" => {
+                let block_align = block_align.filter(|align| *align > 0)?;
+                return Some((body as u64, u64::from(block_align)));
+            }
+            _ => {}
+        }
+        at = body + size + size % 2;
+    }
+}
+
+/// Run `flac -s -d -c` with `args` on `path`, handing its output to `sink` as
+/// it streams. Whether flac decoded the file without error.
+fn decode(path: &Path, args: &[&str], tools: &Tools, mut sink: impl FnMut(&[u8])) -> Result<bool> {
+    let mut child = Command::new(&tools.flac)
+        .args(["-s", "-d", "-c"])
+        .args(args)
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -183,23 +242,16 @@ fn pcm_digest(path: &Path, through_errors: bool, tools: &Tools) -> Result<[u8; 3
             },
         })?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
-    let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
         let read = stdout.read(&mut buffer).map_err(io_err("read", path))?;
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        sink(&buffer[..read]);
     }
     let status = child.wait().map_err(io_err("run", &tools.flac))?;
-    if !through_errors && !status.success() {
-        return Err(StagingError::Unsupported(format!(
-            "flac could not decode {}",
-            path.display()
-        )));
-    }
-    Ok(hasher.finalize().into())
+    Ok(status.success())
 }
 
 /// Checks every FLAC in a release. Trailing junk is repaired in place, the
@@ -311,31 +363,37 @@ mod tests {
     }
 
     #[test]
-    fn flac_test_output_is_read_as_sound_junk_missing_or_unreadable() {
-        let lost = |samples: u64| {
-            format!("x.flac: *** Got error code 0:FLAC__STREAM_DECODER_ERROR_STATUS_LOST_SYNC after processing {samples} samples\n\nx.flac: ERROR during decoding\n")
-        };
-        assert_eq!(classify(true, "x.flac: ok", Some(100)), AudioCheck::Sound);
+    fn a_failed_test_is_read_from_how_far_a_strict_decode_got() {
+        let lost = "*** Got error code 0:FLAC__STREAM_DECODER_ERROR_STATUS_LOST_SYNC\n\nERROR during decoding\n";
         // Every sample came out before the error: only bytes after the audio are bad.
         assert_eq!(
-            classify(false, &lost(100), Some(100)),
+            classify(lost, Some(100), Some(100)),
             AudioCheck::TrailingJunk
         );
         assert_eq!(
-            classify(false, &lost(60), Some(100)),
+            classify(lost, Some(60), Some(100)),
             AudioCheck::MissingAudio {
                 decoded: 60,
                 total: 100
             }
         );
-        let metadata = "x.flac: *** Got error code 4:FLAC__STREAM_DECODER_ERROR_STATUS_BAD_METADATA after processing 0 samples\n\nx.flac: ERROR while decoding metadata\n";
+        let metadata = "*** Got error code 4:FLAC__STREAM_DECODER_ERROR_STATUS_BAD_METADATA\n\nERROR while decoding metadata\n";
         assert!(matches!(
-            classify(false, metadata, Some(100)),
+            classify(metadata, Some(0), Some(100)),
+            AudioCheck::Unreadable { .. }
+        ));
+        assert!(matches!(
+            classify(lost, Some(101), Some(100)),
             AudioCheck::Unreadable { .. }
         ));
         // Without a sample count in STREAMINFO nothing says how much is missing.
         assert!(matches!(
-            classify(false, &lost(60), None),
+            classify(lost, Some(60), None),
+            AudioCheck::Unreadable { .. }
+        ));
+        // Nothing decoded into a stream at all.
+        assert!(matches!(
+            classify(lost, None, Some(100)),
             AudioCheck::Unreadable { .. }
         ));
     }
@@ -367,6 +425,69 @@ mod tests {
             check_file(&fixture.track(4), &tools).unwrap(),
             AudioCheck::Unreadable { .. }
         ));
+    }
+
+    /// Damaged in the middle: the decoder resyncs after the bad bytes, but the
+    /// frames they covered are gone.
+    fn corrupt_middle(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        let middle = bytes.len() / 2;
+        for (offset, byte) in bytes[middle..middle + 200].iter_mut().enumerate() {
+            *byte = (offset as u32).wrapping_mul(2_654_435_761).to_be_bytes()[1];
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn the_verdict_does_not_depend_on_how_this_flac_words_its_errors() {
+        // flac 1.4.x, the version the Linux server image ships, reports a lost
+        // sync without the "after processing N samples" that 1.5 adds. A
+        // stand-in that strips it must not change what a damaged file is.
+        let fixture = Fixture::new(3);
+        // 24-bit, so the count does not lean on two bytes a sample.
+        write_flac_image(&fixture.track(1), 44_100, 24, &[tone(220.0, 1.0)]);
+        append_junk(&fixture.track(1));
+        truncate(&fixture.track(2));
+        corrupt_middle(&fixture.track(3));
+        let shim = fixture.dir.join("flac-1.4");
+        write_script(
+            &shim,
+            "err=$(mktemp)\nflac \"$@\" 2>\"$err\"\nstatus=$?\nsed 's/ after processing [0-9]* samples//' \"$err\" >&2\nrm -f \"$err\"\nexit $status\n",
+        );
+        let mut tools = tools();
+        tools.flac = shim;
+
+        assert_eq!(
+            check_file(&fixture.track(1), &tools).unwrap(),
+            AudioCheck::TrailingJunk
+        );
+        for n in [2, 3] {
+            let AudioCheck::MissingAudio { decoded, total } =
+                check_file(&fixture.track(n), &tools).unwrap()
+            else {
+                panic!("track {n} has lost audio");
+            };
+            assert_eq!(total, 44_100);
+            assert!(decoded > 0 && decoded < total, "{decoded} of {total}");
+        }
+    }
+
+    #[test]
+    fn audio_that_decodes_to_other_samples_than_were_encoded_is_unreadable() {
+        // Every frame decodes, but not to the audio whose MD5 the encoder
+        // stored. A re-encode would bless the wrong samples, so it is not
+        // treated as stray bytes after the audio.
+        let fixture = Fixture::new(1);
+        let track = fixture.track(1);
+        let mut bytes = fs::read(&track).unwrap();
+        // "fLaC", the STREAMINFO block header, 18 bytes of STREAMINFO, then its MD5.
+        bytes[4 + 4 + 18] ^= 0xff;
+        fs::write(&track, bytes).unwrap();
+
+        let AudioCheck::Unreadable { error } = check_file(&track, &tools()).unwrap() else {
+            panic!("an MD5 mismatch is unreadable");
+        };
+        assert!(error.contains("MD5"), "{error}");
     }
 
     #[test]
