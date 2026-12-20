@@ -158,6 +158,7 @@ function NumberDrawer({
           title: track.title,
           trackNumber: track.trackNumber,
           duration: track.duration,
+          discNumber: track.discNumber,
         })),
         rule,
       );

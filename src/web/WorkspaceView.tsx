@@ -213,6 +213,8 @@ export function WorkspaceView({
       setError(null);
       try {
         await markReviewed(path);
+        // A refresh that asked before this answer would list the album again.
+        reviewRefreshGeneration.current += 1;
         setReviews((current) => {
           const next = new Map(current);
           next.delete(path);
@@ -227,15 +229,21 @@ export function WorkspaceView({
     [markReviewed],
   );
 
-  /** Loads the artists of a library and each artist's albums. Reads no tags. */
+  /**
+   * Loads the artists of a library and each artist's albums. Reads no tags.
+   * `keepOpen` leaves the open folder in place for a caller that re-reads it,
+   * since closing it would discard its unsaved edits.
+   */
   const loadTree = React.useCallback(
-    async (rootPath: string) => {
+    async (rootPath: string, keepOpen = false) => {
       const generation = ++directoryGeneration.current;
       setLoading(true);
       setLoadingPath(null);
       setError(null);
-      setDirectory(null);
-      setSelectedPaths([]);
+      if (!keepOpen) {
+        setDirectory(null);
+        setSelectedPaths([]);
+      }
       try {
         const artists = (await api.listDirectory(rootPath)).filter((entry) => entry.isDirectory);
         const albums = await Promise.all(
@@ -393,7 +401,7 @@ export function WorkspaceView({
     setNotice(`Moved ${subject} to the library trash.`);
     if (removedFolder) {
       const keep = directory && !isWithin(directory.path, removedFolder) ? directory.path : null;
-      await loadTree(root.path);
+      await loadTree(root.path, keep !== null);
       if (keep) await loadDirectory(keep);
     } else if (directory) {
       await loadDirectory(directory.path);

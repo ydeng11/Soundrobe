@@ -172,6 +172,21 @@ describe("TagEditor with one track", () => {
     expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { genre: "Ambient; Jazz" } }]);
   });
 
+  it("ignores the save shortcut while its view is hidden behind another page", async () => {
+    // The workspace stays mounted (hidden, inert) under Monitoring and Settings;
+    // Ctrl+S there must not write workspace drafts the user cannot see.
+    const writeTracks = okWrite();
+    const { rerender } = render(<div hidden><Harness selection={[A]} writeTracks={writeTracks} /></div>);
+    fireEvent.change(input("Title"), { target: { value: "Changed" } });
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeTracks).not.toHaveBeenCalled();
+
+    rerender(<div><Harness selection={[A]} writeTracks={writeTracks} /></div>);
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(writeTracks).toHaveBeenCalledTimes(1));
+  });
+
   it("Escape clears typing first, then undoes the field's draft, then returns to the table", () => {
     const onReturnToTable = vi.fn();
     render(<Harness selection={[A]} writeTracks={okWrite()} onReturnToTable={onReturnToTable} />);

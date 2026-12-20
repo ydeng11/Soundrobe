@@ -140,7 +140,12 @@ describe("MoreTagsDialog", () => {
   it("names the failure when other tags cannot be read, instead of hiding them silently", async () => {
     const api = makeApi({ readExtraTags: vi.fn(async () => { throw new Error("unreadable"); }) });
     await open([A], api);
-    expect(screen.getByText(/could not be read, so they are hidden. unreadable/)).toBeTruthy();
+    expect(screen.getByText(/could not be read, so they are hidden and cannot be changed. unreadable/)).toBeTruthy();
+    // Adding an other tag would send a list that deletes the unread ones.
+    fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
+    const groups = [...screen.getByRole("combobox").querySelectorAll("optgroup")].map((group) => group.label);
+    expect(groups).toEqual(["Standard"]);
+    expect(screen.queryByPlaceholderText("e.g. MOOD")).toBeNull();
   });
 
   it("shows every tag the files carry and no empty rows for tags they lack", async () => {

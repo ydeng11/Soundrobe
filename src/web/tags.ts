@@ -327,11 +327,15 @@ export interface FileTags {
   values: Map<string, string[]>;
   /** Raw tags that duplicate a standard field, written back as read. */
   hidden: ExtraTagUpdate[];
+  /** False when reading the other tags failed; they are then unknown, not absent. */
+  extrasRead: boolean;
+  /** Upper-cased extra key → the spelling this file stores it under. */
+  spelling: Map<string, string>;
   /** Carried through a lyrics edit so timed lyrics are not discarded with it. */
   syncedLyrics?: string | null;
 }
 
-export function fileTagsOf(track: TrackData, extras: ExtraTag[]): FileTags {
+export function fileTagsOf(track: TrackData, extras: ExtraTag[] | null): FileTags {
   const values = new Map<string, string[]>();
   for (const spec of STANDARD_FIELDS) {
     if (spec.id === "lyrics") {
@@ -346,12 +350,17 @@ export function fileTagsOf(track: TrackData, extras: ExtraTag[]): FileTags {
     values.set(spec.id, list.filter((value) => value.trim()));
   }
   const hidden: ExtraTagUpdate[] = [];
-  for (const tag of extras) {
+  const spelling = new Map<string, string>();
+  for (const tag of extras ?? []) {
     const key = tag.key.toUpperCase();
-    if (STANDARD_RAW_KEYS.has(key)) hidden.push({ key: tag.key, value: tag.value });
-    else values.set(key, [...(values.get(key) ?? []), tag.value]);
+    if (STANDARD_RAW_KEYS.has(key)) {
+      hidden.push({ key: tag.key, value: tag.value });
+      continue;
+    }
+    values.set(key, [...(values.get(key) ?? []), tag.value]);
+    if (!spelling.has(key)) spelling.set(key, tag.key);
   }
-  return { path: track.path, values, hidden, syncedLyrics: track.lyrics?.syncedLyrics ?? null };
+  return { path: track.path, values, hidden, extrasRead: extras !== null, spelling, syncedLyrics: track.lyrics?.syncedLyrics ?? null };
 }
 
 /** One value of one tag. `from` is null for a value the user is adding. */
@@ -455,12 +464,17 @@ export function planWrites(files: FileTags[], rows: TagRow[]): FileWrite[] {
         fields[field] = after[0] ?? null;
       }
     }
-    const extras = extrasChanged
+    // The extra-tag writer deletes every key its list leaves out, so a list
+    // built without the file's other tags would erase them.
+    const extras = extrasChanged && file.extrasRead
       ? [
           ...file.hidden,
           ...[...next]
             .filter(([field]) => !isStandard(field))
-            .flatMap(([key, values]) => values.map((value) => ({ key, value }))),
+            .flatMap(([field, values]) => {
+              const key = file.spelling.get(field) ?? field;
+              return values.map((value) => ({ key, value }));
+            }),
         ]
       : null;
     if (Object.keys(fields).length > 0 || extras) {

@@ -302,6 +302,8 @@ export function TagEditor({
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
       // A modal over the editor has its own Apply; saving drafts behind it would surprise.
       if ((event.target as Element | null)?.closest?.("[data-modal-tags]")) return;
+      // The workspace stays mounted, hidden and inert, under the other views.
+      if (rootRef.current?.closest("[hidden], [inert]")) return;
       event.preventDefault();
       setSaveRequested(true);
     };

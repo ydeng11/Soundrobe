@@ -84,13 +84,18 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
     );
   }, []);
   const drafts = useTagDrafts({ api, tracks, onWritten: mergeWritten });
+  // Escape and the close button both land here; the drafts die with the dialog.
+  const requestClose = () => {
+    if (Object.keys(drafts.drafts).length > 0 && !window.confirm("Discard your changes to these tags?")) return;
+    onClose();
+  };
 
   return (
     <ToolDrawer
       title={`Edit tags — ${albumNameOf(albumPath)}`}
       busy={load.kind === "loading" || drafts.saving}
       error={load.kind === "failed" ? load.reason : null}
-      onClose={onClose}
+      onClose={requestClose}
       testId="album-edit-dialog"
       size="full"
     >

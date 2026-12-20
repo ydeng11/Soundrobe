@@ -314,9 +314,7 @@ export function buildFilenameFromConvertPattern(
 
   return normalizedPattern.replace(
     /%\{([A-Za-z][A-Za-z0-9]*)\}%/g,
-    (_, name: string) => {
-      return values[name] ?? "";
-    },
+    (_, name: string) => (values[name] ?? "").replace(/[/\\]/g, "_"),
   );
 }
 

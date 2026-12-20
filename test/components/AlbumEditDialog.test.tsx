@@ -116,6 +116,29 @@ describe("AlbumEditDialog", () => {
     expect(await screen.findByText("Tags saved to 2 files")).toBeTruthy();
   });
 
+  it("asks before Escape throws away unsaved edits, and closes freely when there are none", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = await openDialog();
+    addGenre("Jazz");
+    fireEvent.keyDown(screen.getByRole("heading", { name: "2 tracks selected" }), { key: "Escape" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.keyDown(screen.getByRole("heading", { name: "2 tracks selected" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    confirm.mockRestore();
+  });
+
+  it("closes without asking when nothing was edited", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const { onClose } = await openDialog();
+    fireEvent.keyDown(screen.getByRole("heading", { name: "2 tracks selected" }), { key: "Escape" });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    confirm.mockRestore();
+  });
+
   it("edits one track when a single row is selected", async () => {
     await openDialog();
     fireEvent.click(within(screen.getAllByTestId("workspace-row")[1]).getByRole("button"));

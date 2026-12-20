@@ -1585,6 +1585,7 @@ export default function App() {
         title: t.title,
         trackNumber: t.trackNumber,
         duration: t.duration,
+        discNumber: t.discNumber,
       }));
 
       const updates = computeNumberedTracks(inputs, rule);

@@ -201,6 +201,36 @@ describe("albums the service left needing review", () => {
     await waitFor(() => expect(screen.queryByTestId("review-banner")).toBeNull());
   });
 
+  it("does not bring back an album marked done when an older refresh lands afterwards", async () => {
+    const api = fakeApi();
+    const flagged = { releases: [{ path: ALBUM, status: "needs_review" } as MonitoredRelease] };
+    let answerStale: (value: typeof flagged) => void = () => {};
+    const loadReleases = vi
+      .fn<() => Promise<{ releases: MonitoredRelease[] }>>()
+      .mockResolvedValueOnce(flagged)
+      // This refresh asked before the album was marked done, so it still lists it.
+      .mockImplementationOnce(() => new Promise((resolve) => { answerStale = resolve; }))
+      // Later refreshes stay pending so only the stale answer can land.
+      .mockImplementation(() => new Promise(() => {}));
+    render(
+      <WorkspaceView
+        api={api as unknown as Window["api"]}
+        loadReleases={loadReleases}
+        markReviewed={async () => {}}
+        reviewRefreshMs={20}
+      />,
+    );
+    await screen.findByTestId("review-banner");
+    await waitFor(() => expect(loadReleases.mock.calls.length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(screen.getByTestId("review-queue-summary"));
+    fireEvent.click(screen.getByTestId(`review-acknowledge-${ALBUM}`));
+    await waitFor(() => expect(screen.queryByTestId("review-banner")).toBeNull());
+
+    answerStale(flagged);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(screen.queryByTestId("review-banner")).toBeNull();
+  });
+
   it("keeps the last review warning when a background refresh fails", async () => {
     const api = fakeApi();
     const loadReleases = vi

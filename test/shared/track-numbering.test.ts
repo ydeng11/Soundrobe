@@ -263,6 +263,58 @@ describe("TrackNumberingService", () => {
     });
   });
 
+  // ── Multi-disc albums ────────────────────────────────────
+  // A disc's positions are its own: renumbering an album must never turn
+  // CD2/01 into track 2 of a 4-track set.
+
+  describe("multi-disc albums", () => {
+    const numbers = (result: ReturnType<typeof computeNumberedTracks>) =>
+      Object.fromEntries(
+        result.map((r) => [r.path, `${r.fields.trackNumber}/${r.fields.trackTotal}`]),
+      );
+
+    it("numbers each disc folder from 1 when the files carry no disc number", () => {
+      const tracks = [
+        makeTrack("/album/CD1/01.flac"),
+        makeTrack("/album/CD2/01.flac"),
+        makeTrack("/album/CD1/02.flac"),
+        makeTrack("/album/CD2/02.flac"),
+        makeTrack("/album/CD2/03.flac"),
+      ];
+      expect(numbers(computeNumberedTracks(tracks, "filename-asc"))).toEqual({
+        "/album/CD1/01.flac": "1/2",
+        "/album/CD1/02.flac": "2/2",
+        "/album/CD2/01.flac": "1/3",
+        "/album/CD2/02.flac": "2/3",
+        "/album/CD2/03.flac": "3/3",
+      });
+    });
+
+    it("numbers each tagged disc from 1 when every track has a disc number", () => {
+      const tracks = [
+        makeTrack("/album/a.flac", { discNumber: 1 }),
+        makeTrack("/album/b.flac", { discNumber: 2 }),
+        makeTrack("/album/c.flac", { discNumber: 1 }),
+      ];
+      expect(numbers(computeNumberedTracks(tracks, "filename-asc"))).toEqual({
+        "/album/a.flac": "1/2",
+        "/album/c.flac": "2/2",
+        "/album/b.flac": "1/1",
+      });
+    });
+
+    it("keeps one sequence for a single folder with partial disc tags", () => {
+      const tracks = [
+        makeTrack("/album/a.flac", { discNumber: 1 }),
+        makeTrack("/album/b.flac"),
+      ];
+      expect(numbers(computeNumberedTracks(tracks, "filename-asc"))).toEqual({
+        "/album/a.flac": "1/2",
+        "/album/b.flac": "2/2",
+      });
+    });
+  });
+
   // ── Stable ordering across different rules ───────────────
 
   describe("stable ordering", () => {

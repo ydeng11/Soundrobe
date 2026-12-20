@@ -88,6 +88,17 @@ describe("ConvertService", () => {
     ).toBe("02-01 Clean Song.flac");
   });
 
+  it("keeps a tag value containing a path separator inside one file name", () => {
+    // The rename target is the source folder plus this name, and the server
+    // creates missing parents: "AC/DC" would move the file into "01 - AC/".
+    expect(
+      buildFilenameFromConvertPattern("%{track}% - %{title}%%{ext}%", {
+        ...track,
+        title: "AC/DC Live \\ Remix",
+      }),
+    ).toBe("01 - AC_DC Live _ Remix.flac");
+  });
+
   it("parses tracks in space-separated Chinese filename format", () => {
     const result = parseFilenameWithConvertPattern(
       "%{track}% %{title}%",

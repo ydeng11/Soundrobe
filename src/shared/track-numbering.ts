@@ -34,6 +34,7 @@ export interface NumberingInput {
   title: string | null;
   trackNumber: number | null;
   duration: number;
+  discNumber?: number | null;
 }
 
 /** Output shape: path + fields to write via batch-write. */
@@ -55,17 +56,34 @@ export function computeNumberedTracks(
   rule: OrderingRule,
   startFrom: number = 1,
 ): NumberingUpdate[] {
-  if (tracks.length === 0) return [];
+  const compare = buildComparator(rule);
+  return discsOf(tracks).flatMap((disc) =>
+    [...disc].sort(compare).map((track, index) => ({
+      path: track.path,
+      fields: {
+        trackNumber: index + startFrom,
+        trackTotal: disc.length,
+      },
+    })),
+  );
+}
 
-  const sorted = [...tracks].sort(buildComparator(rule));
-
-  return sorted.map((track, index) => ({
-    path: track.path,
-    fields: {
-      trackNumber: index + startFrom,
-      trackTotal: tracks.length,
-    },
-  }));
+/**
+ * Track positions restart on every disc. When every track carries a disc
+ * number those define the discs; otherwise each folder (CD1/, CD2/) is one.
+ */
+function discsOf(tracks: NumberingInput[]): NumberingInput[][] {
+  const byTag = tracks.every((track) => track.discNumber != null);
+  const discs = new Map<string, NumberingInput[]>();
+  for (const track of tracks) {
+    const key = byTag ? String(track.discNumber) : dirname(track.path);
+    const disc = discs.get(key);
+    if (disc) disc.push(track);
+    else discs.set(key, [track]);
+  }
+  return [...discs.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(([, disc]) => disc);
 }
 
 // ── Helpers ───────────────────────────────────────────────────
@@ -73,6 +91,10 @@ export function computeNumberedTracks(
 /** Browser-safe basename: everything after the last `/` or `\\`. */
 function basename(p: string): string {
   return p.replace(/[/\\]$/, "").split(/[/\\]/).pop() ?? p;
+}
+
+function dirname(p: string): string {
+  return p.replace(/[/\\][^/\\]*$/, "");
 }
 
 // ── Comparator factory ───────────────────────────────────────

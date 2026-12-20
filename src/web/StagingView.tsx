@@ -132,15 +132,22 @@ export function StagingView({
   const [confirmingRemoveAll, setConfirmingRemoveAll] = React.useState(false);
   const confirmRemoveAllRef = React.useRef<HTMLButtonElement>(null);
 
+  // Every reload and pushed event takes a number; a reload whose number is no
+  // longer the latest answered after newer news and must not overwrite it.
+  const refreshGeneration = React.useRef(0);
   const refresh = React.useCallback(async () => {
+    const generation = ++refreshGeneration.current;
     try {
       const list = await load();
-      setItems(list.items);
       setScanning(list.scanning);
+      // Events carry no scan flag, so only the items wait for a newer reload.
+      if (generation !== refreshGeneration.current) return;
+      setItems(list.items);
       setError(null);
       setNotConfigured(false);
       setLastUpdated(new Date());
     } catch (reason) {
+      if (generation !== refreshGeneration.current) return;
       const message = messageOf(reason);
       if (isNotConfigured(message)) {
         setNotConfigured(true);
@@ -160,6 +167,7 @@ export function StagingView({
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = subscribe((event) => {
+        refreshGeneration.current += 1;
         setItems((current) => upsertItem(current ?? [], event.item));
         setLastUpdated(new Date());
       });

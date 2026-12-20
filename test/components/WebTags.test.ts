@@ -162,6 +162,30 @@ describe("planWrites", () => {
     expect(write.extras).toHaveLength(3);
   });
 
+  it("never sends an other-tag list for a file whose other tags could not be read", () => {
+    // That writer deletes every key its list leaves out: a list built from a
+    // failed read would erase the file's MusicBrainz IDs, ReplayGain and comments.
+    const file = fileTagsOf(track("/c.flac"), null);
+    const rows = [...rowsOf([file]), { ...newRow("LABEL"), value: "ECM" }, { ...newRow("composer"), value: "New" }];
+    expect(planWrites([file], rows)).toEqual([{ path: "/c.flac", fields: { composer: "New" }, extras: null }]);
+  });
+
+  it("writes every other tag back under the key spelling the file already uses", () => {
+    // The ID3 writer uses the key as the TXXX description; taggers that match it
+    // case-sensitively lose "MusicBrainz Album Type" if it comes back upper-cased.
+    const file = fileTagsOf(track("/c.mp3"), [
+      extra("MusicBrainz Album Type", "album"), extra("replaygain_track_gain", "-6.1 dB"), extra("Mood", "calm"),
+    ]);
+    const rows = rowsOf([file]).map((row) => (row.field === "MOOD" ? { ...row, value: "tense" } : row));
+    const [write] = planWrites([file], rows);
+    expect(write.extras).toEqual(expect.arrayContaining([
+      { key: "MusicBrainz Album Type", value: "album" },
+      { key: "replaygain_track_gain", value: "-6.1 dB" },
+      { key: "Mood", value: "tense" },
+    ]));
+    expect(write.extras).toHaveLength(3);
+  });
+
   it("credits remixers as their own list, apart from artists, without listing the raw REMIXER tag", () => {
     // Navidrome reads the remixer role from REMIXER; folding remixers into Artists credits them as performers.
     const a = fileTagsOf(track("/r1.flac", { remixers: ["Kova", "Mira"] }), [extra("REMIXER", "Kova"), extra("REMIXER", "Mira")]);

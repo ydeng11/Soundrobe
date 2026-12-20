@@ -171,6 +171,31 @@ describe("deleting from the artist tree", () => {
     expect(inTree("2020 Other")).toBeTruthy();
   });
 
+  it("keeps unsaved edits in the open album when an unrelated album is deleted", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const library = liveLibrary();
+    const deletePaths = vi.fn(async (paths: string[]) => {
+      paths.forEach(library.remove);
+      return { trashed: [] };
+    });
+    render(<WorkspaceView api={asApi(library.api)} loadReleases={noReleases} deletePaths={deletePaths} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByText("One");
+    fireEvent.click(inTree("2020 Other"));
+    fireEvent.click(await screen.findByText("Other one"));
+    fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Edited" } });
+    expect(screen.getByText(/Unsaved: Title/)).toBeTruthy();
+
+    fireEvent.keyDown(inTree("2024 Album"), { key: "F10", shiftKey: true });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete album…" }));
+    await waitFor(() => expect(within(treeOf()).queryByRole("button", { name: "2024 Album", exact: true })).toBeNull());
+
+    // The tree reload must not cost the user the edit they have not saved yet.
+    await waitFor(() => expect(screen.getByText(/Unsaved: Title/)).toBeTruthy());
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Edited");
+  });
+
   it("shows the server's refusal and leaves the tree as it was", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const deletePaths = vi.fn().mockRejectedValue(new Error("library is not nominated for writes"));

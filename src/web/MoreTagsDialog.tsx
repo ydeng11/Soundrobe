@@ -51,13 +51,13 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
     dialogRef.current?.showModal();
     let live = true;
     void (async () => {
-      let extras: ExtraTag[][];
+      let extras: (ExtraTag[] | null)[];
       try {
         extras = await Promise.all(tracks.map((track) => api.readExtraTags(track.path)));
       } catch (reason) {
-        extras = tracks.map(() => []);
+        extras = tracks.map(() => null);
         if (live) {
-          setExtrasError(`Other tags could not be read, so they are hidden. ${reason instanceof Error ? reason.message : String(reason)}`);
+          setExtrasError(`Other tags could not be read, so they are hidden and cannot be changed. ${reason instanceof Error ? reason.message : String(reason)}`);
         }
       }
       if (!live) return;
@@ -209,7 +209,7 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
     .filter((spec) => !(spec.singleFileOnly && count !== 1))
     .filter((spec) => spec.list || !present.has(spec.id))
     .map((spec) => ({ field: spec.id as string, label: spec.label }));
-  const addableExtras = extraTagsFor(tracks.map((track) => track.path)).filter((spec) => !present.has(spec.key));
+  const addableExtras = extrasError ? [] : extraTagsFor(tracks.map((track) => track.path)).filter((spec) => !present.has(spec.key));
   const extraGroups = [...new Set(addableExtras.map((spec) => spec.group))];
 
   return (
@@ -288,7 +288,7 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
                       ))}
                     </select>
                   </label>
-                  <label className="sr-more__addfield">
+                  {!extrasError && <label className="sr-more__addfield">
                     <span>Or another tag name</span>
                     <input
                       className="sr-input"
@@ -302,7 +302,7 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
                         }
                       }}
                     />
-                  </label>
+                  </label>}
                   <button type="button" className="sr-btn" onClick={() => setAdding(false)}>Done</button>
                 </>
               ) : (

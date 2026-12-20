@@ -492,6 +492,36 @@ describe("Staging view", () => {
     expect(screen.getByRole("button", { name: "History (2)" })).toBeTruthy();
   });
 
+  it("keeps a pushed change when a reload that started earlier answers later", async () => {
+    let push: (event: StagingEvent) => void = () => {};
+    let answerStale: (value: { items: StagingItem[]; scanning: boolean }) => void = () => {};
+    const load = vi
+      .fn<() => Promise<{ items: StagingItem[]; scanning: boolean }>>()
+      .mockResolvedValueOnce({ items: [waiting], scanning: false })
+      // Asked before the import finished, so it still lists the release as waiting.
+      .mockImplementationOnce(() => new Promise((resolve) => { answerStale = resolve; }))
+      .mockImplementation(() => new Promise(() => {}));
+    view({
+      load,
+      refreshMs: 20,
+      subscribe: (callback) => {
+        push = callback;
+        return () => {};
+      },
+    });
+    expect(await screen.findByText("Needs approval")).toBeTruthy();
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThanOrEqual(2));
+
+    act(() => push({ item: { ...waiting, status: "imported", releases: [release({ name: "1987 - Faith [SACD]" })] } }));
+    await waitFor(() => expect(screen.queryByText("Needs approval")).toBeNull());
+
+    await act(async () => {
+      answerStale({ items: [waiting], scanning: false });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(screen.queryByText("Needs approval")).toBeNull();
+  });
+
   it("explains an unconfigured server instead of showing an error", async () => {
     view({
       load: async () => {
