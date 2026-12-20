@@ -448,7 +448,7 @@ fn validate_browser_path(path: &Path) -> Result<(), PathSecurityError> {
     Ok(())
 }
 
-fn canonicalize_with_missing_tail(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> io::Result<PathBuf> {
     let mut cursor = path.to_path_buf();
     let mut missing = Vec::<OsString>::new();
     loop {

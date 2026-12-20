@@ -86,7 +86,7 @@ use crate::state::{
         is_audio_file, list_directory_entries, scan_directory_with_cancellation, ConfinedPath,
         DirectoryEntry, LibraryRoots, LibrarySource, PathSecurityError,
     },
-    operation::{OperationCoordinator, OperationKind},
+    operation::{AlbumLease, AlbumLeases, OperationCoordinator, OperationKind},
     paths::AppDataPaths,
     sqlite::CacheState,
     staging::{StagingConfig, StagingHost, StagingService},
@@ -284,6 +284,8 @@ struct ServerState {
     libraries: Result<LibraryRoots, String>,
     events: EventBus,
     operations: OperationCoordinator,
+    /// The albums a run or a tag save is writing; see [`AlbumLeases`].
+    album_leases: AlbumLeases,
     lifecycle: ServerLifecycle,
     debug: WebDebugState,
     write_queue: WriteQueue,
@@ -673,6 +675,7 @@ fn start_background_batch(
     let config = state.config.clone();
     let health = state.health.clone();
     let worker = state.worker.clone();
+    let album_leases = state.album_leases.clone();
     let task_id_for_work = task_id.clone();
 
     tokio::spawn(async move {
@@ -726,6 +729,10 @@ fn start_background_batch(
             {
                 continue;
             }
+            // Held until this album's write and checkpoint are done, so a
+            // browser save cannot land between the read and the write. A save
+            // already holding the album makes the run wait for it.
+            let _album_lease = album_leases.wait_for(album).await;
             let key = album.to_string_lossy().into_owned();
             let name = album
                 .file_name()
@@ -3045,6 +3052,20 @@ fn resolve_existing_track(
     Ok(resolved)
 }
 
+/// What a save refused because of a run tells the person.
+const ALBUM_BEING_AUTO_TAGGED: &str = "this album is being auto-tagged; try again when it finishes";
+
+/// Hold the paths a save writes, so an auto-tag run waits for the save before
+/// it reads their album. A run already working on that album refuses the save.
+fn lease_save_targets(state: &ServerState, paths: &[PathBuf]) -> Result<AlbumLease, Box<Response>> {
+    state.album_leases.try_lease(paths).map_err(|_| {
+        Box::new(error_response(
+            StatusCode::CONFLICT,
+            ALBUM_BEING_AUTO_TAGGED,
+        ))
+    })
+}
+
 async fn execute_audit(state: &ServerState, paths: Vec<String>) -> Response {
     let token = match start_audit(state.audit.as_ref()) {
         Ok(token) => token,
@@ -3103,11 +3124,14 @@ fn start_auto_tag_task(
     let config = state.config.clone();
     let operations = state.operations.clone();
     let worker = state.worker.clone();
+    let album_leases = state.album_leases.clone();
     tokio::spawn(async move {
         let Some(cancelled) = task_state.cancellation(&task_id_for_work) else {
             operations.finish(token);
             return;
         };
+        // Held for the whole task, as a background run holds each album.
+        let _album_lease = album_leases.wait_for(&album_path).await;
         let config_values = config.raw();
         let alias_file = config.alias_file_path();
         let progress_tasks = task_state.clone();
@@ -3739,6 +3763,10 @@ async fn command(
                 Ok(path) => path.path,
                 Err(response) => return *response,
             };
+            let _lease = match lease_save_targets(&state, std::slice::from_ref(&path)) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             match write_track_with_readback(&state.write_queue, path, request.fields).await {
                 Ok(track) => Json(track).into_response(),
                 Err(error) => media_error(error),
@@ -3768,6 +3796,14 @@ async fn command(
                 };
                 update.path = resolved.path.to_string_lossy().into_owned();
             }
+            let targets: Vec<_> = updates
+                .iter()
+                .map(|update| PathBuf::from(&update.path))
+                .collect();
+            let _lease = match lease_save_targets(&state, &targets) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             let sink =
                 Some(Arc::new(state.events.clone()) as Arc<dyn crate::state::events::EventSink>);
             match batch_write_with_readback(&state.write_queue, updates, sink).await {
@@ -3820,6 +3856,10 @@ async fn command(
                 Ok(path) => path.path,
                 Err(response) => return *response,
             };
+            let _lease = match lease_save_targets(&state, std::slice::from_ref(&path)) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             match write_extra_tags_with_readback(&state.write_queue, path, request.tags).await {
                 Ok(track) => Json(track).into_response(),
                 Err(error) => media_error(error),
@@ -3850,6 +3890,14 @@ async fn command(
                 };
                 update.path = resolved.path.to_string_lossy().into_owned();
             }
+            let targets: Vec<_> = updates
+                .iter()
+                .map(|update| PathBuf::from(&update.path))
+                .collect();
+            let _lease = match lease_save_targets(&state, &targets) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             match write_extra_tags_batch_with_readback(&state.write_queue, updates).await {
                 Ok(tracks) => Json(tracks).into_response(),
                 Err(error) => media_error(error),
@@ -3882,6 +3930,13 @@ async fn command(
             if source.root_id != destination.root_id {
                 return error_response(StatusCode::FORBIDDEN, "path outside library roots");
             }
+            let _lease = match lease_save_targets(
+                &state,
+                &[source.path.clone(), destination.path.clone()],
+            ) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             match rename_track_queued(&state.write_queue, source.path, destination.path).await {
                 Ok(track) => Json(track).into_response(),
                 Err(error) => media_error(error),
@@ -4681,6 +4736,10 @@ async fn command(
             if !resolved.path.is_dir() {
                 return error_response(StatusCode::BAD_REQUEST, "album path not found");
             }
+            let _lease = match lease_save_targets(&state, std::slice::from_ref(&resolved.path)) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             let recovery = state.write_queue.recovery_worker();
             let result = state
                 .write_queue
@@ -4746,6 +4805,10 @@ async fn command(
             if !resolved.path.is_dir() {
                 return error_response(StatusCode::BAD_REQUEST, "album path not found");
             }
+            let _lease = match lease_save_targets(&state, std::slice::from_ref(&resolved.path)) {
+                Ok(lease) => lease,
+                Err(response) => return *response,
+            };
             let remote = remote_client(state.providers.as_ref(), &state.config);
             let result = match download_album_artwork_at(
                 &resolved.path,
@@ -4892,7 +4955,7 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         return None;
     }
     if path == "/api/v1/covers" {
-        return Some(OperationKind::Mutation);
+        return Some(OperationKind::TagSave);
     }
     let command = path.strip_prefix("/api/v1/commands/")?;
     match command {
@@ -4914,10 +4977,10 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "track:extra-tags:write"
         | "tracks:batch-write-extra-tags"
         | "track:rename"
-        | "track:delete-files"
         | "cover:set"
         | "cover:remove"
-        | "cover:download"
+        | "cover:download" => Some(OperationKind::TagSave),
+        "track:delete-files"
         | "cover:download-artist-art"
         | "config:set"
         | "volume:probe-write"
@@ -5057,6 +5120,10 @@ async fn upload_cover(
     if !resolved.path.is_dir() {
         return error_response(StatusCode::BAD_REQUEST, "album path not found");
     }
+    let _lease = match lease_save_targets(&state, std::slice::from_ref(&resolved.path)) {
+        Ok(lease) => lease,
+        Err(response) => return *response,
+    };
 
     let album_path = resolved.path;
     let bytes = body.to_vec();
@@ -5179,6 +5246,7 @@ fn build_server_state(
         audit: Arc::new(AuditState::default()),
         events: event_bus,
         operations: OperationCoordinator::default(),
+        album_leases: AlbumLeases::default(),
         lifecycle,
         write_queue,
         cache,
@@ -5334,6 +5402,7 @@ mod tests {
             libraries: Ok(LibraryRoots::default()),
             events: EventBus::default(),
             operations: OperationCoordinator::default(),
+            album_leases: AlbumLeases::default(),
             lifecycle: ServerLifecycle::default(),
             debug: WebDebugState::default(),
             write_queue: WriteQueue::default(),
@@ -7819,7 +7888,7 @@ mod tests {
         );
         assert_eq!(
             operation_kind(&Method::POST, "/api/v1/commands/tracks:batch-write"),
-            Some(OperationKind::Mutation)
+            Some(OperationKind::TagSave)
         );
         assert_eq!(
             operation_kind(&Method::POST, "/api/v1/commands/album:read"),
@@ -10651,6 +10720,199 @@ mod tests {
         // worked; the deleted one is excluded because it is not a retry, it is a
         // stale path.
         assert_eq!(albums, vec![present, review]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A served library with two albums, `Kean/Live` (one track) and
+    /// `Other/Discs` (one track under `CD1`), and the state behind its router.
+    async fn library_with_two_albums(
+        tag: &str,
+    ) -> (ServerConfig, ServerState, Router, PathBuf, PathBuf) {
+        let config = library_config(tag);
+        let live = misfiled_album(&config.library_root_dir).await;
+        let discs = live.parent().unwrap().parent().unwrap().join("Other/Discs");
+        fs::create_dir_all(discs.join("CD1")).unwrap();
+        fs::copy(live.join("01.mp3"), discs.join("CD1/01.mp3")).unwrap();
+        let state = state_for(&config);
+        let app = router_for_state(state.clone(), &config);
+        (config, state, app, live, discs)
+    }
+
+    fn title_of(track: &Path) -> Option<String> {
+        read_album(track.parent().unwrap()).unwrap().tracks[0]
+            .title
+            .clone()
+    }
+
+    // A run lasts hours. Saving tags in the browser during it must work for
+    // every album except the one the run is reading and writing right now.
+    #[tokio::test]
+    async fn a_save_during_auto_tagging_writes_any_album_but_the_one_being_tagged() {
+        let (config, state, app, live, discs) = library_with_two_albums("save-during-run").await;
+        let cookie = signed_in(app.clone()).await;
+        let _run = state
+            .operations
+            .try_acquire(OperationKind::AutoTag)
+            .unwrap();
+        // The run names the album the way its configured directory spells it,
+        // which need not be the canonical path a browser save resolves to.
+        let spelled = config.library_root_dir.join("Library/Other/Discs");
+        let _tagging = state.album_leases.wait_for(&spelled).await;
+
+        let free = live.join("01.mp3").to_string_lossy().into_owned();
+        let (status, body) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "track:write",
+            json!({"path": free, "fields": {"title": "Saved during a run"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            title_of(&live.join("01.mp3")).as_deref(),
+            Some("Saved during a run")
+        );
+
+        let busy = discs.join("CD1/01.mp3");
+        let before = fs::read(&busy).unwrap();
+        let refusal =
+            json!({"error": "this album is being auto-tagged; try again when it finishes"});
+        let (status, body) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "track:write",
+            json!({"path": busy.to_string_lossy(), "fields": {"title": "Lost"}}),
+        )
+        .await;
+        assert_eq!((status, body), (StatusCode::CONFLICT, refusal.clone()));
+        // One refused file refuses the whole batch, so nothing is half saved.
+        let (status, body) = post_command(
+            app.clone(),
+            cookie.clone(),
+            "tracks:batch-write",
+            json!({"updates": [
+                {"path": free, "fields": {"title": "Half saved"}},
+                {"path": busy.to_string_lossy(), "fields": {"title": "Lost"}},
+            ]}),
+        )
+        .await;
+        assert_eq!((status, body), (StatusCode::CONFLICT, refusal));
+        assert_eq!(fs::read(&busy).unwrap(), before);
+        assert_eq!(
+            title_of(&live.join("01.mp3")).as_deref(),
+            Some("Saved during a run")
+        );
+        fs::remove_dir_all(&config.data_dir).unwrap();
+    }
+
+    // Only tag saves may run beside auto-tagging; every other change, and a
+    // save under any other operation, is refused as before.
+    #[tokio::test]
+    async fn the_operation_slot_lets_only_tag_saves_run_beside_auto_tagging() {
+        let config = test_config();
+        let state = test_server_state(
+            &config,
+            Arc::new(ProcessEnv),
+            Arc::new(crate::state::providers::ProviderState::default()),
+        );
+        let accepted = || async { StatusCode::NO_CONTENT };
+        let app = Router::new()
+            .route("/api/v1/commands/track:write", post(accepted))
+            .route("/api/v1/commands/config:set", post(accepted))
+            .route("/api/v1/covers", post(accepted))
+            .with_state(state.clone())
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                enforce_web_security,
+            ));
+        let status = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(origin_request(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+                .await
+                .unwrap()
+                .status()
+            }
+        };
+
+        let run = state
+            .operations
+            .try_acquire(OperationKind::AutoTag)
+            .unwrap();
+        assert_eq!(
+            status("/api/v1/commands/track:write").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(status("/api/v1/covers").await, StatusCode::NO_CONTENT);
+        assert_eq!(
+            status("/api/v1/commands/config:set").await,
+            StatusCode::CONFLICT
+        );
+        drop(run);
+
+        for kind in [OperationKind::Audit, OperationKind::Organizer] {
+            let _active = state.operations.try_acquire(kind).unwrap();
+            assert_eq!(
+                status("/api/v1/commands/track:write").await,
+                StatusCode::CONFLICT,
+                "{kind:?}"
+            );
+        }
+    }
+
+    // A save already writing an album when the run reaches it must finish
+    // first: the run reads the album only after the save's write, so it never
+    // writes back tags it read before the save. It waits rather than skipping.
+    #[tokio::test]
+    async fn a_run_reaching_an_album_a_save_holds_waits_for_the_save() {
+        let root = std::env::temp_dir().join(format!("soundrobe-bg-wait-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let stub = StubProvider::start();
+        let state = smoke_state(&root, &stub.base);
+        let album = misfiled_album(&root).await;
+        let track = album.join("01.mp3");
+
+        let save = state
+            .album_leases
+            .try_lease(std::slice::from_ref(&track))
+            .unwrap();
+        let task_id =
+            start_background_run_for(&state, RunTrigger::Manual, vec![album.clone()]).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let patch =
+            serde_json::from_value(json!({"albumArtist": "Kean", "albumArtists": ["Kean"]}))
+                .unwrap();
+        crate::commands::mutations::write_track_with_readback(&state.write_queue, track, patch)
+            .await
+            .unwrap();
+        assert!(
+            !state
+                .health
+                .read()
+                .await
+                .contains_key(&*album.to_string_lossy()),
+            "the run began the album while a save held it"
+        );
+        assert_eq!(
+            state.tasks.get(&task_id).unwrap().status,
+            TaskStatus::Running
+        );
+        drop(save);
+
+        await_task(&state, &task_id).await;
+        let runs = state.background.runs();
+        assert_eq!(
+            runs[0].items.len(),
+            1,
+            "the run skipped the album: {:?}",
+            runs[0]
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 }

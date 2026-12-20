@@ -432,6 +432,16 @@ rename. Its records are kept and move along with the others. If any artist
 folder holds an album by the same name, the deleted one still has to match,
 since it may have been moved there.
 
+### Editing while a run works
+
+Tag edits in the browser keep working while a run works through the library.
+These are tag saves, **More tags**, renaming a file, and setting, removing or
+downloading a cover. The one exception is the album the run is working on at
+that moment, including its disc folders. A save to that album is refused with
+"this album is being auto-tagged; try again when it finishes", and nothing in it
+is written. If the run reaches an album while a save is writing to it, the run
+waits for the save to finish and then reads the saved tags.
+
 ### Observing it
 
 `~/.soundrobe/background-tagging.json` holds the settings and last 50 runs, while

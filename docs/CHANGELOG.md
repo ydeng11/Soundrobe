@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Tag edits in the browser now work during automatic tagging on every album except the one the run is working on at that moment. Saving that album is refused with "this album is being auto-tagged; try again when it finishes", and nothing in it is written. A run that reaches an album while a browser save is writing to it waits for the save, then reads the saved tags. Before, nothing kept a browser save and the run from writing the same album at the same time. This covers tag saves, **More tags**, file renames, and cover changes.
 - **Convert → tags to file name** keeps a tag that contains "/" or "\\" inside one file name, writing it as "_" (for example "AC_DC Live.flac"). Before, a title such as "AC/DC Live" moved the file into a new folder named after the part before the slash.
 - **Number tracks** now numbers each disc from 1. Tracks are grouped by their disc number when every track has one, and otherwise by folder (`CD1`, `CD2`). Before, numbering an album with disc folders ran one sequence across all discs, so the first track of disc 2 became track 2.
 - **More tags** writes other tags back under the name the file already uses, such as `MusicBrainz Album Type` or `replaygain_track_gain`, instead of rewriting every name in capitals when one tag is edited. Taggers that match ID3 TXXX names exactly see them again.
