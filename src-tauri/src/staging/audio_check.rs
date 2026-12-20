@@ -369,6 +369,67 @@ mod tests {
         ));
     }
 
+    /// Damaged in the middle: the decoder resyncs after the bad bytes, but the
+    /// frames they covered are gone.
+    fn corrupt_middle(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        let middle = bytes.len() / 2;
+        for (offset, byte) in bytes[middle..middle + 200].iter_mut().enumerate() {
+            *byte = (offset as u32).wrapping_mul(2_654_435_761).to_be_bytes()[1];
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn the_verdict_does_not_depend_on_how_this_flac_words_its_errors() {
+        // flac 1.4.x, the version the Linux server image ships, reports a lost
+        // sync without the "after processing N samples" that 1.5 adds. A
+        // stand-in that strips it must not change what a damaged file is.
+        let fixture = Fixture::new(3);
+        append_junk(&fixture.track(1));
+        truncate(&fixture.track(2));
+        corrupt_middle(&fixture.track(3));
+        let shim = fixture.dir.join("flac-1.4");
+        write_script(
+            &shim,
+            "err=$(mktemp)\nflac \"$@\" 2>\"$err\"\nstatus=$?\nsed 's/ after processing [0-9]* samples//' \"$err\" >&2\nrm -f \"$err\"\nexit $status\n",
+        );
+        let mut tools = tools();
+        tools.flac = shim;
+
+        assert_eq!(
+            check_file(&fixture.track(1), &tools).unwrap(),
+            AudioCheck::TrailingJunk
+        );
+        for n in [2, 3] {
+            let AudioCheck::MissingAudio { decoded, total } =
+                check_file(&fixture.track(n), &tools).unwrap()
+            else {
+                panic!("track {n} has lost audio");
+            };
+            assert_eq!(total, 44_100);
+            assert!(decoded > 0 && decoded < total, "{decoded} of {total}");
+        }
+    }
+
+    #[test]
+    fn audio_that_decodes_to_other_samples_than_were_encoded_is_unreadable() {
+        // Every frame decodes, but not to the audio whose MD5 the encoder
+        // stored. A re-encode would bless the wrong samples, so it is not
+        // treated as stray bytes after the audio.
+        let fixture = Fixture::new(1);
+        let track = fixture.track(1);
+        let mut bytes = fs::read(&track).unwrap();
+        // "fLaC", the STREAMINFO block header, 18 bytes of STREAMINFO, then its MD5.
+        bytes[4 + 4 + 18] ^= 0xff;
+        fs::write(&track, bytes).unwrap();
+
+        let AudioCheck::Unreadable { error } = check_file(&track, &tools()).unwrap() else {
+            panic!("an MD5 mismatch is unreadable");
+        };
+        assert!(error.contains("MD5"), "{error}");
+    }
+
     #[test]
     fn a_missing_flac_binary_is_a_missing_tool_not_a_damaged_file() {
         let fixture = Fixture::new(1);
