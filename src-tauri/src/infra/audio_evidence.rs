@@ -1202,7 +1202,7 @@ impl Pcm {
             _ => return Err("unsupported PCM format".into()),
         };
         let frame_bytes = sample_bytes * channels;
-        if bytes.is_empty() || bytes.len() % frame_bytes != 0 {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(frame_bytes) {
             return Err("incomplete decoded PCM frames".into());
         }
         if format == "f32le"

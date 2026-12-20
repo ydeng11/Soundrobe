@@ -350,7 +350,7 @@ impl WorkerStore {
         let Ok(statement) = connection.prepare("SELECT * FROM worker_items LIMIT 0") else {
             return false;
         };
-        let has_owner = statement.column_names().contains(&"owner");
+        let has_owner = statement.column_names().any(|name| name == "owner");
         drop(statement);
         if !has_owner
             && connection
@@ -362,7 +362,7 @@ impl WorkerStore {
         let Ok(statement) = connection.prepare("SELECT * FROM review_flags LIMIT 0") else {
             return false;
         };
-        let has_detail = statement.column_names().contains(&"detail");
+        let has_detail = statement.column_names().any(|name| name == "detail");
         drop(statement);
         if !has_detail
             && connection

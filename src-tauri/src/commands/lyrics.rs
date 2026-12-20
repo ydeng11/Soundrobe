@@ -832,7 +832,7 @@ pub fn decode_lyrics_bytes(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("malformed UTF-16 byte length".to_string());
     }
     let units = bytes
@@ -849,7 +849,7 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
 }
 
 fn decode_utf32(bytes: &[u8], little_endian: bool) -> Result<String, String> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("malformed UTF-32 byte length".to_string());
     }
     bytes
@@ -866,7 +866,7 @@ fn decode_utf32(bytes: &[u8], little_endian: bool) -> Result<String, String> {
 }
 
 fn looks_like_utf32(bytes: &[u8]) -> Option<bool> {
-    if bytes.len() < 8 || bytes.len() % 4 != 0 {
+    if bytes.len() < 8 || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let chunks = bytes.len() / 4;
@@ -889,7 +889,7 @@ fn looks_like_utf32(bytes: &[u8]) -> Option<bool> {
 }
 
 fn looks_like_utf16(bytes: &[u8]) -> Option<bool> {
-    if bytes.len() < 4 || bytes.len() % 2 != 0 {
+    if bytes.len() < 4 || !bytes.len().is_multiple_of(2) {
         return None;
     }
     let units = bytes.len() / 2;

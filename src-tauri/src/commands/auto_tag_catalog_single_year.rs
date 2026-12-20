@@ -51,7 +51,7 @@ fn artwork_product_code(address: &str) -> Option<String> {
         .enumerate()
         .map(|(i, digit)| u32::from(digit - b'0') * if i % 2 == 0 { 1 } else { 3 })
         .sum();
-    (checksum % 10 == 0).then(|| code.to_owned())
+    checksum.is_multiple_of(10).then(|| code.to_owned())
 }
 
 fn deezer_single(

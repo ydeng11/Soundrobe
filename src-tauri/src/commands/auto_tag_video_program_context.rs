@@ -96,7 +96,7 @@ fn barcode(input: &str) -> Option<&str> {
         .enumerate()
         .map(|(i, c)| u32::from(c - b'0') * if i % 2 == 0 { 1 } else { 3 })
         .sum();
-    (total % 10 == 0 && input.bytes().any(|b| b != b'0')).then_some(input)
+    (total.is_multiple_of(10) && input.bytes().any(|b| b != b'0')).then_some(input)
 }
 
 fn same_title(left: &str, right: &str) -> bool {
