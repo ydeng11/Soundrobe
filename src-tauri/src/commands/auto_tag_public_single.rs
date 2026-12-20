@@ -218,11 +218,8 @@ pub(in super::super) async fn fetch(url: Url) -> Result<Download, String> {
                         attempt.stop()
                     }
                 }))
-                .user_agent(concat!(
-                    "Soundrobe/",
-                    env!("CARGO_PKG_VERSION"),
-                    " public metadata research"
-                ))
+                // This client calls musicbrainz.org/ws/2, which requires a contact.
+                .user_agent(crate::state::providers::USER_AGENT)
                 .build()
         })
         .as_ref()
@@ -328,6 +325,7 @@ fn binds_original(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve<F, Fut>(
     album: &Path,
     title: &str,

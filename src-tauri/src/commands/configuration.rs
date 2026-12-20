@@ -108,7 +108,8 @@ pub async fn test_llm_connection_at(
     // Resolve api_key: explicit (from renderer) → config file/env.
     // Redacted placeholders ("****...") from the UI must be rejected —
     // the real key always lives in ConfigState.
-    let effective_key = if api_key.is_empty() || !is_not_redacted(api_key) {
+    let uses_saved_key = api_key.is_empty() || !is_not_redacted(api_key);
+    let effective_key = if uses_saved_key {
         raw.llm_api_key
             .as_deref()
             .filter(|k| is_not_redacted(k))
@@ -146,6 +147,17 @@ pub async fn test_llm_connection_at(
             .filter(|u| !u.is_empty())
             .or(raw.llm_base_url.as_deref()),
     );
+    // The renderer never sees the saved key, so it must not be able to have
+    // the key delivered anywhere but the endpoint saved with it.
+    if uses_saved_key {
+        let saved = LlmEndpoint::from_config(raw.llm_provider.as_deref(), raw.llm_base_url.as_deref());
+        if endpoint.base_url.trim_end_matches('/') != saved.base_url.trim_end_matches('/') {
+            return Err(ApiError::Message(
+                "Enter the API key to test a different endpoint; the saved key is only sent to the saved endpoint."
+                    .into(),
+            ));
+        }
+    }
     let client = OpenRouterClient::at(&effective_key, &effective_model, &endpoint.base_url)
         .with_provider(endpoint.provider)
         .with_generation(0.0, 64)
@@ -155,4 +167,45 @@ pub async fn test_llm_connection_at(
         .await
         .map_err(|e| ApiError::Message(format!("LLM test failed: {e}")))?;
     Ok(json!({"model": responding_model}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::config::EnvMap;
+    use std::sync::Arc;
+
+    fn stored(base_url: &str) -> ConfigState {
+        let dir = std::env::temp_dir().join(format!("soundrobe-llm-test-{}", uuid::Uuid::new_v4()));
+        let env = EnvMap::new()
+            .set("LLM_API_KEY", "sk-stored")
+            .set("LLM_MODEL", "m")
+            .set("LLM_BASE_URL", base_url);
+        ConfigState::init_in_with_env(dir, Arc::new(env))
+    }
+
+    #[tokio::test]
+    async fn the_saved_key_is_never_sent_to_an_endpoint_the_request_names() {
+        // Secrets stay native: a caller that cannot read the key must not be
+        // able to have it delivered to a server of its choosing.
+        let config = stored("http://127.0.0.1:9/v1");
+        let error = test_llm_connection_at("", "m", None, Some("https://elsewhere.test/v1"), &config)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Enter the API key"), "{error}");
+
+        let error = test_llm_connection_at("****", "m", Some("anthropic"), Some("https://elsewhere.test"), &config)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Enter the API key"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_saved_key_still_tests_the_saved_endpoint() {
+        let config = stored("http://127.0.0.1:9/v1");
+        let error = test_llm_connection_at("", "m", None, Some("http://127.0.0.1:9/v1/"), &config)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("LLM test failed"), "{error}");
+    }
 }

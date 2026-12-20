@@ -18,7 +18,8 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub use super::provider_title_aliases::TitleAliasEvidence;
 
-const USER_AGENT: &str = concat!(
+/// MusicBrainz requires `app/version (contact)` and throttles agents without one.
+pub(crate) const USER_AGENT: &str = concat!(
     "soundrobe/",
     env!("CARGO_PKG_VERSION"),
     " (https://github.com/ydeng11/Soundrobe)"
@@ -2491,6 +2492,41 @@ fn parse_recording_release_titles(body: &serde_json::Value) -> Result<Vec<(Strin
     }).collect()
 }
 
+/// Cover Art Archive lists `http://` image URLs and serves them without
+/// redirecting; the archive hosts serve the same paths over HTTPS.
+fn archive_image_url(url: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return url.into();
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or_default();
+    if host == "coverartarchive.org" || host == "archive.org" || host.ends_with(".archive.org") {
+        format!("https://{rest}").into()
+    } else {
+        url.into()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cover_art_archive_images_are_fetched_over_https() {
+    // The archive's JSON lists http:// image URLs and serves them without a
+    // redirect; those bytes are embedded in tags, so they must not be swappable.
+    assert_eq!(
+        archive_image_url("http://coverartarchive.org/release/x/1-500.jpg"),
+        "https://coverartarchive.org/release/x/1-500.jpg"
+    );
+    assert_eq!(
+        archive_image_url("http://ia800.us.archive.org/9/items/mbid-x/1.jpg"),
+        "https://ia800.us.archive.org/9/items/mbid-x/1.jpg"
+    );
+    // Test replay servers and look-alike hosts keep their URL.
+    assert_eq!(archive_image_url("http://127.0.0.1:4100/1.jpg"), "http://127.0.0.1:4100/1.jpg");
+    assert_eq!(
+        archive_image_url("http://notarchive.org.evil.test/1.jpg"),
+        "http://notarchive.org.evil.test/1.jpg"
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn recording_release_inventory_must_begin_at_zero_and_have_distinct_rows() {
@@ -4920,7 +4956,7 @@ impl RemoteArtworkClient {
             .or_else(|| archive.images.first())?
             .image
             .as_deref()?;
-        self.fetch_image_with_retry("cover-art-archive", image_url)
+        self.fetch_image_with_retry("cover-art-archive", &archive_image_url(image_url))
             .await
     }
 
@@ -5121,6 +5157,7 @@ async fn wait_for_musicbrainz_with_cancellation(_url: &str, cancelled: Option<&A
     let mock_limiter = mock_provider_origin(_url).map(|origin| {
         // Loopback fixture servers are independent providers; real providers
         // and all production builds retain the process-wide one-second queue.
+        #[allow(clippy::type_complexity)]
         static ORIGINS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Instant>>>>>> = OnceLock::new();
         Arc::clone(ORIGINS.get_or_init(|| Mutex::new(HashMap::new()))
             .lock().unwrap().entry(origin)

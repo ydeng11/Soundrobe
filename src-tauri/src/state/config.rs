@@ -124,7 +124,13 @@ pub fn load_from(text: &str, env: &dyn Env) -> AutoTagConfig {
             let quoted = (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
                 || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'');
             if quoted {
-                value = value[1..value.len() - 1].to_string();
+                let inner = &value[1..value.len() - 1];
+                // format_yaml_value escapes '"' inside double quotes.
+                value = if bytes[0] == b'"' {
+                    inner.replace("\\\"", "\"")
+                } else {
+                    inner.to_string()
+                };
             }
         }
         apply_yaml_key(&mut config, key, &value);
@@ -613,6 +619,12 @@ impl ConfigState {
     pub fn try_set(&self, camel_key: &str, value: &Value) -> Result<(), ConfigSetError> {
         yaml_key_for(camel_key)
             .ok_or_else(|| ConfigSetError::UnsupportedKey(camel_key.to_string()))?;
+        // The file holds one key per line; a line break would start another key.
+        if value.as_str().is_some_and(|text| text.contains(['\n', '\r'])) {
+            return Err(ConfigSetError::InvalidValue(format!(
+                "{camel_key} must be a single line"
+            )));
+        }
         if camel_key == "acoustidApiKey"
             && value
                 .as_str()
@@ -1388,5 +1400,27 @@ mod tests {
             c.chinese_script, None,
             "'foo' must be rejected, not set on the config"
         );
+    }
+
+    #[test]
+    fn a_setting_value_cannot_add_lines_to_the_config_file() {
+        // The file is read line by line, so a newline inside one value would
+        // write a second key that config:set never allowed (dataset_path here).
+        let state = ConfigState::init_in_with_env(cfg_home(), Arc::new(EnvMap::new()));
+        let dataset = state.raw().dataset_path;
+        let injected = json!("model-x\ndataset_path: /elsewhere");
+        assert!(matches!(
+            state.try_set("llmModel", &injected),
+            Err(ConfigSetError::InvalidValue(_))
+        ));
+        assert_eq!(state.raw().dataset_path, dataset);
+        assert_eq!(state.raw().llm_model, None);
+    }
+
+    #[test]
+    fn a_quoted_setting_value_reads_back_as_it_was_saved() {
+        let state = ConfigState::init_in_with_env(cfg_home(), Arc::new(EnvMap::new()));
+        state.try_set("llmModel", &json!("say \"hi\" now")).unwrap();
+        assert_eq!(state.raw().llm_model.as_deref(), Some("say \"hi\" now"));
     }
 }
