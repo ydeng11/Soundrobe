@@ -1433,6 +1433,7 @@ fn described_program_id<'a>(rows: &'a [Value], edition: &str, artist: &str, desc
     Ok(*id)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sourced_program(
     folder: &Path,
     album: &str,
@@ -2220,7 +2221,8 @@ pub(in super::super) async fn gather_recorded_single(
         || collection.release_date.get(..10) != Some(date.as_str())
         || row.release_date.get(..10) != Some(date.as_str())
         || !same_single_version(title, &row.track_name)
-        || !((row.track_time_millis - ms).abs() <= 55.0)
+        // Incomparable (NaN) durations count as a conflict.
+        || !matches!((row.track_time_millis - ms).abs().partial_cmp(&55.0), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))
     {
         return Err("linked_storefront_single_conflicts_with_asset".into());
     }

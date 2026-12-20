@@ -58,7 +58,7 @@ impl Field {
         match self {
             Self::DiscNumber | Self::TrackNumber => value
                 .as_u64()
-                .is_some_and(|n| n > 0 && n <= u32::MAX.into()),
+                .is_some_and(|n| n > 0 && n <= u64::from(u32::MAX)),
             Self::Year => value.as_str().is_some_and(|text| {
                 text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit()) && text != "0000"
             }),

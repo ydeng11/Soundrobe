@@ -1044,6 +1044,7 @@ pub(in crate::commands::auto_tag) async fn resolve_year_anchors(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::commands::auto_tag) async fn gather(
     config: &AutoTagConfig,
     catalog: &CatalogEvidence,
@@ -1326,7 +1327,7 @@ pub(in crate::commands::auto_tag) async fn gather(
                     let id = reference
                         .provider
                         .valid_id(&reference.id)
-                        .then(|| reference.id.as_str());
+                        .then_some(reference.id.as_str());
                     let mut status =
                         json!({"action":"release","provider":reference.provider.id(),"id":id});
                     let detail = tokio::time::timeout_at(deadline, broker.release(reference))

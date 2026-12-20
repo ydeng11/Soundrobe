@@ -1069,6 +1069,16 @@ if(process.env.SOUNDROBE_NATIVE_CONTROL==='retirement-descendant') {
 } else listen();
 "#;
 
+/// Scratch root for the native supervision tests. Created on demand so a clean
+/// checkout (CI included) does not depend on another test having made it.
+#[cfg(test)]
+pub(crate) fn supervision_artifacts() -> std::path::PathBuf {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.amp/in/artifacts/mock-supervision-20261112");
+    std::fs::create_dir_all(&root).unwrap();
+    root.canonicalize().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1226,10 +1236,7 @@ mod tests {
 
     #[test]
     fn maintained_driver_bootstraps_the_real_broker_under_native_ownership() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.amp/in/artifacts/mock-supervision-20261112")
-            .canonicalize()
-            .unwrap()
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("maintained-bootstrap-{}", uuid::Uuid::new_v4()));
         let log = std::fs::File::create(root.with_extension("log")).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -1314,10 +1321,7 @@ mod tests {
             "record-renamed",
             "suspended-after-witness",
         ] {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../.amp/in/artifacts/mock-supervision-20261112")
-                .canonicalize()
-                .unwrap()
+            let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                 .join(format!("receiver-{control}-{}", uuid::Uuid::new_v4()));
             let log = std::fs::File::create(root.with_extension("log")).unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
@@ -1435,8 +1439,7 @@ mod tests {
 
     #[test]
     fn reaped_anchor_revokes_without_waiting_for_channel_eof_or_lease() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.amp/in/artifacts/mock-supervision-20261112")
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("dead-anchor-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let start = Instant::now();
@@ -1471,8 +1474,7 @@ mod tests {
 
     #[test]
     fn queued_peer_stop_never_releases_ready_anchor() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.amp/in/artifacts/mock-supervision-20261112")
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("queued-stop-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
@@ -1518,8 +1520,7 @@ mod tests {
             "retire-one",
             "retire-intent",
         ] {
-            let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../.amp/in/artifacts/mock-supervision-20261112")
+            let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                 .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
             let log = std::fs::File::create(root.with_extension("log")).unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
@@ -1617,8 +1618,7 @@ mod tests {
 
     fn observed_owner_loss(control: &str) {
         use std::io::{Read, Write};
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.amp/in/artifacts/mock-supervision-20261112")
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("{control}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let log = std::fs::File::create(root.join("native.log")).unwrap();
@@ -1737,8 +1737,7 @@ mod tests {
 
     #[test]
     fn native_bootstrap_deadline_precedes_blocked_preparation() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.amp/in/artifacts/mock-supervision-20261112")
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("bootstrap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let entry = concat!(

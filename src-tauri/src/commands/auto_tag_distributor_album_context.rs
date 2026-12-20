@@ -114,9 +114,7 @@ fn recording_credits(left: &str, right: &str) -> bool {
 }
 
 fn single_program_row<'a>(program: &'a Program, album: &str, track: &ContextTrack<'_>, bitrate: &str) -> Option<&'a Song> {
-    let Some(year) = program.release_year() else {
-        return None;
-    };
+    let year = program.release_year()?;
     if recording_key(album) != recording_key(&program.name)
         || !recording_credits(track.artist, &program.artist)
         || !track.seconds.is_finite()
@@ -250,7 +248,7 @@ async fn single_context(
             "sourceRow":{"sourceRowId":row.musicrid,"date":row.release_date,"title":row.songname,
                 "artist":row.artist,"seconds":row.duration,"formatInfo":row.format_info}});
         crate::commands::auto_tag::album_first::bind_year_context(
-            &mut evidence["localBindings"][0], source, &program.release_year().unwrap(),
+            &mut evidence["localBindings"][0], source, program.release_year().unwrap(),
             crate::commands::auto_tag::album_first::OrdinaryYearKind::DistributorAsset,
             json!({"provider":"kuwo","releaseId":program.albumid,"sourceRowId":row.musicrid,
                 "date":row.release_date,"proof":"ordered_credits_duration_mpeg_asset_and_artwork"}), proof, services.cache);
@@ -331,7 +329,7 @@ fn bound_program_context(program: &Program, tracks: &[LocalTrack], input: &[Cont
         let row = &program.musiclist[row_index];
         let mut bound = json!({"track":index,"sourceRowId":row.musicrid,"title":crate::infra::text::comparison_text(&row.songname),
             "date":row.release_date,"proof":"compatible_cohort_roster_not_single_file_asset"});
-        crate::commands::auto_tag::album_first::bind_year_context(&mut bound, source, &program.release_year().unwrap(),
+        crate::commands::auto_tag::album_first::bind_year_context(&mut bound, source, program.release_year().unwrap(),
             crate::commands::auto_tag::album_first::OrdinaryYearKind::DistributorCohort,
             json!({"provider":"kuwo","releaseId":program.albumid,"sourceRowId":row.musicrid,"date":row.release_date,
                 "proof":"compatible_cohort_roster_not_single_file_asset"}), proof.clone(), cache);

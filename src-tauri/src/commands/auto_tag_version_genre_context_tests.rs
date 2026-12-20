@@ -887,7 +887,7 @@ async fn backing_style_leads_preserve_failed_preview_and_never_create_native_aut
             "track":if case=="track_index"{1}else{0},"status":if case=="changed_attempt"{"source_changed"}else{"held"},"checks":vec![check;3]}]}});
         if case=="stale" {std::fs::write(&path,b"changed after catalog research").unwrap();}
         let providers=ProviderState::new().with_apple_catalog("https://itunes.apple.com");let services=AutoTagServices{providers:&providers,cache:&cache,queue:&queue,alias_file:&root.join("aliases.json")};
-        let leads=licensed_backing_leads(&groups,&request,&[diagnostic.clone()],&services);
+        let leads=licensed_backing_leads(&groups,&request,std::slice::from_ref(&diagnostic),&services);
         assert!(licensed_backing_contexts(&groups,&request,&[diagnostic],&services).is_empty(),"a held preview cannot become an accepted context: {case}");
         if !["valid","preview_unavailable","local_fingerprint_unavailable"].contains(&case) {assert!(leads.is_empty(),"incompatible, stale or unsafe evidence cannot become a lead: {case}: {leads:?}");continue;}
         assert_eq!(leads.len(),2,"only the existing first two checked rows may reach the model");
@@ -1052,6 +1052,10 @@ fn version_competition_foreign_binding_and_partial_allowed_value_intersection_ar
 
 #[tokio::test]
 async fn version_competition_ordinary_guarded_write_uses_supported_reference_and_preserves_audio() {
+    // Both tracks share one song family, so the club mix reaches this context
+    // only after fpcalc tells the two apart; without it the track is held.
+    assert!(std::process::Command::new(crate::infra::acoustid::fpcalc_executable()).arg("-version").output().is_ok_and(|o|o.status.success()),
+        "requires Chromaprint fpcalc (libchromaprint-tools); an unfingerprinted version family holds the club mix as local_version_audio_unavailable");
     let root=crate::commands::auto_tag::tests::temp_root();let album=root.join("Arlen Lake/Glass Harbour");let queue=WriteQueue::default();
     let title="Glass Harbour (Rowan Vale & North Cape Club Mix)";
     let path=super::super::paired_tests::make_track(&queue,&album,title,"Glass Harbour","Arlen Lake",4,true).await;

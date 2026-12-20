@@ -6175,7 +6175,7 @@ async fn resolve_and_apply_album_with_acoustid_override(
             super::auto_tag_acoustid::AcoustidResolution::Recordings { .. }
         ) {
             if let (Some(catalog), super::auto_tag_acoustid::AcoustidResolution::Recordings { evidence, .. }) =
-                (field_evidence.as_deref_mut(), &result)
+                (field_evidence, &result)
             {
                 catalog.capture_recording_conflicts(&mut request, evidence)?;
                 if !catalog.recording_conflicts.is_empty() {
@@ -8736,13 +8736,28 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_fixture_response_survives_a_client_that_hangs_up_mid_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        drop(client);
+        thread::sleep(Duration::from_millis(50));
+        write_http_response(&mut stream, "200 OK", &"x".repeat(16 << 20));
+    }
+
+    #[cfg(unix)]
     pub(super) fn write_http_response(stream: &mut std::net::TcpStream, status: &str, body: &str) {
-        write!(
+        let written = write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
+        );
+        // A client that stops reading early (a body limit) is what some tests check.
+        if let Err(error) = written {
+            use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+            assert!(matches!(error.kind(), BrokenPipe | ConnectionReset), "{error}");
+        }
     }
 
     #[cfg(unix)]

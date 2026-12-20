@@ -224,6 +224,8 @@ export function prepareE2eWorkspace(): E2eWorkspace {
     "ALBUM=Offline Album",
     "ALBUMARTIST=Offline Artist",
     "TRACKNUMBER=1",
+    // Complete local numbering, so file-order conventions have nothing to fill.
+    "DISCNUMBER=1",
   ]);
 
   const convertTrack = path.join(convertAlbum, "01. Convert Song.flac");

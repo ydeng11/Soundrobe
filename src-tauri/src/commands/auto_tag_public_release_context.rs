@@ -181,7 +181,7 @@ mod tests {
             let source=primary(SONY,&body).unwrap();
             let receipt=json!({"url":SONY,"responseBody":body,"bodySha256":format!("{:x}",Sha256::digest(body.as_bytes())),"metadata":source});
             let original=json!({"track":0,"sources":[source],"alternatives":[{"date":"2008-01-01","scope":"related_program_date_unbound_cut"}]});
-            let mut context=original.clone();attach_year_bindings(&mut context,&input,&[receipt.clone()],&cache);
+            let mut context=original.clone();attach_year_bindings(&mut context,&input,std::slice::from_ref(&receipt),&cache);
             let row=&context["yearBindings"][0];let key=row["nativeYearReceipt"]["cacheKey"].as_str().unwrap();
             let bound=cache.release_detail("ordinary-year-context-v1",key).unwrap();
             assert_eq!(bound["input"],json!(input));assert_eq!(bound["year"],year);assert_eq!(bound["interpretation"],"commercial-release");

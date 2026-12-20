@@ -1224,6 +1224,7 @@ fn retain_unscoped_style_leads(packet: &mut Value, leads: &mut Vec<Value>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn research_album(
     groups: &[Group],
     request: &LookupRequest,
@@ -1897,6 +1898,7 @@ fn duplicate_year_context(
     (!authorized.is_empty()).then_some(authorized)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn apply(
     album: &Path,
     request: &LookupRequest,

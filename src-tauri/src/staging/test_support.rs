@@ -215,6 +215,7 @@ pub(crate) fn tree(root: &Path) -> Vec<String> {
 
 /// A download like an uploader ships: `<entry>/1987 - Faith/` holding one
 /// FLAC image of three tracks and its CUE, with ad files beside the album.
+#[cfg(feature = "server")]
 pub(crate) fn single_image_entry(entry: &Path) {
     let faith = entry.join("1987 - Faith");
     write_flac_image(

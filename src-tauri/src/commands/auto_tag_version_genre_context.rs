@@ -261,7 +261,7 @@ fn homogeneous_remix_programme(target: &Target<'_>, body: &Value) -> Option<Stri
         for (at,c) in title.char_indices() {
             let word=c.is_alphanumeric() || is_combining_mark(c);
             if word && boundary { starts.push(at); }
-            boundary=!word;
+            boundary = !word;
         }
         let Some(at)=starts.len().checked_sub(suffix.len()).and_then(|index|starts.get(index)).copied() else { return false; };
         key(&title[at..]) == suffix.join(" ")
@@ -672,12 +672,13 @@ async fn discover<'a>(client:&OpenRouterClient, targets:&[Target<'a>], cache:&Ca
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn gather<'a>(client:&OpenRouterClient, groups:&'a [Group], request:&LookupRequest,
     candidates:&[&AlbumCandidate], config:&AutoTagConfig, services:&AutoTagServices<'_>, cancelled:&AtomicBool,
     holds:&BTreeMap<usize,&str>, resolved:&BTreeSet<usize>) -> Evidence<'a> {
     let targets=targets(groups,request,holds).into_iter().filter(|t|!resolved.contains(&t.track)).take(LIMIT).collect::<Vec<_>>();
     let mut result=Evidence::default(); let mut attempts=Vec::new();
-    let attempted=client.online_model_base().is_some().then(||targets.iter().map(|t|(t.track,t.bound)).collect::<Vec<_>>()).unwrap_or_default();
+    let attempted=if client.online_model_base().is_some() { targets.iter().map(|t|(t.track,t.bound)).collect::<Vec<_>>() } else { Vec::new() };
     let mut discogs=(config.discogs_enabled!=Some(false)).then(|| crate::state::providers::DiscogsClient::at(
         services.providers.http(),config.discogs_token.clone(),services.providers.discogs_base()));
     let mut pool = candidates.iter().filter(|c| c.source == LookupSource::Discogs)

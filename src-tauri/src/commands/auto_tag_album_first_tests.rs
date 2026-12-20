@@ -2621,7 +2621,7 @@ async fn one_bound_program_year_does_not_cover_other_recordings() {
         "localBindings":[{"track":0,"date":"2021-01-01","inputSource":request.tracks[1].source,
             "nativeYearReceipt":{"cacheScope":"ordinary-year-context-v1","cacheKey":"a".repeat(64)}}]
     }]}});
-    assert_eq!(recording_context_order(tracks, &request, &[], &[context.clone()]), vec![0,2,1],
+    assert_eq!(recording_context_order(tracks, &request, &[], std::slice::from_ref(&context)), vec![0,2,1],
         "only the exact source-bound B year is covered; A and C still require dated recording research");
     let mut unrelated = context;
     unrelated["program"]["programs"][0]["localBindings"][0]["inputSource"]["fingerprint"] = json!("foreign-file");
@@ -3615,7 +3615,7 @@ async fn ordinary_year_late_packet_projection_preserves_evidence_and_the_hard_li
         let expand = |rows: Vec<Value>| {
             let diagnostic = json!({"stage":"album_first_source_context","program":{"localBindings":rows}});
             let mut scope = estimate_scope::Scope::default();
-            scope.add_ordinary_year_contexts(&groups, &request, &[diagnostic.clone()], &cache);
+            scope.add_ordinary_year_contexts(&groups, &request, std::slice::from_ref(&diagnostic), &cache);
             let mut packet = initial.clone();
             scope.mark_tasks(packet["fieldTasks"].as_array_mut().unwrap());
             packet["estimateReferences"] = json!(scope.public());
@@ -3798,7 +3798,7 @@ fn late_complete_catalogue_sharing_counts_legend_and_utf8_at_the_wire_boundary()
     packet["padding"]=json!(format!("é{}","x".repeat(RESEARCH_PACKET_LIMIT-minimum)));
     let (_,bytes,wire)=share_complete_catalogues(&packet,RESEARCH_PACKET_LIMIT);
     assert_eq!(bytes,54_000);assert!(wire.is_some());
-    packet["padding"].as_str().map(str::to_owned).map(|s|packet["padding"]=json!(s+"x"));
+    if let Some(s) = packet["padding"].as_str().map(str::to_owned) { packet["padding"]=json!(s+"x"); }
     let (_,bytes,wire)=share_complete_catalogues(&packet,RESEARCH_PACKET_LIMIT);
     assert_eq!(bytes,54_001);assert!(wire.is_none(),"over-limit wire must remain NoFit");
 }

@@ -488,7 +488,8 @@ async fn fetch_document(
                 None,
             )
         })?;
-    let status = Some(response.status().as_u16());
+    let code = response.status().as_u16();
+    let status = Some(code);
     if response.url() != url {
         return Err(("unexpected_document_url", status));
     }
@@ -518,7 +519,7 @@ async fn fetch_document(
         body.extend_from_slice(&chunk);
     }
     String::from_utf8(body)
-        .map(|body| (status.unwrap(), body, content_type))
+        .map(|body| (code, body, content_type))
         .map_err(|_| ("invalid_html_encoding", status))
 }
 

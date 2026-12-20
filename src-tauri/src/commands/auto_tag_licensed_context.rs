@@ -287,7 +287,7 @@ fn validated_backing_catalog(context: &Value, local: &TrackCandidate, services: 
         for raw in rows.iter().filter(|raw| raw["trackId"].as_u64().map(|id|id.to_string()).as_deref()==context["sourceId"].as_str()) {
             let Ok(row) = serde_json::from_value::<AppleTrack>(raw.clone()) else { return false; };
             if compatible_scope(local,&row,true) != Some("underlying_backing_arrangement_style_preview_match")
-                || context["collectionId"] != row.collection_id.to_string() || context["title"] != row.track_name
+                || context["collectionId"].as_str() != Some(row.collection_id.to_string().as_str()) || context["title"] != row.track_name
                 || context["performer"] != row.artist_name || context["program"] != row.collection_name
                 || context["seconds"] != json!(row.track_time_millis/1000.0) || context["genre"] != row.primary_genre_name
                 || (require_preview && (preview["requestedUrl"] != row.preview_url || preview["responseUrl"] != row.preview_url)) { return false; }
