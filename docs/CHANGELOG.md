@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A setting value can no longer contain a line break (which could add a second, unrelated line to `config.yaml`), and a saved value containing a double quote now reads back unchanged.
 - Cover Art Archive images are now downloaded over HTTPS. The archive lists `http://` image links, so cover bytes were fetched unencrypted.
 - MusicBrainz lookups made while researching single releases now identify Soundrobe with its project URL, as MusicBrainz requires.
+- Staging on the Linux server image now repairs a FLAC whose only damage is stray bytes after its audio, keeping the original in `_originals`, and reports a truncated or mid-stream-damaged track as "stops at N% of its audio". Before, the image's `flac` 1.4 worded its errors differently from the `flac` 1.5 Soundrobe was tested with, so both kinds of track held their release as "cannot be decoded" and stray bytes were never repaired. A track whose audio does not match its stored MD5 is still held as "cannot be decoded".
 - The Linux desktop app builds again. A comparison in the auto-tag field checks stopped compiling once the Linux toolkit libraries were linked, so a Linux release could not be built.
 - Security updates to bundled libraries: SQLite 3.54 (a crafted database and write-ahead-log pair could return stale memory), TLS (rustls, root certificates), JSON parsing, URL parsing, the async runtime, zstd, and the development server and build tools.
 
