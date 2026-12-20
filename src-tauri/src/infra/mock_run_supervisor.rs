@@ -131,7 +131,17 @@ mod mac {
         members == [group]
     }
 
-    fn terminate_own_group(group: i32) -> ! {
+    fn expired(scope: &Scope) -> &'static str {
+        if scope.executing {
+            "execution deadline"
+        } else {
+            "preparation deadline"
+        }
+    }
+
+    fn terminate_own_group(group: i32, cause: &str) -> ! {
+        // Recorded before the group signal, which ends this process.
+        let _ = writeln!(std::io::stderr(), "anchor stop: {cause}");
         // Only the live group leader signals its own pinned group. Stored PGIDs
         // never confer signal authority to either external owner.
         if group > 1
@@ -151,7 +161,7 @@ mod mac {
         let frame = [&[op], value.to_le_bytes().as_slice()].concat();
         for owner in owners {
             if owner.write_all(&frame).is_err() {
-                terminate_own_group(group);
+                terminate_own_group(group, "owner write failed");
             }
         }
     }
@@ -169,13 +179,13 @@ mod mac {
             // F_GETFD / FD_CLOEXEC: payloads must not keep owner channels alive.
             let flags = unsafe { fcntl(owner.as_raw_fd(), 1) };
             if flags < 0 || flags & 1 == 0 || owner.set_nonblocking(true).is_err() {
-                terminate_own_group(group);
+                terminate_own_group(group, "startup");
             }
         }
         let (mut gate, child_gate) =
-            UnixStream::pair().unwrap_or_else(|_| terminate_own_group(group));
+            UnixStream::pair().unwrap_or_else(|_| terminate_own_group(group, "startup"));
         gate.set_nonblocking(true)
-            .unwrap_or_else(|_| terminate_own_group(group));
+            .unwrap_or_else(|_| terminate_own_group(group, "startup"));
         // The worker may block in spawn/exec, but never owns deadline progress.
         // The pre-exec child cannot run payload initialization before the native
         // polling owner releases this private gate. Only async-signal-safe calls
@@ -205,18 +215,19 @@ mod mac {
         let mut payload_absent_reported = false;
         loop {
             let now = monotonic_ms();
-            if scope.clip(now, 1).is_err()
-                || last_seen.iter().any(|t| now.saturating_sub(*t) >= 1_000)
-            {
-                terminate_own_group(group);
+            if scope.clip(now, 1).is_err() {
+                terminate_own_group(group, expired(&scope));
+            }
+            if last_seen.iter().any(|t| now.saturating_sub(*t) >= 1_000) {
+                terminate_own_group(group, "lease");
             }
             for i in 0..2 {
                 // One fixed frame per owner per turn; traffic cannot starve time checks.
                 match owners[i].read(&mut frames[i][used[i]..]) {
-                    Ok(0) => terminate_own_group(group),
+                    Ok(0) => terminate_own_group(group, "eof"),
                     Ok(n) => used[i] += n,
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(_) => terminate_own_group(group),
+                    Err(_) => terminate_own_group(group, "read error"),
                 }
                 if used[i] != 9 {
                     continue;
@@ -238,16 +249,18 @@ mod mac {
                     3 if child.is_some() && exited && !retiring[i] && value == 0 => {
                         retiring[i] = true
                     }
-                    4 if value == 0 => terminate_own_group(group),
-                    _ => terminate_own_group(group),
+                    4 if value == 0 => terminate_own_group(group, "stop"),
+                    _ => terminate_own_group(group, "invalid frame"),
                 }
                 last_seen[i] = now;
             }
             if started == [true; 2] && child.is_none() && spawning.is_none() {
                 if scope.clip(monotonic_ms(), 1).is_err() {
-                    terminate_own_group(group);
+                    terminate_own_group(group, expired(&scope));
                 }
-                let mut command = payload.take().unwrap_or_else(|| terminate_own_group(group));
+                let mut command = payload
+                    .take()
+                    .unwrap_or_else(|| terminate_own_group(group, "payload consumed"));
                 let (tx, rx) = mpsc::sync_channel(1);
                 spawning = Some(rx);
                 std::thread::spawn(move || {
@@ -259,14 +272,14 @@ mod mac {
                 match gate.read(&mut ready) {
                     Ok(1) if ready == [1] => {
                         if scope.clip(monotonic_ms(), 1).is_err() {
-                            terminate_own_group(group);
+                            terminate_own_group(group, expired(&scope));
                         }
                         gate.write_all(&[1])
-                            .unwrap_or_else(|_| terminate_own_group(group));
+                            .unwrap_or_else(|_| terminate_own_group(group, "gate"));
                         gate_released = true;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    _ => terminate_own_group(group),
+                    _ => terminate_own_group(group, "gate"),
                 }
             }
             if let Some(receiver) = &spawning {
@@ -277,12 +290,12 @@ mod mac {
                         spawning = None;
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
-                    _ => terminate_own_group(group),
+                    _ => terminate_own_group(group, "spawn failed"),
                 }
             }
             if !scope.executing && transitions.iter().all(Option::is_some) {
                 if transitions[0] != transitions[1] || scope.execute(monotonic_ms()).is_err() {
-                    terminate_own_group(group);
+                    terminate_own_group(group, "transition rejected");
                 }
                 scope.deadline = scope.deadline.min(transitions[0].unwrap());
                 if scope.announce_transition {
@@ -294,13 +307,13 @@ mod mac {
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             if !status.success() {
-                                terminate_own_group(group);
+                                terminate_own_group(group, "payload failed");
                             }
                             exited = true;
                             event(&mut owners, 8, 0, group);
                         }
                         Ok(None) => {}
-                        Err(_) => terminate_own_group(group),
+                        Err(_) => terminate_own_group(group, "wait failed"),
                     }
                 }
             }
@@ -316,10 +329,10 @@ mod mac {
             }
             if retiring == [true; 2] && anchor_alone(group) {
                 if scope.clip(monotonic_ms(), 1).is_err() {
-                    terminate_own_group(group);
+                    terminate_own_group(group, expired(&scope));
                 }
                 event(&mut owners, 9, 1, group);
-                terminate_own_group(group);
+                terminate_own_group(group, "retired");
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -386,7 +399,20 @@ mod tests {
             process::{CommandExt, ExitStatusExt},
         };
         use std::process::{Child, Command, Stdio};
+        use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
+
+        /// The anchor enforces a 1 s lease on each owner. The test owners
+        /// heartbeat like the real ones until a test deliberately silences one,
+        /// so a lease stop is always an intended stop.
+        struct Beat {
+            beating: [bool; 2],
+            // Clocks sampled before each owner's last two complete frame writes.
+            previous: [u64; 2],
+            last: [u64; 2],
+            beats: [u32; 2],
+            done: bool,
+        }
 
         struct Control {
             child: Child,
@@ -394,6 +420,8 @@ mod tests {
             barrier: Option<UnixStream>,
             root: std::path::PathBuf,
             deadline: u64,
+            beat: Arc<Mutex<Beat>>,
+            heartbeat: Option<std::thread::JoinHandle<()>>,
         }
         impl Control {
             fn start(role: &str) -> Self {
@@ -403,14 +431,15 @@ mod tests {
                 std::fs::create_dir(&root).unwrap();
                 std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
                 let barrier_listener = UnixListener::bind(root.join("barrier.sock")).unwrap();
-                let preparation_ms = if (role.starts_with("spawn-blocked")
-                    && !role.contains("owner"))
-                    || role == "partial-transition"
-                {
-                    800
-                } else {
-                    8_000
-                };
+                // Only the roles that test preparation expiry keep a window that
+                // ends during the test, still long enough to cover startup; for
+                // every other role it can never be the stop cause.
+                let preparation_ms =
+                    if matches!(role, "spawn-blocked-deadline" | "partial-transition") {
+                        10_000
+                    } else {
+                        30_000
+                    };
                 let paths = [root.join("supervisor.sock"), root.join("broker.sock")];
                 let listeners = paths.each_ref().map(|p| UnixListener::bind(p).unwrap());
                 let child = Command::new(std::env::current_exe().unwrap())
@@ -434,12 +463,12 @@ mod tests {
                     .process_group(0)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(std::fs::File::create(root.join("anchor.log")).unwrap())
                     .spawn()
                     .unwrap();
                 let owners = listeners.map(|l| {
                     l.set_nonblocking(true).unwrap();
-                    let until = Instant::now() + Duration::from_secs(4);
+                    let until = Instant::now() + Duration::from_secs(30);
                     let stream = loop {
                         match l.accept() {
                             Ok((s, _)) => break s,
@@ -454,7 +483,7 @@ mod tests {
                     };
                     stream.set_nonblocking(false).unwrap();
                     stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .set_read_timeout(Some(Duration::from_secs(30)))
                         .unwrap();
                     stream
                         .set_write_timeout(Some(Duration::from_millis(100)))
@@ -467,34 +496,92 @@ mod tests {
                     barrier: None,
                     root,
                     deadline: start + preparation_ms,
+                    beat: Arc::new(Mutex::new(Beat {
+                        beating: [false; 2],
+                        previous: [0; 2],
+                        last: [0; 2],
+                        beats: [0; 2],
+                        done: false,
+                    })),
+                    heartbeat: None,
                 };
-                if role.starts_with("spawn-blocked") {
-                    barrier_listener.set_nonblocking(true).unwrap();
-                    let until = Instant::now() + Duration::from_millis(500);
-                    let stream = loop {
-                        match barrier_listener.accept() {
-                            Ok((stream, _)) => break stream,
-                            Err(e)
-                                if e.kind() == std::io::ErrorKind::WouldBlock
-                                    && Instant::now() < until =>
-                            {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            other => panic!("anchor did not connect fault barrier: {other:?}"),
-                        }
-                    };
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
-                    control.barrier = Some(stream);
-                }
                 for owner in &mut control.owners {
                     let (event, pid) = Self::receive(owner);
                     assert_eq!((event, pid), (6, u64::from(control.child.id())));
-                    Self::send(owner, 5, start + preparation_ms);
                 }
+                if role.starts_with("spawn-blocked") {
+                    // The anchor connects its fault barrier before announcing
+                    // itself, so once event 6 has arrived a missing barrier is
+                    // final rather than slow.
+                    barrier_listener.set_nonblocking(true).unwrap();
+                    let stream = match barrier_listener.accept() {
+                        Ok((stream, _)) => stream,
+                        other => panic!("anchor did not connect fault barrier: {other:?}"),
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(30)))
+                        .unwrap();
+                    control.barrier = Some(stream);
+                }
+                let started = monotonic_ms();
+                for owner in &mut control.owners {
+                    Self::send(owner, 5, control.deadline);
+                }
+                *control.beat.lock().unwrap() = Beat {
+                    beating: [true; 2],
+                    previous: [started; 2],
+                    last: [started; 2],
+                    beats: [0; 2],
+                    done: false,
+                };
+                let streams = control.owners.each_ref().map(|o| o.try_clone().unwrap());
+                let beat = control.beat.clone();
+                control.heartbeat = Some(std::thread::spawn(move || loop {
+                    {
+                        let mut beat = beat.lock().unwrap();
+                        if beat.done {
+                            return;
+                        }
+                        for (owner, mut stream) in streams.iter().enumerate() {
+                            if beat.beating[owner] {
+                                let now = monotonic_ms();
+                                // One 9-byte write is one frame on the stream.
+                                if stream.write_all(&[1, 0, 0, 0, 0, 0, 0, 0, 0]).is_ok() {
+                                    beat.previous[owner] = beat.last[owner];
+                                    beat.last[owner] = now;
+                                    beat.beats[owner] += 1;
+                                } else {
+                                    beat.beating[owner] = false;
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }));
                 control
+            }
+            /// Stops this owner's heartbeats and returns the earliest clock at
+            /// which the anchor may enforce its lease. The anchor stamps a frame
+            /// with the clock it read at the top of the turn that read it, which
+            /// can precede the frame's write. It reads one frame per owner per
+            /// turn, so while it keeps up, the stamp follows the previous
+            /// frame's write.
+            fn silence(&self, owner: usize) -> u64 {
+                let until = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let mut beat = self.beat.lock().unwrap();
+                    if beat.beats[owner] > 0 {
+                        beat.beating[owner] = false;
+                        return beat.previous[owner] + 1_000;
+                    }
+                    drop(beat);
+                    assert!(Instant::now() < until, "owner {owner} never heartbeat");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            fn resume(&self, owner: usize) {
+                self.beat.lock().unwrap().beating[owner] = true;
             }
             fn send(stream: &mut UnixStream, op: u8, value: u64) {
                 stream
@@ -506,32 +593,45 @@ mod tests {
                 stream.read_exact(&mut frame).unwrap();
                 (frame[0], u64::from_le_bytes(frame[1..].try_into().unwrap()))
             }
-            fn wait_killed(&mut self) {
-                self.wait_killed_within(1_400);
+            /// The cause the anchor recorded just before signalling its group.
+            fn stop_cause(&self) -> String {
+                std::fs::read_to_string(self.root.join("anchor.log"))
+                    .unwrap()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("anchor stop: "))
+                    .expect("anchor recorded no stop cause")
+                    .to_owned()
             }
-            fn wait_killed_within(&mut self, milliseconds: u64) {
-                let until = Instant::now() + Duration::from_millis(milliseconds);
-                let status = loop {
+            fn wait_killed(&mut self) -> u64 {
+                self.wait_killed_by(monotonic_ms() + 30_000)
+            }
+            /// Fails if the anchor is seen alive at or after `limit`; returns a
+            /// clock sampled after its death was observed.
+            fn wait_killed_by(&mut self, limit: u64) -> u64 {
+                let died = loop {
+                    let sampled = monotonic_ms();
                     if let Some(status) = self.child.try_wait().unwrap() {
-                        break status;
+                        assert_eq!(status.signal(), Some(9), "anchor status: {status}");
+                        break monotonic_ms();
                     }
-                    assert!(Instant::now() < until, "native anchor failed to terminate");
-                    for owner in &mut self.owners {
-                        let _ = owner.write_all(&[1, 0, 0, 0, 0, 0, 0, 0, 0]);
-                    }
+                    assert!(sampled < limit, "native anchor failed to terminate");
                     std::thread::sleep(Duration::from_millis(10));
                 };
-                assert_eq!(status.signal(), Some(9), "anchor status: {status}");
-                let until = Instant::now() + Duration::from_secs(1);
+                let until = Instant::now() + Duration::from_secs(10);
                 while !group_absent(self.child.id() as i32) {
                     assert!(Instant::now() < until, "execution group quiescence unknown");
                     std::thread::sleep(Duration::from_millis(10));
                 }
+                died
             }
         }
 
         impl Drop for Control {
             fn drop(&mut self) {
+                self.beat.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+                if let Some(heartbeat) = self.heartbeat.take() {
+                    let _ = heartbeat.join();
+                }
                 for owner in &self.owners {
                     let _ = owner.shutdown(std::net::Shutdown::Both);
                 }
@@ -542,13 +642,22 @@ mod tests {
                 while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                if std::thread::panicking() {
+                    if let Ok(log) = std::fs::read_to_string(self.root.join("anchor.log")) {
+                        eprintln!("anchor log of {}:\n{log}", self.root.display());
+                    }
+                }
                 for name in [
                     "supervisor.sock",
                     "broker.sock",
                     "barrier.sock",
+                    "anchor.log",
                     "descendant.pid",
                     "descendant.blocked",
                     "descendant.fragment",
+                    "descendant.pid.tmp",
+                    "descendant.blocked.tmp",
+                    "descendant.fragment.tmp",
                 ] {
                     let _ = std::fs::remove_file(self.root.join(name));
                 }
@@ -589,6 +698,10 @@ mod tests {
                 payload.args(["-e", r#"
                     const fs = require('node:fs');
                     const net = require('node:net');
+                    const publish = (file, data) => {
+                        fs.writeFileSync(file + '.tmp', data);
+                        fs.renameSync(file + '.tmp', file);
+                    };
                     const server = net.createServer(socket => {
                         const expected = Buffer.from('GET /owned-mock-control HTTP/1.1\r\nHost: localhost\r\n\r\n');
                         let request = Buffer.alloc(0);
@@ -596,19 +709,19 @@ mod tests {
                             if (request.length + chunk.length > expected.length) process.exit(79);
                             request = Buffer.concat([request, chunk]);
                             if (request.length < expected.length) {
-                                fs.writeFileSync(process.env.PID_FILE.replace(/\.pid$/, '.fragment'), 'partial');
+                                publish(process.env.PID_FILE.replace(/\.pid$/, '.fragment'), 'partial');
                                 return;
                             }
                             if (!request.equals(expected)) process.exit(79);
                             socket.off('data', receive);
                             socket.write('HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nready', () => {
-                                fs.writeFileSync(process.env.PID_FILE.replace(/\.pid$/, '.blocked'), 'blocked');
+                                publish(process.env.PID_FILE.replace(/\.pid$/, '.blocked'), 'blocked');
                                 while (true) {}
                             });
                         };
                         socket.on('data', receive);
                     });
-                    server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.env.PID_FILE, String(server.address().port)));
+                    server.listen(0, '127.0.0.1', () => publish(process.env.PID_FILE, String(server.address().port)));
                 "#]).env_clear().env("PATH", "/usr/bin:/bin").env("PID_FILE",
                     std::path::Path::new(&std::env::var("ANCHOR_TEST_BARRIER").unwrap()).with_file_name("descendant.pid"));
             }
@@ -633,13 +746,16 @@ mod tests {
                     });
                 }
             }
+            // Execution far beyond every bound the tests wait for, so a
+            // transition deadline the anchor ignored can never pass for one
+            // it enforced.
             let scope = Scope::new(
                 std::env::var("ANCHOR_TEST_START").unwrap().parse().unwrap(),
                 std::env::var("ANCHOR_TEST_PREPARATION")
                     .unwrap()
                     .parse()
                     .unwrap(),
-                8_000,
+                60_000,
                 1_000,
             )
             .unwrap();
@@ -653,7 +769,9 @@ mod tests {
             c.barrier.as_mut().unwrap().read_exact(&mut ready).unwrap();
             assert_eq!(ready, [1]);
             assert!(monotonic_ms() < c.deadline);
-            c.wait_killed();
+            // A blocked spawn must not delay the deadline by more than 10 s.
+            c.wait_killed_by(c.deadline + 10_000);
+            assert_eq!(c.stop_cause(), "preparation deadline");
             assert!(
                 !c.root.join("descendant.pid").exists(),
                 "payload effects must stay behind the native startup gate"
@@ -671,16 +789,12 @@ mod tests {
                 let mut ready = [0];
                 c.barrier.as_mut().unwrap().read_exact(&mut ready).unwrap();
                 assert_eq!(ready, [1]);
-                assert!(
-                    c.deadline - monotonic_ms() > 6_000,
-                    "preparation expiry must not masquerade as EOF enforcement"
-                );
-                let lost_at = monotonic_ms();
                 c.owners[owner].shutdown(std::net::Shutdown::Both).unwrap();
-                c.wait_killed_within(500);
-                assert!(
-                    monotonic_ms() - lost_at < 900,
-                    "EOF must stop before silent-lease expiry"
+                c.wait_killed();
+                assert_eq!(
+                    c.stop_cause(),
+                    "eof",
+                    "EOF, not lease or preparation expiry, must stop the anchor"
                 );
                 assert!(!c.root.join("descendant.pid").exists());
             }
@@ -703,7 +817,10 @@ mod tests {
                 reason.starts_with("anchor did not connect fault barrier:"),
                 "unexpected startup failure: {reason}"
             );
-            assert!(start.elapsed() < Duration::from_millis(1_500));
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "a missing barrier must fail startup, not hang it"
+            );
         }
 
         #[test]
@@ -727,6 +844,7 @@ mod tests {
                 assert_eq!(Control::receive(owner), (9, 1));
             }
             c.wait_killed();
+            assert_eq!(c.stop_cause(), "retired");
         }
 
         #[test]
@@ -742,6 +860,11 @@ mod tests {
                 }
                 c.owners[lost].shutdown(std::net::Shutdown::Both).unwrap();
                 c.wait_killed();
+                assert_eq!(
+                    c.stop_cause(),
+                    "eof",
+                    "owner loss, not its lease, stops the anchor"
+                );
             }
         }
 
@@ -757,6 +880,7 @@ mod tests {
                 assert_eq!(Control::receive(owner), (9, 1));
             }
             c.wait_killed();
+            assert_eq!(c.stop_cause(), "retired");
         }
 
         #[test]
@@ -775,33 +899,38 @@ mod tests {
                 fn getpgid(pid: i32) -> i32;
             }
             assert_eq!(unsafe { getpgid(descendant) }, c.child.id() as i32);
-            let deadline = monotonic_ms() + 400;
+            let deadline = monotonic_ms() + 1_000;
             for owner in &mut c.owners {
                 Control::send(owner, 2, deadline);
                 Control::send(owner, 3, 0);
             }
+            // A death or departure is early only if a clock read after seeing
+            // it is still before the deadline.
             let positive_until = monotonic_ms() + 150;
             while monotonic_ms() < positive_until {
+                let anchor_alive = c.child.try_wait().unwrap().is_none();
+                let descendant_held = unsafe { getpgid(descendant) } == c.child.id() as i32;
+                let seen_at = monotonic_ms();
                 assert!(
-                    c.child.try_wait().unwrap().is_none(),
+                    anchor_alive || seen_at >= deadline,
                     "unintended early anchor termination"
                 );
-                assert_eq!(
-                    unsafe { getpgid(descendant) },
-                    c.child.id() as i32,
+                assert!(
+                    descendant_held || seen_at >= deadline,
                     "descendant must still inhabit the registered group before deadline"
                 );
-                for owner in &mut c.owners {
-                    Control::send(owner, 1, 0);
+                if !anchor_alive || !descendant_held {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(monotonic_ms() < deadline);
-            c.wait_killed();
+            // The anchor's own 60 s execution window ends long after this bound.
+            let died = c.wait_killed_by(deadline + 10_000);
             assert!(
-                monotonic_ms() >= deadline,
+                died >= deadline,
                 "termination must follow the matched transition deadline"
             );
+            assert_eq!(c.stop_cause(), "execution deadline");
             for owner in &mut c.owners {
                 let mut remaining = Vec::new();
                 let _ = owner.read_to_end(&mut remaining);
@@ -819,7 +948,9 @@ mod tests {
                 for owner in &mut c.owners {
                     assert_eq!(Control::receive(owner).0, 7);
                 }
-                let deadline = monotonic_ms() + 500;
+                // Far enough out that the deadline cannot end the anchor before
+                // the rejected frame has been read.
+                let deadline = monotonic_ms() + 20_000;
                 Control::send(
                     &mut c.owners[0],
                     2,
@@ -829,21 +960,24 @@ mod tests {
                         deadline
                     },
                 );
-                Control::send(
-                    &mut c.owners[1],
-                    2,
-                    if fault == "mismatch" {
-                        deadline + 1
-                    } else {
-                        deadline
-                    },
-                );
+                // After a past transition the anchor may already have stopped.
+                let second = if fault == "mismatch" {
+                    deadline + 1
+                } else {
+                    deadline
+                };
+                let _ = c.owners[1].write_all(&[&[2], second.to_le_bytes().as_slice()].concat());
                 if fault == "duplicate" {
                     Control::send(&mut c.owners[0], 2, deadline);
                 }
                 c.wait_killed();
-                assert!(
-                    monotonic_ms() < deadline,
+                assert_eq!(
+                    c.stop_cause(),
+                    if fault == "mismatch" {
+                        "transition rejected"
+                    } else {
+                        "invalid frame"
+                    },
                     "invalid transition must stop promptly, not merely time out"
                 );
             }
@@ -856,10 +990,16 @@ mod tests {
                 assert_eq!(Control::receive(owner).0, 7);
                 assert_eq!(Control::receive(owner), (8, 0));
             }
+            // No heartbeat may land inside the fragment.
+            c.silence(0);
             c.owners[0].write_all(&[1, 0, 0]).unwrap();
             std::thread::sleep(Duration::from_millis(20));
-            assert!(c.child.try_wait().unwrap().is_none());
+            assert!(
+                c.child.try_wait().unwrap().is_none(),
+                "a fragmented frame must not end a clean payload"
+            );
             c.owners[0].write_all(&[0; 6]).unwrap();
+            c.resume(0);
             Control::send(&mut c.owners[0], 3, 0);
             std::thread::sleep(Duration::from_millis(40));
             assert!(
@@ -871,6 +1011,7 @@ mod tests {
                 assert_eq!(Control::receive(owner), (9, 1));
             }
             c.wait_killed();
+            assert_eq!(c.stop_cause(), "retired");
         }
 
         #[test]
@@ -879,9 +1020,15 @@ mod tests {
             for owner in &mut c.owners {
                 assert_eq!(Control::receive(owner).0, 7);
             }
+            c.silence(0);
             c.owners[0].write_all(&[2, 0, 0]).unwrap();
             c.owners[0].shutdown(std::net::Shutdown::Write).unwrap();
             c.wait_killed();
+            assert_eq!(
+                c.stop_cause(),
+                "eof",
+                "a partial frame must never be applied"
+            );
         }
 
         #[test]
@@ -890,11 +1037,13 @@ mod tests {
             for owner in &mut c.owners {
                 assert_eq!(Control::receive(owner).0, 7);
             }
-            let execution_deadline = monotonic_ms() + 4_000;
+            // Inside the anchor's 60 s execution window and far beyond both the
+            // preparation deadline and the bound below.
+            let execution_deadline = monotonic_ms() + 50_000;
             Control::send(&mut c.owners[0], 2, execution_deadline);
-            c.wait_killed();
-            assert!(monotonic_ms() >= c.deadline);
-            assert!(monotonic_ms() < execution_deadline);
+            let died = c.wait_killed_by(c.deadline + 10_000);
+            assert!(died >= c.deadline);
+            assert_eq!(c.stop_cause(), "preparation deadline");
         }
 
         #[test]
@@ -904,20 +1053,15 @@ mod tests {
                 for owner in &mut c.owners {
                     assert_eq!(Control::receive(owner).0, 7);
                 }
-                let start = monotonic_ms();
-                while c.child.try_wait().unwrap().is_none() && monotonic_ms() - start < 1_300 {
-                    let _ = c.owners[1 - silent].write_all(&[1, 0, 0, 0, 0, 0, 0, 0, 0]);
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                // The other owner keeps heartbeating, and an open channel is not
+                // liveness: the silent owner's lease must stop the anchor.
+                let lease = c.silence(silent);
+                let died = c.wait_killed_by(lease + 10_000);
                 assert!(
-                    c.child.try_wait().unwrap().is_some(),
-                    "an open channel is not liveness"
-                );
-                assert!(
-                    monotonic_ms() - start >= 900,
+                    died >= lease,
                     "unintended early termination is not lease enforcement"
                 );
-                c.wait_killed();
+                assert_eq!(c.stop_cause(), "lease");
             }
         }
 
@@ -937,7 +1081,7 @@ mod tests {
                 fn getpgid(pid: i32) -> i32;
             }
             assert_eq!(unsafe { getpgid(payload_id as i32) }, c.child.id() as i32);
-            let until = Instant::now() + Duration::from_millis(500);
+            let until = Instant::now() + Duration::from_secs(20);
             let port_file = c.root.join("descendant.pid");
             while !port_file.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
@@ -952,15 +1096,15 @@ mod tests {
                 .unwrap();
             let mut wire = std::net::TcpStream::connect_timeout(
                 &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-                Duration::from_millis(200),
+                Duration::from_secs(10),
             )
             .unwrap();
-            wire.set_read_timeout(Some(Duration::from_millis(300)))
+            wire.set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             wire.write_all(b"GET /owned-mock-control HTTP/1.1\r\n")
                 .unwrap();
             let fragment = port_file.with_extension("fragment");
-            let until = Instant::now() + Duration::from_millis(200);
+            let until = Instant::now() + Duration::from_secs(10);
             while !fragment.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -975,25 +1119,31 @@ mod tests {
             wire.read_exact(&mut bytes).unwrap();
             assert_eq!(bytes, response);
             let blocked = port_file.with_extension("blocked");
-            let until = Instant::now() + Duration::from_millis(200);
+            let until = Instant::now() + Duration::from_secs(10);
             while !blocked.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(std::fs::read_to_string(blocked).unwrap(), "blocked");
-            let deadline = monotonic_ms() + 300;
+            let deadline = monotonic_ms() + 1_000;
             for owner in &mut c.owners {
                 Control::send(owner, 2, deadline);
             }
             let positive_until = monotonic_ms() + 100;
             while monotonic_ms() < positive_until {
-                assert!(c.child.try_wait().unwrap().is_none());
-                for owner in &mut c.owners {
-                    Control::send(owner, 1, 0);
+                let alive = c.child.try_wait().unwrap().is_none();
+                assert!(
+                    alive || monotonic_ms() >= deadline,
+                    "the blocked payload must survive until the deadline"
+                );
+                if !alive {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            c.wait_killed();
-            assert!(monotonic_ms() >= deadline);
+            // The anchor's own 60 s execution window ends long after this bound.
+            let died = c.wait_killed_by(deadline + 10_000);
+            assert!(died >= deadline);
+            assert_eq!(c.stop_cause(), "execution deadline");
             eprintln!("blocked Node payload={payload_id} anchor/group={} observed HTTP 200 ready before absolute deadline={deadline}; SIGKILL, reaped anchor and ESRCH confirmed", c.child.id());
         }
     }

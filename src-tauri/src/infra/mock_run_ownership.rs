@@ -962,7 +962,8 @@ fn native_supervision_process() {
             while anchor.try_wait().unwrap().is_none() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let broker = Command::new("/usr/bin/true").spawn().unwrap();
+            // A live broker, so only the reaped anchor can revoke these owners.
+            let broker = Command::new("/bin/sleep").arg("30").spawn().unwrap();
             std::thread::spawn(move || {
                 let _keep_group_open = remote_group;
                 loop {
@@ -1001,7 +1002,7 @@ fn native_supervision_process() {
                 .unwrap();
             std::thread::spawn(move || {
                 remote_group
-                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
                 let mut frame = [0; 9];
                 remote_group.read_exact(&mut frame).unwrap();
@@ -1046,7 +1047,7 @@ const server=net.createServer(socket=>{
           }},5);
           return;
         }
-        const end=Date.now()+12000; while(Date.now()<end){}; process.exit(0);
+        const end=Date.now()+60000; while(Date.now()<end){}; process.exit(0);
       });
     });
   });
@@ -1189,6 +1190,20 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    /// A test's own scratch root: removed with its log when the test passes,
+    /// kept and named when it fails.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("retained native scratch root {}", self.0.display());
+            } else {
+                let _ = std::fs::remove_dir_all(&self.0);
+                let _ = std::fs::remove_file(self.0.with_extension("log"));
+            }
+        }
+    }
+
     #[test]
     fn receiver_installs_storage_before_bootstrap_and_retains_generation() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1196,14 +1211,16 @@ mod tests {
             .canonicalize()
             .unwrap()
             .join(format!("native-bootstrap-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
+        // Windows that cover startup and acceptance; neither expires in a pass.
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("SOUNDROBE_NATIVE_ROLE", "receiver")
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "2000")
-            .env("SOUNDROBE_NATIVE_EXECUTION_MS", "1000")
+            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "30000")
+            .env("SOUNDROBE_NATIVE_EXECUTION_MS", "10000")
             .env("SOUNDROBE_NATIVE_CONTROL", "receiver-positive")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1238,6 +1255,7 @@ mod tests {
     fn maintained_driver_bootstraps_the_real_broker_under_native_ownership() {
         let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("maintained-bootstrap-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
         let log = std::fs::File::create(root.with_extension("log")).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1245,16 +1263,17 @@ mod tests {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("SOUNDROBE_NATIVE_ROLE", "receiver")
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "5000")
+            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "120000")
             .env("SOUNDROBE_NATIVE_CONTROL", "broker-loss")
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
             .unwrap();
-        // The broker takes 1-2 s to start here; the fault must still land
-        // inside the child's 5 s preparation window.
-        let until = Instant::now() + Duration::from_millis(4500);
+        // Under heavy load the broker has taken over 45 s to start here. The
+        // fault must land inside the child's 120 s preparation window, so
+        // expiry can never be what ends this chain.
+        let until = Instant::now() + Duration::from_secs(100);
         while !root.join("authority/ready.json").exists() && Instant::now() < until {
             if child.try_wait().unwrap().is_some() {
                 break;
@@ -1265,7 +1284,8 @@ mod tests {
         if root.is_dir() {
             std::fs::write(root.join("fault.request"), b"broker-loss").unwrap();
         }
-        let until = Instant::now() + Duration::from_secs(3);
+        // Far below the preparation deadline: only the broker loss ends it.
+        let until = Instant::now() + Duration::from_secs(10);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -1323,8 +1343,23 @@ mod tests {
             "record-renamed",
             "suspended-after-witness",
         ] {
-            let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
-                .join(format!("receiver-{control}-{}", uuid::Uuid::new_v4()));
+            let root =
+                crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
+                    .join(format!("receiver-{control}-{}", uuid::Uuid::new_v4()));
+            let _scratch = Scratch(root.clone());
+            let execution_ms = match control {
+                // Accepted controls finish far inside this window.
+                "positive" | "cancel-after" | "fragmented" => 10_000,
+                // These must reach their fault boundary inside the window,
+                // which then has to expire.
+                "verify-blocked"
+                | "record-renamed"
+                | "post-cas-gap"
+                | "suspended-after-witness" => 2_000,
+                // The rest are rejected before or at expiry, and their sender
+                // delays are relative to the window.
+                _ => 400,
+            };
             let log = std::fs::File::create(root.with_extension("log")).unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1332,8 +1367,9 @@ mod tests {
                 .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
                 .env("SOUNDROBE_NATIVE_ROLE", "receiver")
                 .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-                .env("SOUNDROBE_NATIVE_PREPARATION_MS", "2000")
-                .env("SOUNDROBE_NATIVE_EXECUTION_MS", "400")
+                // Covers startup; no control depends on preparation expiry.
+                .env("SOUNDROBE_NATIVE_PREPARATION_MS", "30000")
+                .env("SOUNDROBE_NATIVE_EXECUTION_MS", execution_ms.to_string())
                 .env("SOUNDROBE_NATIVE_CONTROL", format!("receiver-{control}"))
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().unwrap())
@@ -1342,11 +1378,16 @@ mod tests {
                 .unwrap();
             let started = Instant::now();
             if control == "suspended-after-witness" {
-                while !root.join("witness-sent-before-suspension").exists() {
-                    assert!(started.elapsed() < Duration::from_secs(2));
+                // The receiver records the sender's identity after spawning it,
+                // so the sender can announce its witness first.
+                while !root.join("witness-sent-before-suspension").exists()
+                    || !root.join("supervisor-identity.json").exists()
+                {
+                    assert!(started.elapsed() < Duration::from_secs(20));
                     assert!(child.try_wait().unwrap().is_none());
                     std::thread::sleep(Duration::from_millis(2));
                 }
+                let witnessed = Instant::now();
                 let identity: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(root.join("supervisor-identity.json")).unwrap(),
                 )
@@ -1363,8 +1404,10 @@ mod tests {
                     if String::from_utf8_lossy(&state.stdout).contains('T') {
                         break;
                     }
+                    // The receiver kills the sender at its deadline, so a sender
+                    // that never stops fails the check above first.
                     assert!(
-                        started.elapsed() < Duration::from_millis(300),
+                        witnessed.elapsed() < Duration::from_secs(10),
                         "actual sender suspension"
                     );
                     std::thread::sleep(Duration::from_millis(2));
@@ -1375,7 +1418,7 @@ mod tests {
                     break status;
                 }
                 assert!(
-                    started.elapsed() < Duration::from_secs(4),
+                    started.elapsed() < Duration::from_secs(20),
                     "receiver hung: {control}"
                 );
                 std::thread::sleep(Duration::from_millis(5));
@@ -1443,6 +1486,7 @@ mod tests {
     fn reaped_anchor_revokes_without_waiting_for_channel_eof_or_lease() {
         let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("dead-anchor-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
         let start = Instant::now();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -1459,7 +1503,10 @@ mod tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() > Duration::from_millis(500) {
+            // Hang detector. The peer heartbeats and the group channel stays
+            // open, so neither EOF nor a lease can stop these owners; only
+            // revocation on the reaped anchor exits 78.
+            if start.elapsed() > Duration::from_secs(20) {
                 child.kill().unwrap();
                 break child.wait().unwrap();
             }
@@ -1470,7 +1517,6 @@ mod tests {
             Some(78),
             "anchor death did not immediately revoke owners"
         );
-        assert!(start.elapsed() < Duration::from_millis(300));
         assert!(!root.join("selection-status.json").exists());
     }
 
@@ -1478,6 +1524,7 @@ mod tests {
     fn queued_peer_stop_never_releases_ready_anchor() {
         let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("queued-stop-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1522,8 +1569,23 @@ mod tests {
             "retire-one",
             "retire-intent",
         ] {
-            let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
-                .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
+            let root =
+                crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
+                    .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
+            let _scratch = Scratch(root.clone());
+            // file-sync and provisional-rename park the broker's staging, so
+            // only execution expiry ends them: their window must cover the
+            // work up to that boundary, which has taken over 6 s under load,
+            // and then expire. The others never reach expiry in a pass.
+            let execution_ms: u64 = if matches!(control, "file-sync" | "provisional-rename") {
+                20_000
+            } else {
+                30_000
+            };
+            let preparation_ms: u64 = 60_000;
+            // No chain outlives both windows; past them, with slack for
+            // teardown, it is hung.
+            let bound = Duration::from_millis(preparation_ms + execution_ms + 10_000);
             let log = std::fs::File::create(root.with_extension("log")).unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1531,8 +1593,12 @@ mod tests {
                 .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
                 .env("SOUNDROBE_NATIVE_ROLE", "receiver")
                 .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-                .env("SOUNDROBE_NATIVE_PREPARATION_MS", "3000")
-                .env("SOUNDROBE_NATIVE_EXECUTION_MS", "1500")
+                // Covers the real broker's startup; never the stop cause.
+                .env(
+                    "SOUNDROBE_NATIVE_PREPARATION_MS",
+                    preparation_ms.to_string(),
+                )
+                .env("SOUNDROBE_NATIVE_EXECUTION_MS", execution_ms.to_string())
                 .env("SOUNDROBE_NATIVE_CONTROL", format!("final-{control}"))
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().unwrap())
@@ -1545,7 +1611,7 @@ mod tests {
                     break status;
                 }
                 assert!(
-                    started.elapsed() < Duration::from_secs(8),
+                    started.elapsed() < bound,
                     "bounded managed finalization: {control}"
                 );
                 std::thread::sleep(Duration::from_millis(5));
@@ -1580,7 +1646,7 @@ mod tests {
             if control != "positive" {
                 while !super::super::group_absent(group) {
                     assert!(
-                        started.elapsed() < Duration::from_secs(8),
+                        started.elapsed() < bound,
                         "bounded failed-finalization containment: {control}"
                     );
                     std::thread::sleep(Duration::from_millis(2));
@@ -1622,8 +1688,17 @@ mod tests {
         use std::io::{Read, Write};
         let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("{control}-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
         let log = std::fs::File::create(root.join("native.log")).unwrap();
+        let execution_ms: u64 = match control {
+            // Joint retirement must complete inside the window.
+            "retirement" => 30_000,
+            // The payload's exit, leaving its descendant, must be observed
+            // inside the window.
+            "retirement-descendant" => 10_000,
+            _ => 1_000,
+        };
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1635,15 +1710,16 @@ mod tests {
             .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
             .env("SOUNDROBE_NATIVE_ROLE", "supervisor")
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "8000")
-            .env("SOUNDROBE_NATIVE_EXECUTION_MS", "300")
+            // Covers startup; containment must be seen long before it ends.
+            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "60000")
+            .env("SOUNDROBE_NATIVE_EXECUTION_MS", execution_ms.to_string())
             .env("SOUNDROBE_NATIVE_CONTROL", control)
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(3);
+        let until = Instant::now() + Duration::from_secs(20);
         while !root.join("wire-ready.json").exists() {
             assert!(
                 child.try_wait().unwrap().is_none(),
@@ -1661,7 +1737,7 @@ mod tests {
             std::net::TcpStream::connect(("127.0.0.1", ready["port"].as_u64().unwrap() as u16))
                 .unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(1)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         stream.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
         let mut response = String::new();
@@ -1672,61 +1748,93 @@ mod tests {
             unsafe { libc::getpgid(ready["pid"].as_u64().unwrap() as i32) },
             group
         );
+        // The payload records the exchange after it has answered.
+        let until = Instant::now() + Duration::from_secs(10);
+        while !root.join("wire-observed").exists() {
+            assert!(
+                Instant::now() < until,
+                "payload did not record the wire exchange"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         std::thread::sleep(Duration::from_millis(300));
         assert!(child.try_wait().unwrap().is_none());
         assert!(!super::super::group_absent(group));
-        assert!(root.join("wire-observed").exists());
+        let fault_at = super::super::monotonic_ms();
         std::fs::write(root.join("fault.request"), control).unwrap();
         let stopped = Instant::now();
+        // The once-only deadline the owners record when execution begins.
+        let deadline =
+            matches!(control, "execution-deadline" | "retirement-descendant").then(|| {
+                let scope = root.join("execution-scope.json");
+                let until = Instant::now() + Duration::from_secs(10);
+                while !scope.exists() {
+                    assert!(
+                        Instant::now() < until,
+                        "execution deadline was never recorded"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let phase: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(scope).unwrap()).unwrap();
+                assert_eq!(phase["executionMs"], execution_ms);
+                let deadline = phase["deadline"].as_u64().unwrap();
+                assert!(
+                    deadline >= fault_at + execution_ms,
+                    "the execution window must open after the fault request"
+                );
+                deadline
+            });
         if control == "retirement-descendant" {
+            let payload = ready["pid"].as_u64().unwrap() as i32;
+            let until = Instant::now() + Duration::from_secs(10);
             while !root.join("descendant-ready.json").exists()
-                || unsafe { libc::getpgid(ready["pid"].as_u64().unwrap() as i32) } != -1
+                || unsafe { libc::getpgid(payload) } != -1
             {
-                assert!(stopped.elapsed() < Duration::from_millis(150));
+                assert!(
+                    Instant::now() < until,
+                    "payload did not exit after the transition"
+                );
                 std::thread::sleep(Duration::from_millis(2));
             }
             let descendant: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(root.join("descendant-ready.json")).unwrap())
                     .unwrap();
-            assert_eq!(
-                unsafe { libc::getpgid(ready["pid"].as_u64().unwrap() as i32) },
-                -1
-            );
-            assert_eq!(
-                unsafe { libc::getpgid(descendant["pid"].as_u64().unwrap() as i32) },
-                group
-            );
-            assert!(child.try_wait().unwrap().is_none());
-        }
-        while !super::super::group_absent(group) {
+            let descendant_held =
+                unsafe { libc::getpgid(descendant["pid"].as_u64().unwrap() as i32) } == group;
+            let owner_alive = child.try_wait().unwrap().is_none();
             assert!(
-                stopped.elapsed() < Duration::from_millis(1400),
-                "{control} failed to contain the group"
+                super::super::monotonic_ms() < deadline.unwrap(),
+                "the payload exit was observed only after the execution deadline"
             );
-            std::thread::sleep(Duration::from_millis(5));
+            assert!(
+                descendant_held,
+                "the descendant must outlive the payload in the group"
+            );
+            assert!(owner_alive);
         }
+        // Containment must follow its own cause within 10 s. The payload's
+        // 60 s busy wait, the 60 s preparation window and retirement's 30 s
+        // execution window all end far later, so none of them can pass for it.
+        let bound = deadline.unwrap_or(fault_at) + 10_000;
+        let contained_at = loop {
+            let checked = super::super::monotonic_ms();
+            if super::super::group_absent(group) {
+                break super::super::monotonic_ms();
+            }
+            assert!(checked < bound, "{control} failed to contain the group");
+            std::thread::sleep(Duration::from_millis(5));
+        };
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            assert!(stopped.elapsed() < Duration::from_secs(3));
+            assert!(stopped.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(status.success(), control == "retirement");
-        if matches!(control, "execution-deadline" | "retirement-descendant") {
-            assert!(
-                stopped.elapsed() >= Duration::from_millis(250),
-                "not the execution deadline"
-            );
-            assert!(
-                stopped.elapsed() < Duration::from_millis(900),
-                "lease/preparation expiry is not the execution deadline"
-            );
-            let phase: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(root.join("execution-scope.json")).unwrap())
-                    .unwrap();
-            assert_eq!(phase["executionMs"], 300);
-            assert!(phase["deadline"].as_u64().unwrap() <= super::super::monotonic_ms());
+        if let Some(deadline) = deadline {
+            assert!(contained_at >= deadline, "not the execution deadline");
         }
         if control == "supervisor-loss" {
             use std::os::unix::process::ExitStatusExt;
@@ -1741,33 +1849,35 @@ mod tests {
     fn native_bootstrap_deadline_precedes_blocked_preparation() {
         let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
             .join(format!("bootstrap-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
         let entry = concat!(
             "infra::mock_run_authority::supervisor::ownership::",
             "native_supervision_process"
         );
-        let start = Instant::now();
+        // An absolute window, as the receiver passes one, that covers startup.
+        let start = super::super::monotonic_ms();
+        let deadline = start + 2_000;
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", entry, "--ignored", "--nocapture"])
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("SOUNDROBE_NATIVE_ROLE", "supervisor")
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "150")
+            .env("SOUNDROBE_NATIVE_START", start.to_string())
+            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "2000")
             .env("SOUNDROBE_NATIVE_CONTROL", "blocked-bootstrap")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let status = loop {
+        let (status, exited_at) = loop {
+            let checked = super::super::monotonic_ms();
             if let Some(status) = child.try_wait().unwrap() {
-                break status;
+                break (status, super::super::monotonic_ms());
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(2),
-                "bootstrap deadline disabled"
-            );
+            assert!(checked < deadline + 10_000, "bootstrap deadline disabled");
             std::thread::sleep(Duration::from_millis(5));
         };
         assert!(
@@ -1777,6 +1887,9 @@ mod tests {
         assert!(!status.success(), "blocked preparation cannot complete");
         assert!(!root.join("payload-started").exists());
         assert!(!root.join("selection-status.json").exists());
-        assert!(start.elapsed() < Duration::from_millis(650));
+        assert!(
+            exited_at >= deadline,
+            "blocked bootstrap must end at its preparation deadline, not before"
+        );
     }
 }

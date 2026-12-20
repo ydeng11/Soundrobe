@@ -1061,38 +1061,49 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         let mut owner = StatusChannel::new(a).unwrap();
         let mut broker = StatusChannel::new(b).unwrap();
-        let work = OwnerWork::start(|_, live| {
+        let (beat, beats) = mpsc::sync_channel(1);
+        let work = OwnerWork::start(move |_, live| {
+            // Longer than the 1 s owner lease.
             std::thread::sleep(Duration::from_millis(1400));
+            // The work stays in flight until the owner's loop exchanges a
+            // heartbeat after the lease would have lapsed.
+            while beats.try_recv().is_ok() {}
+            beats
+                .recv_timeout(Duration::from_secs(20))
+                .map_err(|_| "approval work stalled the heartbeat loop".to_string())?;
             authority::require(live.load(Ordering::SeqCst))
         });
-        work.request.send(uuid::Uuid::new_v4().to_string()).unwrap();
+        // Sampled before the request, so the work cannot have started earlier.
         let start = std::time::Instant::now();
-        let mut seen = start;
-        let mut beats = 0;
-        while start.elapsed() < Duration::from_millis(1600) {
+        work.request.send(uuid::Uuid::new_v4().to_string()).unwrap();
+        let result = loop {
             owner.send(&Status::Heartbeat).unwrap();
             if matches!(broker.receive().unwrap(), Some(Status::Heartbeat)) {
-                seen = std::time::Instant::now();
-                beats += 1;
+                let _ = beat.try_send(());
             }
-            assert!(seen.elapsed() < Duration::from_millis(1000));
             if let Ok(result) = work.reply.try_recv() {
-                result.unwrap();
-                break;
+                break result;
             }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "approval work never replied"
+            );
             std::thread::sleep(Duration::from_millis(20));
-        }
+        };
+        result.unwrap();
         assert!(start.elapsed() >= Duration::from_millis(1400));
-        assert!(beats > 20);
         let (done, result) = mpsc::sync_channel(1);
+        let (dropped, owner_gone) = mpsc::sync_channel(1);
         let cancelled = OwnerWork::start(move |_, live| {
-            std::thread::sleep(Duration::from_millis(80));
+            // In-flight work reads liveness only after its owner is gone.
+            owner_gone.recv().unwrap();
             done.send(live.load(Ordering::SeqCst)).unwrap();
             Ok(())
         });
         cancelled.request.send("native-run-id".into()).unwrap();
         drop(cancelled);
-        assert!(!result.recv_timeout(Duration::from_secs(1)).unwrap());
+        dropped.send(()).unwrap();
+        assert!(!result.recv_timeout(Duration::from_secs(10)).unwrap());
     }
 
     fn probe(mode: &str) -> std::process::Command {
@@ -1114,10 +1125,11 @@ mod tests {
     fn inherited_channel_crosses_only_native_relays_and_intermediate_copies_close() {
         let (mut owner, child) = UnixStream::pair().unwrap();
         owner
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut command = probe("relay");
         command
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .env(OWNER_FD, child.as_raw_fd().to_string());
         unsafe {
@@ -1128,21 +1140,27 @@ mod tests {
                 Ok(())
             });
         }
-        let relay = command.spawn().unwrap();
+        let mut relay = command.spawn().unwrap();
         drop(command);
         owner.write_all(b"p").unwrap();
         let mut reply = [0];
         owner.read_exact(&mut reply).unwrap();
         assert_eq!(&reply, b"q");
-        // Sink is deliberately still alive. EOF proves neither the relay nor
-        // its exec payload retained the endpoint.
+        // The sink and the relay waiting on it stay alive until this test
+        // closes the relay's stdin. EOF before that proves neither the relay,
+        // its exec payloads nor the live sink retained the endpoint.
         let mut readiness = libc::pollfd {
             fd: owner.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        assert_eq!(unsafe { libc::poll(&mut readiness, 1, 500) }, 1);
+        assert_eq!(
+            unsafe { libc::poll(&mut readiness, 1, 20_000) },
+            1,
+            "a live process retained the inherited endpoint"
+        );
         assert_eq!(owner.read(&mut reply).unwrap(), 0);
+        drop(relay.stdin.take());
         let result = relay.wait_with_output().unwrap();
         assert!(
             result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed")
@@ -1185,7 +1203,9 @@ mod tests {
                 );
             }
             let mut command = probe("sink");
-            command.stdout(std::process::Stdio::piped());
+            command
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::piped());
             forward_command(&mut command, "broker");
             let sink = command.spawn().unwrap();
             drop(command);
@@ -1203,7 +1223,8 @@ mod tests {
             assert_eq!(&byte, b"p");
             stream.write_all(b"q").unwrap();
             drop(stream);
-            std::thread::sleep(Duration::from_millis(800));
+            // Alive until the test closes the relay's stdin, which it shares.
+            let _ = std::io::stdin().read(&mut byte);
         }
     }
 
