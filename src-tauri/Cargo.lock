@@ -4140,6 +4140,7 @@ dependencies = [
  "memchr",
  "ogg_pager",
  "opencc-fmmseg",
+ "percent-encoding",
  "regex",
  "reqwest 0.12.28",
  "ring",

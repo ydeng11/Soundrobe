@@ -442,6 +442,11 @@ that moment, including its disc folders. A save to that album is refused with
 is written. If the run reaches an album while a save is writing to it, the run
 waits for the save to finish and then reads the saved tags.
 
+Every other change waits for the run to end: settings, deleting from the
+library, Monitoring actions such as setting an album artist or moving folders,
+and assistant commands. They are refused with "another auto-tag operation is
+already running; try again when it finishes".
+
 ### Observing it
 
 `~/.soundrobe/background-tagging.json` holds the settings and last 50 runs, while

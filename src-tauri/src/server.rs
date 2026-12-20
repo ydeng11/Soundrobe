@@ -3095,7 +3095,12 @@ fn start_auto_tag_task(
 ) -> Response {
     let token = match state.operations.try_start(OperationKind::AutoTag) {
         Ok(token) => token,
-        Err(_) => return error_response(StatusCode::CONFLICT, "another operation is busy"),
+        Err(busy) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                format!("{busy}; try again when it finishes"),
+            )
+        }
     };
     match state
         .worker
@@ -4997,6 +5002,10 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
 }
 
 fn request_operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
+    // Match the command as the route's extractor decodes it: the browser
+    // sends `track%3Awrite`.
+    let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    let path = path.as_ref();
     if path == "/api/v1/commands/album:auto-tag" {
         // This command returns a task ID before its spawned work completes.
         // Its future handler must retain an explicit OperationToken instead
@@ -5029,8 +5038,11 @@ async fn enforce_web_security(
     let _operation_guard = match request_operation_kind(request.method(), path) {
         Some(kind) => match state.operations.try_acquire(kind) {
             Ok(guard) => Some(guard),
-            Err(_) => {
-                return error_response(StatusCode::CONFLICT, "another operation is busy");
+            Err(busy) => {
+                return error_response(
+                    StatusCode::CONFLICT,
+                    format!("{busy}; try again when it finishes"),
+                );
             }
         },
         None => None,
@@ -8015,7 +8027,7 @@ mod tests {
         assert_json_error(
             response,
             StatusCode::CONFLICT,
-            r#"{"error":"another operation is busy"}"#,
+            r#"{"error":"another auto-tag operation is already running; try again when it finishes"}"#,
         )
         .await;
     }
@@ -10801,6 +10813,59 @@ mod tests {
         assert_eq!(
             title_of(&live.join("01.mp3")).as_deref(),
             Some("Saved during a run")
+        );
+        fs::remove_dir_all(&config.data_dir).unwrap();
+    }
+
+    // The browser sends `track%3Awrite`, not `track:write`. Matched on the
+    // raw path, no browser command ever took the operation slot, so a
+    // monitoring or settings change ran beside a tagging run unchecked.
+    #[tokio::test]
+    async fn the_operation_slot_applies_to_commands_as_the_browser_spells_them() {
+        let (config, state, app, live, _discs) = library_with_two_albums("encoded-slot").await;
+        let cookie = signed_in(app.clone()).await;
+        let track = live.join("01.mp3").to_string_lossy().into_owned();
+        {
+            let _run = state
+                .operations
+                .try_acquire(OperationKind::AutoTag)
+                .unwrap();
+            let (status, body) = post_command(
+                app.clone(),
+                cookie.clone(),
+                "config:set",
+                json!({"key": "llmModel", "value": "during-a-run"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            // Named, so someone changing a setting knows what to wait for.
+            assert_eq!(
+                body["error"],
+                json!("another auto-tag operation is already running; try again when it finishes")
+            );
+            let (status, body) = post_command(
+                app.clone(),
+                cookie.clone(),
+                "track:write",
+                json!({"path": track, "fields": {"title": "Beside the run"}}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        {
+            let _audit = state.operations.try_acquire(OperationKind::Audit).unwrap();
+            let (status, body) = post_command(
+                app.clone(),
+                cookie.clone(),
+                "track:write",
+                json!({"path": track, "fields": {"title": "During an audit"}}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        }
+        assert_eq!(
+            title_of(&live.join("01.mp3")).as_deref(),
+            Some("Beside the run")
         );
         fs::remove_dir_all(&config.data_dir).unwrap();
     }

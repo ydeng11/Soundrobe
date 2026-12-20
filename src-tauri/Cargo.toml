@@ -74,6 +74,7 @@ subtle = { version = "2", optional = true }
 tokio-util = { version = "0.7", optional = true }
 futures-util = { version = "0.3", optional = true }
 url = { version = "2", optional = true }
+percent-encoding = { version = "2.3.2", optional = true }
 tauri-plugin-wdio = { version = "1", optional = true }
 tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 html-escape = "0.2"
@@ -109,7 +110,7 @@ desktop = [
   "dep:tauri-plugin-clipboard-manager",
   "dep:tauri-plugin-updater",
 ]
-server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:tokio-util", "dep:futures-util", "dep:url"]
+server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:tokio-util", "dep:futures-util", "dep:url", "dep:percent-encoding"]
 wdio = ["desktop", "dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
 
 # Keep native test executables within the offline owner's 512 MiB source bound.

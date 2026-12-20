@@ -158,6 +158,7 @@ describe("package scripts", () => {
       "dep:tokio-util",
       "dep:futures-util",
       "dep:url",
+      "dep:percent-encoding",
     ]);
     expect(cargoToml).toMatch(/^name = "soundrobe-server"$/m);
     expect(cargoToml).toMatch(/^required-features = \["server"\]$/m);
