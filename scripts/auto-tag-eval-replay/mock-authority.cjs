@@ -193,7 +193,7 @@ async function start(binary, output, membership, bindings, fault, supervision) {
       clearInterval(poll); clearTimeout(timer);
       if (error) reject(error); else resolve(value);
     };
-    exited?.then(() => { if (!fs.existsSync(ready)) finish(Error('mock broker exited before readiness')); });
+    exited?.then(() => { if (!fs.existsSync(ready)) finish(Error('mock broker exited before readiness')); }, finish);
     check();
   }).catch(failStartup);
   if (descriptor?.mode !== 'durable_mock_only') failStartup(Error('mock broker mode mismatch'));

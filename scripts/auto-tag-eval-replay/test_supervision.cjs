@@ -1575,3 +1575,18 @@ test('a mock broker whose startup fails is stopped instead of left running', asy
     }
   }
 });
+
+test('a mock broker that cannot be spawned rejects startup with the spawn error', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { start } = require('./mock-authority.cjs');
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-authority-unspawnable-'));
+  const missing = path.join(output, 'missing-broker');
+  const timers = () => process.getActiveResourcesInfo().filter(resource => resource === 'Timeout').length;
+  try {
+    const before = timers();
+    await assert.rejects(start(missing, output, [], {}, null, false), { code: 'ENOENT', syscall: `spawn ${missing}` });
+    assert.ok(timers() <= before, 'a failed spawn left the readiness poll or deadline running');
+  } finally {
+    fs.rmSync(output, { recursive: true });
+  }
+});
