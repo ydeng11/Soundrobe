@@ -95,6 +95,7 @@ mod mac {
     extern "C" {
         fn getpgrp() -> i32;
         fn kill(pid: i32, signal: i32) -> i32;
+        fn raise(signal: i32) -> i32;
         fn clock_gettime(clock: u32, output: *mut i64) -> i32;
         fn fcntl(fd: i32, command: i32, ...) -> i32;
         fn read(fd: i32, data: *mut u8, size: usize) -> isize;
@@ -149,6 +150,11 @@ mod mac {
             && unsafe { getpgrp() } == group
             && unsafe { kill(-group, 9) } == 0
         {
+            // The group signal reaches this process through a thread XNU picks,
+            // which under load can run after the fallback below. Aimed at this
+            // thread, SIGKILL ends the process before this thread runs on.
+            unsafe { raise(9) };
+            let _ = writeln!(std::io::stderr(), "anchor outlived its own SIGKILL");
             // Do not race the pending group signal with an ordinary exit.
             // If it does not arrive, report unknown rather than success.
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -612,6 +618,14 @@ mod tests {
                     let sampled = monotonic_ms();
                     if let Some(status) = self.child.try_wait().unwrap() {
                         assert_eq!(status.signal(), Some(9), "anchor status: {status}");
+                        // Owners read any other exit as containment unknown, so
+                        // the anchor's own SIGKILL must not depend on scheduling.
+                        assert!(
+                            !std::fs::read_to_string(self.root.join("anchor.log"))
+                                .unwrap()
+                                .contains("outlived its own SIGKILL"),
+                            "the anchor ran on after its own SIGKILL"
+                        );
                         break monotonic_ms();
                     }
                     assert!(sampled < limit, "native anchor failed to terminate");
