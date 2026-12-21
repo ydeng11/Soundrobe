@@ -1206,8 +1206,10 @@ mod tests {
 
     #[test]
     fn receiver_installs_storage_before_bootstrap_and_retains_generation() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.amp/in/artifacts/bounded-storage-20261112")
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../.amp/in/artifacts/bounded-storage-20261112");
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base
             .canonicalize()
             .unwrap()
             .join(format!("native-bootstrap-{}", uuid::Uuid::new_v4()));
