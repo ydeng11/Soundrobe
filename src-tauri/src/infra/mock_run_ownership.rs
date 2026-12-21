@@ -390,13 +390,13 @@ fn owner_loop(
     let mut broker_exited = false;
     let mut turn_started = monotonic_ms();
     loop {
-        let now = monotonic_ms();
-        let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
+        let mut now = monotonic_ms();
         if children.is_some() && monitor.control == "final-stalled-supervisor" {
-            // Frames that arrive now are read after this turn's clock reading,
-            // as when a loaded machine deschedules the supervisor here.
-            std::thread::sleep(Duration::from_millis(20));
+            // As if a loaded machine descheduled the supervisor for 100 ms right
+            // after this reading, so frames sent in that time are stamped after it.
+            now = now.saturating_sub(100);
         }
+        let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
         if let Some(owned) = &mut children {
             if !broker_exited {
                 match owned.broker.try_wait() {
