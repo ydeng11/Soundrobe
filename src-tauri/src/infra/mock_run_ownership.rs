@@ -392,6 +392,11 @@ fn owner_loop(
     loop {
         let now = monotonic_ms();
         let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
+        if children.is_some() && monitor.control == "final-stalled-supervisor" {
+            // Frames that arrive now are read after this turn's clock reading,
+            // as when a loaded machine deschedules the supervisor here.
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if let Some(owned) = &mut children {
             if !broker_exited {
                 match owned.broker.try_wait() {
@@ -1687,6 +1692,7 @@ mod tests {
     fn managed_finalization_requires_staging_retirement_and_timely_acceptance() {
         for control in [
             "positive",
+            "stalled-supervisor",
             "file-sync",
             "provisional-rename",
             "retire-one",
@@ -1696,6 +1702,7 @@ mod tests {
                 crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                     .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
             let _scratch = Scratch(root.clone());
+            let positive = matches!(control, "positive" | "stalled-supervisor");
             let parks_staging = matches!(control, "file-sync" | "provisional-rename");
             let execution_ms: u64 = if parks_staging { 20_000 } else { 30_000 };
             let preparation_ms: u64 = 60_000;
@@ -1735,15 +1742,12 @@ mod tests {
             );
             assert_eq!(
                 status.success(),
-                control == "positive",
+                positive,
                 "managed finalization: {control}; {}",
                 root.with_extension("log").display()
             );
-            assert_eq!(
-                root.join("receiver-outcome.json").is_file(),
-                control == "positive"
-            );
-            if control != "positive" {
+            assert_eq!(root.join("receiver-outcome.json").is_file(), positive);
+            if !positive {
                 assert!(
                     root.join(format!("final-{control}.reached")).is_file(),
                     "actual boundary: {control}"
@@ -1756,7 +1760,7 @@ mod tests {
             // Failed receiver exit is not a quiescence certificate. Observe
             // surviving owners within the same original total fixture bound.
             // Successful acceptance must already have observed group absence.
-            if control != "positive" {
+            if !positive {
                 while !super::super::group_absent(group) {
                     assert!(
                         started.elapsed() < hang_cutoff,
@@ -1774,7 +1778,7 @@ mod tests {
             if control == "provisional-rename" {
                 assert!(root.join("authority/provisional.json").is_file());
             }
-            if control == "positive" {
+            if positive {
                 let receipt: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(root.join("receiver-outcome.json")).unwrap(),
                 )
