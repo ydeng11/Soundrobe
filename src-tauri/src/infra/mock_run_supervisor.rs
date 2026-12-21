@@ -77,23 +77,35 @@ impl Scope {
 }
 
 const OWNER_LEASE_MS: u64 = 1_000;
-const STOP_CAUSE: &str = "anchor stop: ";
 
-fn recorded_stop_cause(log: &std::path::Path) -> String {
+fn recorded_stop_cause(log: &std::path::Path, process: &str) -> String {
+    let prefix = format!("{process} stop: ");
     std::fs::read_to_string(log)
         .unwrap()
         .lines()
-        .find_map(|line| line.strip_prefix(STOP_CAUSE))
-        .expect("anchor recorded no stop cause")
+        .find_map(|line| line.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("{process} recorded no stop cause"))
         .to_owned()
 }
 
+fn recorded_silence(log: &std::path::Path, process: &str, peer: &str) -> Option<u64> {
+    let prefix = format!("{process} lease: {peer} silent ");
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix.as_str()))
+        .and_then(|rest| rest.split_once(" ms,"))
+        .and_then(|(silent, _)| silent.parse().ok())
+}
+
 #[cfg(target_os = "macos")]
-use mac::{group_absent, monotonic_ms, run_anchor};
+use mac::{
+    expired, group_absent, in_execution_window, monotonic_ms, record_lease, record_stop, run_anchor,
+};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Scope, OWNER_LEASE_MS, STOP_CAUSE};
+    use super::{Scope, OWNER_LEASE_MS};
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
     use std::os::{fd::AsRawFd, unix::net::UnixStream};
@@ -126,6 +138,13 @@ mod mac {
         (time[0] as u64) * 1_000 + (time[1] as u64) / 1_000_000
     }
 
+    // Reads the clock after the caller has read the frame. The sender stamped
+    // the deadline from a clock read that can postdate the turn's own reading.
+    pub(super) fn in_execution_window(deadline: u64, execution_ms: u64) -> bool {
+        let now = monotonic_ms();
+        deadline > now && deadline <= now.saturating_add(execution_ms)
+    }
+
     pub(super) fn group_absent(group: i32) -> bool {
         group > 1
             && unsafe { kill(-group, 0) } == -1
@@ -144,7 +163,7 @@ mod mac {
         members == [group]
     }
 
-    fn expired(scope: &Scope) -> &'static str {
+    pub(super) fn expired(scope: &Scope) -> &'static str {
         if scope.executing {
             "execution deadline"
         } else {
@@ -153,7 +172,7 @@ mod mac {
     }
 
     fn terminate_own_group(group: i32, cause: &str) -> ! {
-        record(&format!("{STOP_CAUSE}{cause}\n"));
+        record_stop("anchor", cause);
         // Only the live group leader signals its own pinned group. Stored PGIDs
         // never confer signal authority to either external owner.
         if group > 1
@@ -185,6 +204,16 @@ mod mac {
         if std::fs::metadata("/dev/fd/2").is_ok_and(|stderr| stderr.is_file()) {
             let _ = std::io::stderr().write_all(line.as_bytes());
         }
+    }
+
+    pub(super) fn record_stop(process: &str, cause: &str) {
+        record(&format!("{process} stop: {cause}\n"));
+    }
+
+    pub(super) fn record_lease(process: &str, peer: &str, silent: u64, turn: u64) {
+        record(&format!(
+            "{process} lease: {peer} silent {silent} ms, previous turn {turn} ms ago\n"
+        ));
     }
 
     fn event(owners: &mut [UnixStream; 2], op: u8, value: u64, group: i32) {
@@ -243,8 +272,10 @@ mod mac {
         let mut child: Option<Child> = None;
         let mut exited = false;
         let mut payload_absent_reported = false;
+        let mut turn_started = monotonic_ms();
         loop {
             let now = monotonic_ms();
+            let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
             if scope.clip(now, 1).is_err() {
                 terminate_own_group(group, expired(&scope));
             }
@@ -252,6 +283,12 @@ mod mac {
                 .iter()
                 .any(|t| now.saturating_sub(*t) >= OWNER_LEASE_MS)
             {
+                for (owner, seen) in last_seen.iter().enumerate() {
+                    let silent = now.saturating_sub(*seen);
+                    if silent >= OWNER_LEASE_MS {
+                        record_lease("anchor", &format!("owner {owner}"), silent, turn);
+                    }
+                }
                 terminate_own_group(group, "lease");
             }
             for i in 0..2 {
@@ -274,8 +311,7 @@ mod mac {
                     2 if child.is_some()
                         && !scope.executing
                         && transitions[i].is_none()
-                        && value > now
-                        && value <= now.saturating_add(scope.execution_ms) =>
+                        && in_execution_window(value, scope.execution_ms) =>
                     {
                         transitions[i] = Some(value)
                     }
@@ -631,7 +667,7 @@ mod tests {
                 (frame[0], u64::from_le_bytes(frame[1..].try_into().unwrap()))
             }
             fn stop_cause(&self) -> String {
-                recorded_stop_cause(&self.root.join("anchor.log"))
+                recorded_stop_cause(&self.root.join("anchor.log"), "anchor")
             }
             fn wait_killed(&mut self) -> u64 {
                 self.wait_killed_by(monotonic_ms() + 30_000)
@@ -1116,6 +1152,15 @@ mod tests {
                     "unintended early termination is not lease enforcement"
                 );
                 assert_eq!(c.stop_cause(), "lease");
+                let silence = recorded_silence(
+                    &c.root.join("anchor.log"),
+                    "anchor",
+                    &format!("owner {silent}"),
+                );
+                assert!(
+                    silence.is_some_and(|ms| ms >= OWNER_LEASE_MS),
+                    "the lease record must show the silent owner's measured silence: {silence:?}"
+                );
             }
         }
 

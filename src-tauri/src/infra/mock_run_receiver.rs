@@ -123,15 +123,16 @@ impl SupervisorLink {
             heartbeat: 0,
         })
     }
-    pub(super) fn healthy(&mut self) -> bool {
+    pub(super) fn healthy(&mut self) -> Result<(), &'static str> {
         match self.channel.receive() {
             Ok(Some((1, 0))) => self.seen = monotonic_ms(),
             Ok(None) => {}
-            _ => return false,
+            Ok(Some(_)) => return Err("receiver frame"),
+            Err(_) => return Err("receiver channel"),
         }
         let now = monotonic_ms();
         if now.saturating_sub(self.seen) >= 1000 {
-            return false;
+            return Err("receiver lease");
         }
         if now.saturating_sub(self.heartbeat) >= 250 {
             self.heartbeat = now;
@@ -145,10 +146,10 @@ impl SupervisorLink {
             .send(&mut self.channel.stream)
             .is_err()
             {
-                return false;
+                return Err("receiver heartbeat send");
             }
         }
-        true
+        Ok(())
     }
     pub(super) fn phase(&mut self, deadline: u64) -> std::io::Result<()> {
         Witness {
@@ -360,11 +361,11 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
     });
     let mut owned = loop {
         if scope.clip(monotonic_ms(), 1).is_err() {
-            unsafe { libc::_exit(78) }
+            exit_stopped(expired(&scope));
         }
         match rx.try_recv() {
             Ok(Ok(owned)) => break owned,
-            Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => unsafe { libc::_exit(78) },
+            Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => exit_stopped("bootstrap failed"),
             Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
         }
     };
@@ -379,13 +380,26 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
     let mut supervisor_seen = monotonic_ms();
     let mut recording = false;
     let mut stop_sent = false;
+    let mut cause = None;
+    let mut turn_started = monotonic_ms();
     loop {
         let now = monotonic_ms();
+        let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
         if !recording && scope.clip(now, 1).is_err() {
+            cause.get_or_insert(expired(&scope));
             let _ =
                 terminal.compare_exchange(PENDING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst);
         }
         if !recording && exited.is_none() && now.saturating_sub(supervisor_seen) >= 1000 {
+            if cause.is_none() {
+                record_lease(
+                    "receiver",
+                    "supervisor",
+                    now.saturating_sub(supervisor_seen),
+                    turn,
+                );
+            }
+            cause.get_or_insert("supervisor lease");
             let _ =
                 terminal.compare_exchange(PENDING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst);
         }
@@ -394,6 +408,7 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                 Ok(0) => {
                     closed = true;
                     if used != 0 || witness.is_none() {
+                        cause.get_or_insert("supervisor closed");
                         terminal.store(CANCELLED, Ordering::SeqCst);
                     }
                 }
@@ -416,11 +431,11 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                                 && !scope.executing
                                 && received.evidence == [0; 32]
                                 && received.result == [0; 32]
-                                && received.deadline > now
-                                && received.deadline <= now.saturating_add(scope.execution_ms) =>
+                                && in_execution_window(received.deadline, scope.execution_ms) =>
                             {
                                 supervisor_seen = now;
                                 if scope.execute(monotonic_ms()).is_err() {
+                                    cause.get_or_insert("transition rejected");
                                     terminal.store(CANCELLED, Ordering::SeqCst);
                                 }
                                 scope.deadline = scope.deadline.min(received.deadline);
@@ -436,15 +451,22 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                                     kill_control_owner();
                                 }
                                 if owned.work.try_send(Work::Verify(received)).is_err() {
+                                    cause.get_or_insert("verify queue");
                                     terminal.store(CANCELLED, Ordering::SeqCst);
                                 }
                             }
-                            _ => terminal.store(CANCELLED, Ordering::SeqCst),
+                            _ => {
+                                cause.get_or_insert("supervisor frame");
+                                terminal.store(CANCELLED, Ordering::SeqCst);
+                            }
                         }
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => terminal.store(CANCELLED, Ordering::SeqCst),
+                Err(_) => {
+                    cause.get_or_insert("supervisor read");
+                    terminal.store(CANCELLED, Ordering::SeqCst);
+                }
             }
         }
         if now.saturating_sub(heartbeat) >= 250 && !closed && !recording {
@@ -458,16 +480,16 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                 verified = true;
                 execution_group = group;
             }
-            Ok(Reply::Recorded) if recording => unsafe {
+            Ok(Reply::Recorded) if recording => {
                 // Recording is conservatively abandoned at the original bound;
                 // it never receives another work scope after live acceptance.
-                libc::_exit(if monotonic_ms() < scope.deadline {
-                    0
-                } else {
-                    78
-                })
-            },
+                if monotonic_ms() >= scope.deadline {
+                    exit_stopped("recording deadline");
+                }
+                unsafe { libc::_exit(0) }
+            }
             Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
+                cause.get_or_insert("receiver worker");
                 let _ = terminal.compare_exchange(
                     PENDING,
                     CANCELLED,
@@ -484,11 +506,15 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                 Ok(Some(status)) => {
                     exited = Some(monotonic_ms());
                     if !status.success() {
+                        cause.get_or_insert("supervisor exit");
                         terminal.store(CANCELLED, Ordering::SeqCst);
                     }
                 }
                 Ok(None) => {}
-                Err(_) => terminal.store(CANCELLED, Ordering::SeqCst),
+                Err(_) => {
+                    cause.get_or_insert("supervisor wait");
+                    terminal.store(CANCELLED, Ordering::SeqCst);
+                }
             }
         }
         if let Some(witness) =
@@ -497,6 +523,7 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
             // Only this native receiver arbitrates completion. Its clock sample
             // follows actual wait/reap evidence, not the sender's final check.
             if execution_group.is_some_and(|group| !group_absent(group)) {
+                cause.get_or_insert("execution group alive");
                 terminal.store(CANCELLED, Ordering::SeqCst);
             }
             let accepted_at = monotonic_ms();
@@ -520,7 +547,7 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                 }
                 let accepted_at = monotonic_ms();
                 if accepted_at >= scope.deadline {
-                    unsafe { libc::_exit(78) }
+                    exit_stopped("late acceptance");
                 }
                 let receipt = json!({"state":"complete","authority":"native_witness_and_timely_supervisor_exit",
                     "generation":generation.to_string(),"acceptedAt":accepted_at,"supervisorExitObservedAt":exited,
@@ -529,10 +556,11 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                     "executionGroup":execution_group,"controlOnly":!control.is_empty(),
                     "liveAuthority":false,"recovery":"recorded_outcome_only_no_staging_promotion"});
                 if owned.work.try_send(Work::Record(receipt)).is_err() {
-                    unsafe { libc::_exit(78) }
+                    exit_stopped("record queue");
                 }
                 recording = true;
             } else {
+                cause.get_or_insert("late acceptance");
                 let _ = terminal.compare_exchange(
                     PENDING,
                     CANCELLED,
@@ -545,6 +573,7 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
             scope.stop(monotonic_ms());
             if !stop_sent {
                 stop_sent = true;
+                record_stop("receiver", cause.unwrap_or("unknown"));
                 let _ = owned.channel.send(4, 0);
                 let _ = owned.channel.stream.shutdown(std::net::Shutdown::Both);
                 // Direct, unreaped control-child ownership is lifetime-safe.
@@ -564,10 +593,15 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
         // Recording never grants a new scope. Losing the original remaining
         // time leaves no recoverable success, even after live acceptance.
         if recording && monotonic_ms() >= scope.deadline {
-            unsafe { libc::_exit(78) }
+            exit_stopped("recording deadline");
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+fn exit_stopped(cause: &str) -> ! {
+    record_stop("receiver", cause);
+    unsafe { libc::_exit(78) }
 }
 
 pub(super) fn sender_control(root: PathBuf, scope: Scope) -> ! {

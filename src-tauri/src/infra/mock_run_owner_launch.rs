@@ -443,7 +443,7 @@ impl BrokerOwnerLink {
             })();
             if let Err(reason) = result {
                 tracing::warn!(reason, "native_owner_channel_stopped");
-                monitor.stopped.store(true, Ordering::SeqCst);
+                monitor.stop("owner channel");
             }
         });
         Ok(Some((

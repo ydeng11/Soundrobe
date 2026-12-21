@@ -5,7 +5,10 @@ pub(crate) mod owner_launch;
 #[path = "mock_run_receiver.rs"]
 pub(crate) mod receiver;
 
-use super::{group_absent, monotonic_ms, run_anchor, Scope, OWNER_LEASE_MS};
+use super::{
+    expired, group_absent, in_execution_window, monotonic_ms, record_lease, record_stop,
+    run_anchor, Scope, OWNER_LEASE_MS,
+};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{net::UnixStream, process::CommandExt};
@@ -21,6 +24,8 @@ const ENTRY: &str = "infra::mock_run_authority::supervisor::ownership::native_su
 
 pub(crate) struct Monitor {
     pub(crate) stopped: Arc<AtomicBool>,
+    role: String,
+    cause: OnceLock<&'static str>,
     control: String,
     managed: bool,
     staged: AtomicBool,
@@ -38,6 +43,13 @@ pub(crate) fn broker_monitor() -> Option<&'static Arc<Monitor>> {
 }
 
 impl Monitor {
+    fn stop(&self, cause: &'static str) {
+        if self.cause.set(cause).is_ok() {
+            record_stop(&self.role, cause);
+        }
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn stage(&self) {
         self.staged.store(true, Ordering::SeqCst);
     }
@@ -56,7 +68,11 @@ impl Monitor {
 
     pub(crate) fn check(&self) -> Result<(), String> {
         if monotonic_ms() >= self.deadline.load(Ordering::SeqCst) {
-            self.stopped.store(true, Ordering::SeqCst);
+            self.stop(if self.executing.load(Ordering::SeqCst) {
+                "execution deadline"
+            } else {
+                "preparation deadline"
+            });
         }
         if self.stopped.load(Ordering::SeqCst) {
             Err("mock_supervision_stopped".into())
@@ -68,7 +84,7 @@ impl Monitor {
     pub(crate) fn enter_execution(&self) -> Result<(), String> {
         self.check()?;
         if self.execution_requested.swap(true, Ordering::SeqCst) {
-            self.stopped.store(true, Ordering::SeqCst);
+            self.stop("duplicate transition");
             return Err("mock_supervision_duplicate_transition".into());
         }
         while !self.executing.load(Ordering::SeqCst) {
@@ -297,7 +313,7 @@ fn bootstrap(
                     )
                     .is_err()
                 {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("execution scope write");
                 }
             }
             if monitor.managed
@@ -319,7 +335,7 @@ fn bootstrap(
                     Ok(candidate) => {
                         let _ = monitor.candidate.set(candidate);
                     }
-                    Err(_) => monitor.stopped.store(true, Ordering::SeqCst),
+                    Err(_) => monitor.stop("staged candidate rejected"),
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -336,7 +352,7 @@ fn bootstrap(
 fn admission_open(scope: &mut Scope, monitor: &Monitor) -> bool {
     let now = monotonic_ms();
     if scope.clip(now, 1).is_err() || monitor.check().is_err() {
-        monitor.stopped.store(true, Ordering::SeqCst);
+        monitor.stop(expired(scope));
         scope.stop(now);
         return false;
     }
@@ -372,33 +388,52 @@ fn owner_loop(
     let mut peer_closed = false;
     let mut anchor_status = None;
     let mut broker_exited = false;
+    let mut turn_started = monotonic_ms();
     loop {
-        let now = monotonic_ms();
+        let mut now = monotonic_ms();
+        if children.is_some() && monitor.control == "final-stalled-supervisor" {
+            // As if a loaded machine descheduled the supervisor for 100 ms right
+            // after this reading, so frames sent in that time are stamped after it.
+            now = now.saturating_sub(100);
+        }
+        let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
         if let Some(owned) = &mut children {
             if !broker_exited {
                 match owned.broker.try_wait() {
                     Ok(Some(status)) if retiring && status.success() => broker_exited = true,
                     Ok(None) => {}
                     _ => {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("broker exit");
                         scope.stop(now);
                     }
                 }
             }
         }
-        if children
+        if let Some(Err(cause)) = children
             .as_mut()
             .and_then(|owned| owned.receiver.as_mut())
-            .is_some_and(|link| !link.healthy())
+            .map(|link| link.healthy())
         {
-            monitor.stopped.store(true, Ordering::SeqCst);
+            monitor.stop(cause);
             scope.stop(now);
         }
-        if scope.clip(now, 1).is_err()
-            || (!broker_exited && now.saturating_sub(peer_seen) >= OWNER_LEASE_MS)
-            || monitor.stopped.load(Ordering::SeqCst)
-        {
-            monitor.stopped.store(true, Ordering::SeqCst);
+        if scope.clip(now, 1).is_err() {
+            monitor.stop(expired(&scope));
+        } else if !broker_exited && now.saturating_sub(peer_seen) >= OWNER_LEASE_MS {
+            let peer_role = if children.is_some() {
+                "broker"
+            } else {
+                "supervisor"
+            };
+            record_lease(
+                &monitor.role,
+                peer_role,
+                now.saturating_sub(peer_seen),
+                turn,
+            );
+            monitor.stop("peer lease");
+        }
+        if monitor.stopped.load(Ordering::SeqCst) {
             scope.stop(now);
         }
         'admissions: {
@@ -419,12 +454,11 @@ fn owner_loop(
                     if children.is_some()
                         && pending.is_none()
                         && !scope.executing
-                        && deadline > now
-                        && deadline <= now.saturating_add(scope.execution_ms) =>
+                        && in_execution_window(deadline, scope.execution_ms) =>
                 {
                     pending = Some(deadline);
                     if group.send(2, deadline).is_err() || peer.send(11, deadline).is_err() {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("transition relay send");
                         scope.stop(now);
                     }
                 }
@@ -433,7 +467,7 @@ fn owner_loop(
                 {
                     transition_announced = true;
                     if group.send(2, deadline).is_err() {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("transition send");
                         scope.stop(now);
                     }
                 }
@@ -454,7 +488,7 @@ fn owner_loop(
                 {
                     retiring = true;
                     if group.send(3, 0).is_err() {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("retire send");
                         scope.stop(now);
                     }
                 }
@@ -475,8 +509,12 @@ fn owner_loop(
                     libc::kill(std::process::id() as i32, libc::SIGSTOP);
                 },
                 Ok(None) => {}
-                _ => {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                unexpected => {
+                    monitor.stop(match unexpected {
+                        Ok(Some((4, 0))) => "peer stop",
+                        Ok(_) => "peer frame",
+                        Err(_) => "peer channel",
+                    });
                     scope.stop(now);
                 }
             }
@@ -488,7 +526,7 @@ fn owner_loop(
                     Ok(Some((6, id))) if id == group_id as u64 && !admitted => {
                         admitted = true;
                         if peer.send(6, id).is_err() || group.send(5, scope.deadline).is_err() {
-                            monitor.stopped.store(true, Ordering::SeqCst);
+                            monitor.stop("admission send");
                             scope.stop(now);
                         }
                     }
@@ -513,9 +551,13 @@ fn owner_loop(
                         }
                     }
                     Ok(None) => {}
-                    _ => {
+                    unexpected => {
                         group_closed = true;
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop(if unexpected.is_err() {
+                            "anchor channel"
+                        } else {
+                            "anchor frame"
+                        });
                         scope.stop(now);
                     }
                 }
@@ -532,7 +574,7 @@ fn owner_loop(
                 let deadline = now.saturating_add(scope.execution_ms);
                 pending = Some(deadline);
                 if peer.send(2, deadline).is_err() {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("transition request send");
                     scope.stop(now);
                 }
             }
@@ -541,13 +583,13 @@ fn owner_loop(
                 if children.is_none() && !transition_reported {
                     transition_reported = true;
                     if peer.send(12, deadline).is_err() {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("transition report send");
                         scope.stop(now);
                     }
                 }
                 if peer_transition {
                     if scope.execute(monotonic_ms()).is_err() {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("transition rejected");
                     } else {
                         scope.deadline = scope.deadline.min(deadline);
                         monitor.deadline.store(scope.deadline, Ordering::SeqCst);
@@ -556,7 +598,7 @@ fn owner_loop(
                             children.as_mut().and_then(|owned| owned.receiver.as_mut())
                         {
                             if link.phase(scope.deadline).is_err() {
-                                monitor.stopped.store(true, Ordering::SeqCst);
+                                monitor.stop("receiver phase send");
                                 scope.stop(now);
                             }
                         }
@@ -564,7 +606,7 @@ fn owner_loop(
                             && admission_open(&mut scope, &monitor)
                             && peer.send(12, deadline).is_err()
                         {
-                            monitor.stopped.store(true, Ordering::SeqCst);
+                            monitor.stop("transition confirm send");
                             scope.stop(now);
                         }
                     }
@@ -576,14 +618,14 @@ fn owner_loop(
             if children.is_none() && monitor.staged.load(Ordering::SeqCst) && !stage_announced {
                 stage_announced = true;
                 if peer.send(13, 0).is_err() {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("stage send");
                     scope.stop(now);
                 }
             }
             if children.is_some() && peer_staged && monitor.payload_exited() && !retiring {
                 retiring = true;
                 if group.send(3, 0).is_err() {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("retire send");
                     scope.stop(now);
                 } else {
                     receiver::fault_barrier(
@@ -594,7 +636,7 @@ fn owner_loop(
                         break 'admissions;
                     }
                     if peer.send(14, 0).is_err() {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("retire request send");
                         scope.stop(now);
                     }
                 }
@@ -608,12 +650,12 @@ fn owner_loop(
                     if retiring && children.is_some() {
                         peer_closed = true;
                     } else {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("peer heartbeat send");
                         scope.stop(now);
                     }
                 }
                 if admitted && !retiring && group.send(1, 0).is_err() {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("anchor heartbeat send");
                     scope.stop(now);
                 }
             }
@@ -635,7 +677,7 @@ fn owner_loop(
                     30
                 };
                 if peer.send(op, 0).is_err() {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("fault send");
                     scope.stop(now);
                 }
             }
@@ -657,13 +699,13 @@ fn owner_loop(
                         // A retirement request alone is not proof of retirement.
                         // A buffered intent must still be read and checked below.
                         if !retiring {
-                            monitor.stopped.store(true, Ordering::SeqCst);
+                            monitor.stop("anchor exit");
                             scope.stop(now);
                         }
                     }
                     Ok(None) => {}
                     Err(_) => {
-                        monitor.stopped.store(true, Ordering::SeqCst);
+                        monitor.stop("anchor wait");
                         scope.stop(now);
                     }
                 }
@@ -671,7 +713,7 @@ fn owner_loop(
             if retirement_intent && anchor_reaped && scope.stopped_at.is_none() {
                 use std::os::unix::process::ExitStatusExt;
                 if anchor_status.as_ref().and_then(|status| status.signal()) != Some(9) {
-                    monitor.stopped.store(true, Ordering::SeqCst);
+                    monitor.stop("anchor retired without SIGKILL");
                     scope.stop(now);
                 } else if broker_exited && group_absent(group_id) {
                     monitor.quiescent.store(true, Ordering::SeqCst);
@@ -752,6 +794,8 @@ fn native_supervision_process() {
         PathBuf::from(std::env::var("SOUNDROBE_NATIVE_OUTPUT").expect("explicit disposable root"));
     let monitor = Arc::new(Monitor {
         stopped: Arc::new(AtomicBool::new(false)),
+        role: role.clone(),
+        cause: OnceLock::new(),
         control: std::env::var("SOUNDROBE_NATIVE_CONTROL").unwrap_or_default(),
         managed: std::env::var("SOUNDROBE_NATIVE_MANAGED").as_deref() == Ok("1"),
         staged: AtomicBool::new(false),
@@ -775,18 +819,23 @@ fn native_supervision_process() {
                 let _ = tx.send(bootstrap(root, start, preparation, watched, io_monitor));
             });
             let owned = loop {
-                if scope.clip(monotonic_ms(), 1).is_err()
-                    || receiver.as_mut().is_some_and(|link| !link.healthy())
-                {
+                let lapsed = if scope.clip(monotonic_ms(), 1).is_err() {
+                    Some(expired(&scope))
+                } else {
+                    receiver.as_mut().and_then(|link| link.healthy().err())
+                };
+                if let Some(cause) = lapsed {
+                    monitor.stop(cause);
                     unsafe {
                         libc::_exit(78);
                     }
                 }
                 match rx.try_recv() {
                     Ok(Ok(owned)) => break owned,
-                    Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => unsafe {
-                        libc::_exit(78);
-                    },
+                    Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                        monitor.stop("bootstrap failed");
+                        unsafe { libc::_exit(78) }
+                    }
                     Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
                 }
             };
@@ -1026,6 +1075,27 @@ fn native_supervision_process() {
                 Arc::new(AtomicBool::new(false)),
             );
         }
+        "silent-peer-control" => {
+            let (peer, _silent_peer) = UnixStream::pair().unwrap();
+            let (group, mut remote_group) = UnixStream::pair().unwrap();
+            std::thread::spawn(move || {
+                remote_group
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut frame = [0; 9];
+                let stopped = remote_group.read_exact(&mut frame).is_ok() && frame[0] == 4;
+                unsafe { libc::_exit(if stopped { 0 } else { 1 }) }
+            });
+            owner_loop(
+                Channel::new(peer).unwrap(),
+                Channel::new(group).unwrap(),
+                scope,
+                std::process::id() as i32,
+                monitor,
+                None,
+                Arc::new(AtomicBool::new(false)),
+            );
+        }
         _ => panic!("unsupported native mock role"),
     }
 }
@@ -1110,6 +1180,8 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let monitor = Arc::new(Monitor {
             stopped: Arc::new(AtomicBool::new(false)),
+            role: "broker".into(),
+            cause: OnceLock::new(),
             control: String::new(),
             managed: true,
             staged: AtomicBool::new(false),
@@ -1199,6 +1271,9 @@ mod tests {
         fn drop(&mut self) {
             if std::thread::panicking() {
                 eprintln!("retained native scratch root {}", self.0.display());
+                if let Ok(log) = std::fs::read_to_string(self.0.with_extension("log")) {
+                    eprintln!("native log:\n{log}");
+                }
             } else {
                 let _ = std::fs::remove_dir_all(&self.0);
                 let _ = std::fs::remove_file(self.0.with_extension("log"));
@@ -1298,7 +1373,7 @@ mod tests {
             "native ownership did not start the maintained broker; log {}",
             root.with_extension("log").display()
         );
-        let cause = super::super::recorded_stop_cause(&root.with_extension("log"));
+        let cause = super::super::recorded_stop_cause(&root.with_extension("log"), "anchor");
         let broker_loss_outcomes = ["eof", "stop", "lease", "payload failed"];
         assert!(
             broker_loss_outcomes.contains(&cause.as_str()),
@@ -1358,7 +1433,7 @@ mod tests {
         };
         assert!(!status.success());
         assert_eq!(
-            super::super::recorded_stop_cause(&root.with_extension("log")),
+            super::super::recorded_stop_cause(&root.with_extension("log"), "anchor"),
             "payload failed"
         );
         let log = std::fs::read_to_string(root.with_extension("log")).unwrap();
@@ -1405,9 +1480,10 @@ mod tests {
             let complete = matches!(control, "positive" | "cancel-after" | "fragmented");
             let reaches_fault_boundary = matches!(
                 control,
-                "verify-blocked" | "record-renamed" | "post-cas-gap" | "suspended-after-witness"
+                "verify-blocked" | "record-renamed" | "post-cas-gap"
             );
-            let execution_ms = if complete {
+            let ends_by_lease = control == "suspended-after-witness";
+            let execution_ms = if complete || ends_by_lease {
                 10_000
             } else if reaches_fault_boundary {
                 2_000
@@ -1527,6 +1603,19 @@ mod tests {
                         std::io::Error::last_os_error().raw_os_error(),
                         Some(libc::ESRCH)
                     );
+                    assert_eq!(
+                        super::super::recorded_stop_cause(&root.with_extension("log"), "receiver"),
+                        "supervisor lease"
+                    );
+                    let silence = super::super::recorded_silence(
+                        &root.with_extension("log"),
+                        "receiver",
+                        "supervisor",
+                    );
+                    assert!(
+                        silence.is_some_and(|ms| ms >= 1000),
+                        "the lease record must show the supervisor's measured silence: {silence:?}"
+                    );
                 }
             }
         }
@@ -1538,6 +1627,7 @@ mod tests {
             .join(format!("dead-anchor-{}", uuid::Uuid::new_v4()));
         let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
+        let log = root.with_extension("log");
         let start = Instant::now();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1546,7 +1636,7 @@ mod tests {
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let status = loop {
@@ -1564,6 +1654,10 @@ mod tests {
             Some(78),
             "anchor death did not immediately revoke owners"
         );
+        assert_eq!(
+            super::super::recorded_stop_cause(&log, "dead-anchor-control"),
+            "anchor exit"
+        );
         assert!(!root.join("selection-status.json").exists());
     }
 
@@ -1573,6 +1667,7 @@ mod tests {
             .join(format!("queued-stop-{}", uuid::Uuid::new_v4()));
         let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
+        let log = root.with_extension("log");
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
             .env_clear()
@@ -1581,7 +1676,7 @@ mod tests {
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .status()
             .unwrap();
         assert!(status.success());
@@ -1589,6 +1684,40 @@ mod tests {
             std::fs::read(root.join("first-group-op")).unwrap(),
             [4],
             "revocation must precede and exclude startup grant"
+        );
+        assert_eq!(
+            super::super::recorded_stop_cause(&log, "queued-stop-control"),
+            "peer stop"
+        );
+    }
+
+    #[test]
+    fn silent_peer_lapses_the_owner_lease() {
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
+            .join(format!("silent-peer-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
+        std::fs::create_dir(&root).unwrap();
+        let log = root.with_extension("log");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
+            .env_clear()
+            .env("SOUNDROBE_NATIVE_ROLE", "silent-peer-control")
+            .env("SOUNDROBE_NATIVE_OUTPUT", &root)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the owner must revoke its group first");
+        assert_eq!(
+            super::super::recorded_stop_cause(&log, "silent-peer-control"),
+            "peer lease"
+        );
+        let silence = super::super::recorded_silence(&log, "silent-peer-control", "supervisor");
+        assert!(
+            silence.is_some_and(|ms| ms >= super::OWNER_LEASE_MS),
+            "the lease record must show the peer's measured silence: {silence:?}"
         );
     }
 
@@ -1611,6 +1740,7 @@ mod tests {
     fn managed_finalization_requires_staging_retirement_and_timely_acceptance() {
         for control in [
             "positive",
+            "stalled-supervisor",
             "file-sync",
             "provisional-rename",
             "retire-one",
@@ -1620,6 +1750,7 @@ mod tests {
                 crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                     .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
             let _scratch = Scratch(root.clone());
+            let positive = matches!(control, "positive" | "stalled-supervisor");
             let parks_staging = matches!(control, "file-sync" | "provisional-rename");
             let execution_ms: u64 = if parks_staging { 20_000 } else { 30_000 };
             let preparation_ms: u64 = 60_000;
@@ -1659,15 +1790,12 @@ mod tests {
             );
             assert_eq!(
                 status.success(),
-                control == "positive",
+                positive,
                 "managed finalization: {control}; {}",
                 root.with_extension("log").display()
             );
-            assert_eq!(
-                root.join("receiver-outcome.json").is_file(),
-                control == "positive"
-            );
-            if control != "positive" {
+            assert_eq!(root.join("receiver-outcome.json").is_file(), positive);
+            if !positive {
                 assert!(
                     root.join(format!("final-{control}.reached")).is_file(),
                     "actual boundary: {control}"
@@ -1680,7 +1808,7 @@ mod tests {
             // Failed receiver exit is not a quiescence certificate. Observe
             // surviving owners within the same original total fixture bound.
             // Successful acceptance must already have observed group absence.
-            if control != "positive" {
+            if !positive {
                 while !super::super::group_absent(group) {
                     assert!(
                         started.elapsed() < hang_cutoff,
@@ -1698,7 +1826,7 @@ mod tests {
             if control == "provisional-rename" {
                 assert!(root.join("authority/provisional.json").is_file());
             }
-            if control == "positive" {
+            if positive {
                 let receipt: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(root.join("receiver-outcome.json")).unwrap(),
                 )
@@ -1869,7 +1997,7 @@ mod tests {
             "retirement" => &["retired"],
             _ => &["execution deadline", "stop"],
         };
-        let cause = super::super::recorded_stop_cause(&root.join("native.log"));
+        let cause = super::super::recorded_stop_cause(&root.join("native.log"), "anchor");
         assert!(
             expected_causes.contains(&cause.as_str()),
             "{control} ended the anchor for {cause}"
