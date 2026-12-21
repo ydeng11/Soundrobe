@@ -141,8 +141,7 @@ mod mac {
     }
 
     fn terminate_own_group(group: i32, cause: &str) -> ! {
-        // Recorded before the group signal, which ends this process.
-        let _ = writeln!(std::io::stderr(), "anchor stop: {cause}");
+        record(&format!("anchor stop: {cause}\n"));
         // Only the live group leader signals its own pinned group. Stored PGIDs
         // never confer signal authority to either external owner.
         if group > 1
@@ -151,16 +150,29 @@ mod mac {
             && unsafe { kill(-group, 9) } == 0
         {
             // The group signal reaches this process through a thread XNU picks,
-            // which under load can run after the fallback below. Aimed at this
-            // thread, SIGKILL ends the process before this thread runs on.
-            unsafe { raise(9) };
-            let _ = writeln!(std::io::stderr(), "anchor outlived its own SIGKILL");
+            // which under load can run after the fallback below.
+            sigkill_this_thread();
             // Do not race the pending group signal with an ordinary exit.
             // If it does not arrive, report unknown rather than success.
             std::thread::sleep(std::time::Duration::from_millis(100));
+            record("anchor outlived its own SIGKILL\n");
         }
         // A failed signal or identity mismatch is containment-unknown.
         std::process::exit(78);
+    }
+
+    // Aimed at this thread, SIGKILL ends the process before this thread runs
+    // on, unless another thread is already ending it.
+    pub(super) fn sigkill_this_thread() {
+        unsafe { raise(9) };
+    }
+
+    // A pipe or terminal on stderr could block this process before it signals
+    // its group; a regular file cannot.
+    fn record(line: &str) {
+        if std::fs::metadata("/dev/fd/2").is_ok_and(|stderr| stderr.is_file()) {
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }
     }
 
     fn event(owners: &mut [UnixStream; 2], op: u8, value: u64, group: i32) {
@@ -618,14 +630,6 @@ mod tests {
                     let sampled = monotonic_ms();
                     if let Some(status) = self.child.try_wait().unwrap() {
                         assert_eq!(status.signal(), Some(9), "anchor status: {status}");
-                        // Owners read any other exit as containment unknown, so
-                        // the anchor's own SIGKILL must not depend on scheduling.
-                        assert!(
-                            !std::fs::read_to_string(self.root.join("anchor.log"))
-                                .unwrap()
-                                .contains("outlived its own SIGKILL"),
-                            "the anchor ran on after its own SIGKILL"
-                        );
                         break monotonic_ms();
                     }
                     assert!(sampled < limit, "native anchor failed to terminate");
@@ -774,6 +778,43 @@ mod tests {
             )
             .unwrap();
             run_anchor(payload, owners, scope);
+        }
+
+        #[test]
+        #[ignore = "isolated self-kill subprocess entry"]
+        fn native_self_kill_process() {
+            assert!(
+                std::env::var_os("SELF_KILL_PROBE").is_some(),
+                "run only by its parent test"
+            );
+            super::super::mac::sigkill_this_thread();
+            eprintln!("ran on after its own SIGKILL");
+            std::process::exit(78);
+        }
+
+        #[test]
+        fn native_self_kill_ends_the_process_before_its_caller_runs_on() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!(
+                        "{}::native_self_kill_process",
+                        module_path!().split_once("::").unwrap().1
+                    ),
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("SELF_KILL_PROBE", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.signal(), Some(9), "status: {}", output.status);
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains("ran on"),
+                "the caller ran on after its own SIGKILL"
+            );
         }
 
         #[test]

@@ -202,12 +202,9 @@ struct Owned {
 }
 
 fn kill_control_owner() -> ! {
-    // Aimed at this thread, SIGKILL ends the process before this thread runs
-    // on. Sent to the process, it waits for a thread XNU picks.
-    if unsafe { libc::raise(libc::SIGKILL) } == 0 {
-        let _ = writeln!(std::io::stderr(), "control owner outlived its own SIGKILL");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    super::mac::sigkill_this_thread();
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = writeln!(std::io::stderr(), "control owner outlived its own SIGKILL");
     // Signal submission is not signal delivery; the parent checks SIGKILL.
     unsafe {
         libc::_exit(79);
@@ -1838,12 +1835,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(status.success(), control == "retirement");
-        assert!(
-            !std::fs::read_to_string(root.join("native.log"))
-                .unwrap()
-                .contains("outlived its own SIGKILL"),
-            "an owner or the anchor ran on after its own SIGKILL"
-        );
         if let Some(deadline) = deadline {
             assert!(contained_at >= deadline, "not the execution deadline");
         }
