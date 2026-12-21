@@ -79,12 +79,13 @@ impl Scope {
 const OWNER_LEASE_MS: u64 = 1_000;
 const STOP_CAUSE: &str = "anchor stop: ";
 
-fn recorded_stop_cause(log: &std::path::Path) -> String {
+fn recorded_stop_cause(log: &std::path::Path, process: &str) -> String {
+    let prefix = format!("{process} stop: ");
     std::fs::read_to_string(log)
         .unwrap()
         .lines()
-        .find_map(|line| line.strip_prefix(STOP_CAUSE))
-        .expect("anchor recorded no stop cause")
+        .find_map(|line| line.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("{process} recorded no stop cause"))
         .to_owned()
 }
 
@@ -631,7 +632,7 @@ mod tests {
                 (frame[0], u64::from_le_bytes(frame[1..].try_into().unwrap()))
             }
             fn stop_cause(&self) -> String {
-                recorded_stop_cause(&self.root.join("anchor.log"))
+                recorded_stop_cause(&self.root.join("anchor.log"), "anchor")
             }
             fn wait_killed(&mut self) -> u64 {
                 self.wait_killed_by(monotonic_ms() + 30_000)

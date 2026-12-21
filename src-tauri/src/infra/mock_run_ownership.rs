@@ -1298,7 +1298,7 @@ mod tests {
             "native ownership did not start the maintained broker; log {}",
             root.with_extension("log").display()
         );
-        let cause = super::super::recorded_stop_cause(&root.with_extension("log"));
+        let cause = super::super::recorded_stop_cause(&root.with_extension("log"), "anchor");
         let broker_loss_outcomes = ["eof", "stop", "lease", "payload failed"];
         assert!(
             broker_loss_outcomes.contains(&cause.as_str()),
@@ -1356,9 +1356,10 @@ mod tests {
             let complete = matches!(control, "positive" | "cancel-after" | "fragmented");
             let reaches_fault_boundary = matches!(
                 control,
-                "verify-blocked" | "record-renamed" | "post-cas-gap" | "suspended-after-witness"
+                "verify-blocked" | "record-renamed" | "post-cas-gap"
             );
-            let execution_ms = if complete {
+            let ends_by_lease = control == "suspended-after-witness";
+            let execution_ms = if complete || ends_by_lease {
                 10_000
             } else if reaches_fault_boundary {
                 2_000
@@ -1478,6 +1479,10 @@ mod tests {
                         std::io::Error::last_os_error().raw_os_error(),
                         Some(libc::ESRCH)
                     );
+                    assert_eq!(
+                        super::super::recorded_stop_cause(&root.with_extension("log"), "receiver"),
+                        "supervisor lease"
+                    );
                 }
             }
         }
@@ -1489,6 +1494,7 @@ mod tests {
             .join(format!("dead-anchor-{}", uuid::Uuid::new_v4()));
         let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
+        let log = root.with_extension("log");
         let start = Instant::now();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1497,7 +1503,7 @@ mod tests {
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let status = loop {
@@ -1515,6 +1521,10 @@ mod tests {
             Some(78),
             "anchor death did not immediately revoke owners"
         );
+        assert_eq!(
+            super::super::recorded_stop_cause(&log, "dead-anchor-control"),
+            "anchor exit"
+        );
         assert!(!root.join("selection-status.json").exists());
     }
 
@@ -1524,6 +1534,7 @@ mod tests {
             .join(format!("queued-stop-{}", uuid::Uuid::new_v4()));
         let _scratch = Scratch(root.clone());
         std::fs::create_dir(&root).unwrap();
+        let log = root.with_extension("log");
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
             .env_clear()
@@ -1532,7 +1543,7 @@ mod tests {
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .status()
             .unwrap();
         assert!(status.success());
@@ -1540,6 +1551,10 @@ mod tests {
             std::fs::read(root.join("first-group-op")).unwrap(),
             [4],
             "revocation must precede and exclude startup grant"
+        );
+        assert_eq!(
+            super::super::recorded_stop_cause(&log, "queued-stop-control"),
+            "peer stop"
         );
     }
 
@@ -1820,7 +1835,7 @@ mod tests {
             "retirement" => &["retired"],
             _ => &["execution deadline", "stop"],
         };
-        let cause = super::super::recorded_stop_cause(&root.join("native.log"));
+        let cause = super::super::recorded_stop_cause(&root.join("native.log"), "anchor");
         assert!(
             expected_causes.contains(&cause.as_str()),
             "{control} ended the anchor for {cause}"
