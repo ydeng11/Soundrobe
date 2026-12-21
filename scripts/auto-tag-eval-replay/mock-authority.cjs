@@ -177,23 +177,27 @@ async function start(binary, output, membership, bindings, fault, supervision) {
     fs.closeSync(log);
     exited = once(child, 'exit');
   }
+  const failStartup = error => { child?.kill(); throw error; };
   const ready = path.join(directory, 'ready.json');
   const descriptor = await new Promise((resolve, reject) => {
     // Polled, not watched: macOS starts FSEvents asynchronously, so a watcher
     // can miss a ready.json that lands just after the check below.
-    const poll = setInterval(() => {
-      if (fs.existsSync(ready)) finish(null, JSON.parse(fs.readFileSync(ready)));
-    }, 25);
+    const check = () => {
+      try {
+        if (fs.existsSync(ready)) finish(null, JSON.parse(fs.readFileSync(ready)));
+      } catch (error) { finish(error); }
+    };
+    const poll = setInterval(check, 25);
     const timer = setTimeout(() => finish(Error('mock broker startup unavailable')), 20000);
     const finish = (error, value) => {
       clearInterval(poll); clearTimeout(timer);
       if (error) reject(error); else resolve(value);
     };
     exited?.then(() => { if (!fs.existsSync(ready)) finish(Error('mock broker exited before readiness')); });
-    if (fs.existsSync(ready)) finish(null, JSON.parse(fs.readFileSync(ready)));
-  });
-  if (descriptor.mode !== 'durable_mock_only') throw Error('mock broker mode mismatch');
-  const ownerLease = await lease(descriptor.socket, descriptor.owner, 'owner');
+    check();
+  }).catch(failStartup);
+  if (descriptor?.mode !== 'durable_mock_only') failStartup(Error('mock broker mode mismatch'));
+  const ownerLease = await lease(descriptor.socket, descriptor.owner, 'owner').catch(failStartup);
   return { ...descriptor, directory, pid: child?.pid,
     command: command => rpc(descriptor.socket, descriptor.owner, command),
     async settle(failed, expected) {

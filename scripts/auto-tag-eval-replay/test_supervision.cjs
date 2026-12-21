@@ -1513,16 +1513,65 @@ test('broker readiness is read even when the directory watcher reports nothing',
   const { start } = require('./mock-authority.cjs');
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-authority-ready-'));
   const watch = fs.watch;
-  // macOS starts FSEvents asynchronously, so a watcher can miss a file that
-  // lands just after the first existence check.
   fs.watch = () => ({ close() {} });
   try {
     const started = start('unused', output, [], {}, null, true);
     setTimeout(() => fs.writeFileSync(path.join(output, 'authority', 'ready.json'), '{"mode":"other"}'), 50);
-    // The mode check runs only after the readiness file is read.
     await assert.rejects(started, /mock broker mode mismatch/);
   } finally {
     fs.watch = watch;
     fs.rmSync(output, { recursive: true });
+  }
+});
+
+test('an unparseable readiness file rejects broker startup with its parse error', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { start } = require('./mock-authority.cjs');
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-authority-unparseable-'));
+  try {
+    const started = start('unused', output, [], {}, null, true);
+    setTimeout(() => fs.writeFileSync(path.join(output, 'authority', 'ready.json'), '{"mode":'), 50);
+    await assert.rejects(started, SyntaxError);
+  } finally {
+    fs.rmSync(output, { recursive: true });
+  }
+});
+
+test('a mock broker whose startup fails is stopped instead of left running', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { start } = require('./mock-authority.cjs');
+  const running = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const failures = [
+    ['unparseable readiness', '{"mode":', SyntaxError],
+    ['mode mismatch', '{"mode":"other"}', /mock broker mode mismatch/],
+    ['null descriptor', 'null', /mock broker mode mismatch/],
+    ['owner lease', output => JSON.stringify({ mode: 'durable_mock_only', socket: path.join(output, 'absent.sock'), owner: 'x' }),
+      /mock lease unavailable/],
+  ];
+  for (const [failure, descriptor, expected] of failures) {
+    const output = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-authority-abandoned-'));
+    const broker = path.join(output, 'broker.sh');
+    const pidFile = path.join(output, 'authority', 'broker.pid');
+    const brokerPid = () => fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0;
+    fs.writeFileSync(path.join(output, 'descriptor.json'), typeof descriptor === 'function' ? descriptor(output) : descriptor);
+    fs.writeFileSync(broker, [
+      '#!/bin/sh',
+      'authority=$(dirname "$SOUNDROBE_MOCK_AUTHORITY_BOOTSTRAP")',
+      'echo $$ > "$authority/broker.pid"',
+      'mv "$(dirname "$authority")/descriptor.json" "$authority/ready.json"',
+      'exec sleep 30',
+    ].join('\n'), { mode: 0o700 });
+    try {
+      await assert.rejects(start(broker, output, [], {}, null, false), expected);
+      const pid = brokerPid();
+      assert.ok(pid > 0, `the stub broker recorded no pid before a failed ${failure}`);
+      const until = Date.now() + 5000;
+      while (running(pid) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
+      assert.equal(running(pid), false, `the broker outlived a failed ${failure}`);
+    } finally {
+      const pid = brokerPid();
+      if (pid > 0 && running(pid)) process.kill(pid, 'SIGKILL');
+      fs.rmSync(output, { recursive: true });
+    }
   }
 });
