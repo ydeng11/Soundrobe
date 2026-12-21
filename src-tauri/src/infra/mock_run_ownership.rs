@@ -1324,6 +1324,55 @@ mod tests {
     }
 
     #[test]
+    fn maintained_driver_names_a_missing_input_in_the_native_log() {
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
+            .join(format!("missing-input-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
+        // A fresh worktree lacks the git-excluded eval corpus, whose path is
+        // fixed to the checkout. An absent rehearsal plan takes the same exit.
+        let absent_plan = root.with_extension("plan.json");
+        let log = std::fs::File::create(root.with_extension("log")).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("SOUNDROBE_NATIVE_ROLE", "receiver")
+            .env("SOUNDROBE_NATIVE_OUTPUT", &root)
+            .env("SOUNDROBE_NATIVE_PREPARATION_MS", "120000")
+            .env("SOUNDROBE_MODEL_REHEARSAL_PLAN", &absent_plan)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(100);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < until,
+                "native ownership outlived the failed driver"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!status.success());
+        assert_eq!(
+            super::super::recorded_stop_cause(&root.with_extension("log")),
+            "payload failed"
+        );
+        let log = std::fs::read_to_string(root.with_extension("log")).unwrap();
+        assert!(
+            log.contains(&absent_plan.display().to_string()),
+            "the failed driver did not name its missing input:\n{log}"
+        );
+        assert!(
+            !root.join("driver-error.json").exists(),
+            "the failed storage-scoped driver wrote to its run"
+        );
+    }
+
+    #[test]
     fn receiver_requires_timely_witness_and_observed_successful_exit() {
         let hang_cutoff = Duration::from_secs(20);
         for control in [
