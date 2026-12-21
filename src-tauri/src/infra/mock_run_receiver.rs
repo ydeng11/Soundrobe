@@ -381,14 +381,24 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
     let mut recording = false;
     let mut stop_sent = false;
     let mut cause = None;
+    let mut turn_started = monotonic_ms();
     loop {
         let now = monotonic_ms();
+        let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
         if !recording && scope.clip(now, 1).is_err() {
             cause.get_or_insert(expired(&scope));
             let _ =
                 terminal.compare_exchange(PENDING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst);
         }
         if !recording && exited.is_none() && now.saturating_sub(supervisor_seen) >= 1000 {
+            if cause.is_none() {
+                record_lease(
+                    "receiver",
+                    "supervisor",
+                    now.saturating_sub(supervisor_seen),
+                    turn,
+                );
+            }
             cause.get_or_insert("supervisor lease");
             let _ =
                 terminal.compare_exchange(PENDING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst);

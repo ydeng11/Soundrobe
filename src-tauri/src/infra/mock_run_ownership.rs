@@ -5,7 +5,10 @@ pub(crate) mod owner_launch;
 #[path = "mock_run_receiver.rs"]
 pub(crate) mod receiver;
 
-use super::{expired, group_absent, monotonic_ms, record_stop, run_anchor, Scope, OWNER_LEASE_MS};
+use super::{
+    expired, group_absent, monotonic_ms, record_lease, record_stop, run_anchor, Scope,
+    OWNER_LEASE_MS,
+};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{net::UnixStream, process::CommandExt};
@@ -385,8 +388,10 @@ fn owner_loop(
     let mut peer_closed = false;
     let mut anchor_status = None;
     let mut broker_exited = false;
+    let mut turn_started = monotonic_ms();
     loop {
         let now = monotonic_ms();
+        let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
         if let Some(owned) = &mut children {
             if !broker_exited {
                 match owned.broker.try_wait() {
@@ -410,6 +415,17 @@ fn owner_loop(
         if scope.clip(now, 1).is_err() {
             monitor.stop(expired(&scope));
         } else if !broker_exited && now.saturating_sub(peer_seen) >= OWNER_LEASE_MS {
+            let peer_role = if children.is_some() {
+                "broker"
+            } else {
+                "supervisor"
+            };
+            record_lease(
+                &monitor.role,
+                peer_role,
+                now.saturating_sub(peer_seen),
+                turn,
+            );
             monitor.stop("peer lease");
         }
         if monitor.stopped.load(Ordering::SeqCst) {
@@ -1055,6 +1071,27 @@ fn native_supervision_process() {
                 Arc::new(AtomicBool::new(false)),
             );
         }
+        "silent-peer-control" => {
+            let (peer, _silent_peer) = UnixStream::pair().unwrap();
+            let (group, mut remote_group) = UnixStream::pair().unwrap();
+            std::thread::spawn(move || {
+                remote_group
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut frame = [0; 9];
+                let stopped = remote_group.read_exact(&mut frame).is_ok() && frame[0] == 4;
+                unsafe { libc::_exit(if stopped { 0 } else { 1 }) }
+            });
+            owner_loop(
+                Channel::new(peer).unwrap(),
+                Channel::new(group).unwrap(),
+                scope,
+                std::process::id() as i32,
+                monitor,
+                None,
+                Arc::new(AtomicBool::new(false)),
+            );
+        }
         _ => panic!("unsupported native mock role"),
     }
 }
@@ -1517,6 +1554,15 @@ mod tests {
                         super::super::recorded_stop_cause(&root.with_extension("log"), "receiver"),
                         "supervisor lease"
                     );
+                    let silence = super::super::recorded_silence(
+                        &root.with_extension("log"),
+                        "receiver",
+                        "supervisor",
+                    );
+                    assert!(
+                        silence.is_some_and(|ms| ms >= 1000),
+                        "the lease record must show the supervisor's measured silence: {silence:?}"
+                    );
                 }
             }
         }
@@ -1589,6 +1635,36 @@ mod tests {
         assert_eq!(
             super::super::recorded_stop_cause(&log, "queued-stop-control"),
             "peer stop"
+        );
+    }
+
+    #[test]
+    fn silent_peer_lapses_the_owner_lease() {
+        let root = crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
+            .join(format!("silent-peer-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(root.clone());
+        std::fs::create_dir(&root).unwrap();
+        let log = root.with_extension("log");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
+            .env_clear()
+            .env("SOUNDROBE_NATIVE_ROLE", "silent-peer-control")
+            .env("SOUNDROBE_NATIVE_OUTPUT", &root)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the owner must revoke its group first");
+        assert_eq!(
+            super::super::recorded_stop_cause(&log, "silent-peer-control"),
+            "peer lease"
+        );
+        let silence = super::super::recorded_silence(&log, "silent-peer-control", "supervisor");
+        assert!(
+            silence.is_some_and(|ms| ms >= super::OWNER_LEASE_MS),
+            "the lease record must show the peer's measured silence: {silence:?}"
         );
     }
 
