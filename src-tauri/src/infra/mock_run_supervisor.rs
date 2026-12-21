@@ -77,7 +77,6 @@ impl Scope {
 }
 
 const OWNER_LEASE_MS: u64 = 1_000;
-const STOP_CAUSE: &str = "anchor stop: ";
 
 fn recorded_stop_cause(log: &std::path::Path, process: &str) -> String {
     let prefix = format!("{process} stop: ");
@@ -90,11 +89,11 @@ fn recorded_stop_cause(log: &std::path::Path, process: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-use mac::{group_absent, monotonic_ms, run_anchor};
+use mac::{expired, group_absent, monotonic_ms, record_stop, run_anchor};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Scope, OWNER_LEASE_MS, STOP_CAUSE};
+    use super::{Scope, OWNER_LEASE_MS};
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
     use std::os::{fd::AsRawFd, unix::net::UnixStream};
@@ -145,7 +144,7 @@ mod mac {
         members == [group]
     }
 
-    fn expired(scope: &Scope) -> &'static str {
+    pub(super) fn expired(scope: &Scope) -> &'static str {
         if scope.executing {
             "execution deadline"
         } else {
@@ -154,7 +153,7 @@ mod mac {
     }
 
     fn terminate_own_group(group: i32, cause: &str) -> ! {
-        record(&format!("{STOP_CAUSE}{cause}\n"));
+        record_stop("anchor", cause);
         // Only the live group leader signals its own pinned group. Stored PGIDs
         // never confer signal authority to either external owner.
         if group > 1
@@ -186,6 +185,10 @@ mod mac {
         if std::fs::metadata("/dev/fd/2").is_ok_and(|stderr| stderr.is_file()) {
             let _ = std::io::stderr().write_all(line.as_bytes());
         }
+    }
+
+    pub(super) fn record_stop(process: &str, cause: &str) {
+        record(&format!("{process} stop: {cause}\n"));
     }
 
     fn event(owners: &mut [UnixStream; 2], op: u8, value: u64, group: i32) {
