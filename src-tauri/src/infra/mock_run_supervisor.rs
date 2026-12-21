@@ -99,7 +99,9 @@ fn recorded_silence(log: &std::path::Path, process: &str, peer: &str) -> Option<
 }
 
 #[cfg(target_os = "macos")]
-use mac::{expired, group_absent, monotonic_ms, record_lease, record_stop, run_anchor};
+use mac::{
+    expired, group_absent, in_execution_window, monotonic_ms, record_lease, record_stop, run_anchor,
+};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -134,6 +136,13 @@ mod mac {
             std::process::exit(78);
         }
         (time[0] as u64) * 1_000 + (time[1] as u64) / 1_000_000
+    }
+
+    // Reads the clock after the caller has read the frame. The sender stamped
+    // the deadline from a clock read that can postdate the turn's own reading.
+    pub(super) fn in_execution_window(deadline: u64, execution_ms: u64) -> bool {
+        let now = monotonic_ms();
+        deadline > now && deadline <= now.saturating_add(execution_ms)
     }
 
     pub(super) fn group_absent(group: i32) -> bool {
@@ -302,8 +311,7 @@ mod mac {
                     2 if child.is_some()
                         && !scope.executing
                         && transitions[i].is_none()
-                        && value > now
-                        && value <= now.saturating_add(scope.execution_ms) =>
+                        && in_execution_window(value, scope.execution_ms) =>
                     {
                         transitions[i] = Some(value)
                     }

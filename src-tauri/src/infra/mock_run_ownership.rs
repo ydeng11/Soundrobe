@@ -6,8 +6,8 @@ pub(crate) mod owner_launch;
 pub(crate) mod receiver;
 
 use super::{
-    expired, group_absent, monotonic_ms, record_lease, record_stop, run_anchor, Scope,
-    OWNER_LEASE_MS,
+    expired, group_absent, in_execution_window, monotonic_ms, record_lease, record_stop,
+    run_anchor, Scope, OWNER_LEASE_MS,
 };
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -454,8 +454,7 @@ fn owner_loop(
                     if children.is_some()
                         && pending.is_none()
                         && !scope.executing
-                        && deadline > now
-                        && deadline <= now.saturating_add(scope.execution_ms) =>
+                        && in_execution_window(deadline, scope.execution_ms) =>
                 {
                     pending = Some(deadline);
                     if group.send(2, deadline).is_err() || peer.send(11, deadline).is_err() {

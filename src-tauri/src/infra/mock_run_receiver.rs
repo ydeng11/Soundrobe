@@ -431,8 +431,7 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
                                 && !scope.executing
                                 && received.evidence == [0; 32]
                                 && received.result == [0; 32]
-                                && received.deadline > now
-                                && received.deadline <= now.saturating_add(scope.execution_ms) =>
+                                && in_execution_window(received.deadline, scope.execution_ms) =>
                             {
                                 supervisor_seen = now;
                                 if scope.execute(monotonic_ms()).is_err() {
