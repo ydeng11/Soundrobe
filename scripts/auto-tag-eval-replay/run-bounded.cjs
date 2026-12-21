@@ -877,7 +877,12 @@ async function main(output, executable, userLabelDirectory, mode) {
 }
 let activeAuthority;
 if (require.main === module) main(...process.argv.slice(2)).catch(async error => {
-  if (process.env.SOUNDROBE_STORAGE_REQUIRED === '1') process.exit(78);
+  if (process.env.SOUNDROBE_STORAGE_REQUIRED === '1') {
+    // A pipe or terminal on stderr could hold up this exit, which native
+    // containment waits on; a regular file cannot.
+    try { if (fs.fstatSync(2).isFile()) console.error(error); } catch { /* Exit 78 regardless. */ }
+    process.exit(78);
+  }
   console.error(error);
   if (admittedOutput) save(path.join(admittedOutput, 'driver-error.json'), { error: String(error), stack: error.stack });
   if (activeAuthority) {
