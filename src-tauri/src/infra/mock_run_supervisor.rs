@@ -76,12 +76,24 @@ impl Scope {
     }
 }
 
+const OWNER_LEASE_MS: u64 = 1_000;
+const STOP_CAUSE: &str = "anchor stop: ";
+
+fn recorded_stop_cause(log: &std::path::Path) -> String {
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix(STOP_CAUSE))
+        .expect("anchor recorded no stop cause")
+        .to_owned()
+}
+
 #[cfg(target_os = "macos")]
 use mac::{group_absent, monotonic_ms, run_anchor};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Scope;
+    use super::{Scope, OWNER_LEASE_MS, STOP_CAUSE};
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
     use std::os::{fd::AsRawFd, unix::net::UnixStream};
@@ -141,7 +153,7 @@ mod mac {
     }
 
     fn terminate_own_group(group: i32, cause: &str) -> ! {
-        record(&format!("anchor stop: {cause}\n"));
+        record(&format!("{STOP_CAUSE}{cause}\n"));
         // Only the live group leader signals its own pinned group. Stored PGIDs
         // never confer signal authority to either external owner.
         if group > 1
@@ -236,7 +248,10 @@ mod mac {
             if scope.clip(now, 1).is_err() {
                 terminate_own_group(group, expired(&scope));
             }
-            if last_seen.iter().any(|t| now.saturating_sub(*t) >= 1_000) {
+            if last_seen
+                .iter()
+                .any(|t| now.saturating_sub(*t) >= OWNER_LEASE_MS)
+            {
                 terminate_own_group(group, "lease");
             }
             for i in 0..2 {
@@ -405,6 +420,7 @@ mod tests {
         assert!(Scope::new(0, 300_000, 600_000, 10_001).is_err());
         assert!(Scope::new(0, 0, 600_000, 10_000).is_err());
         assert!(Scope::new(u64::MAX, 1, 1, 1).is_err());
+        assert_eq!(OWNER_LEASE_MS, 1_000);
     }
 
     #[cfg(target_os = "macos")]
@@ -420,16 +436,19 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
 
-        /// The anchor enforces a 1 s lease on each owner. The test owners
-        /// heartbeat like the real ones until a test deliberately silences one,
-        /// so a lease stop is always an intended stop.
+        const ANCHOR_EXECUTION_MS: u64 = 60_000;
+        const STOP_SLACK_MS: u64 = 10_000;
+
         struct Beat {
             beating: [bool; 2],
-            // Clocks sampled before each owner's last two complete frame writes.
-            previous: [u64; 2],
-            last: [u64; 2],
+            before_previous_write: [u64; 2],
+            before_last_write: [u64; 2],
             beats: [u32; 2],
             done: bool,
+        }
+
+        fn held_or_past(held: bool, deadline: u64) -> bool {
+            held || monotonic_ms() >= deadline
         }
 
         struct Control {
@@ -449,15 +468,13 @@ mod tests {
                 std::fs::create_dir(&root).unwrap();
                 std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
                 let barrier_listener = UnixListener::bind(root.join("barrier.sock")).unwrap();
-                // Only the roles that test preparation expiry keep a window that
-                // ends during the test, still long enough to cover startup; for
-                // every other role it can never be the stop cause.
-                let preparation_ms =
-                    if matches!(role, "spawn-blocked-deadline" | "partial-transition") {
-                        10_000
-                    } else {
-                        30_000
-                    };
+                let tests_preparation_expiry =
+                    matches!(role, "spawn-blocked-deadline" | "partial-transition");
+                let preparation_ms = if tests_preparation_expiry {
+                    10_000
+                } else {
+                    30_000
+                };
                 let paths = [root.join("supervisor.sock"), root.join("broker.sock")];
                 let listeners = paths.each_ref().map(|p| UnixListener::bind(p).unwrap());
                 let child = Command::new(std::env::current_exe().unwrap())
@@ -516,8 +533,8 @@ mod tests {
                     deadline: start + preparation_ms,
                     beat: Arc::new(Mutex::new(Beat {
                         beating: [false; 2],
-                        previous: [0; 2],
-                        last: [0; 2],
+                        before_previous_write: [0; 2],
+                        before_last_write: [0; 2],
                         beats: [0; 2],
                         done: false,
                     })),
@@ -528,13 +545,12 @@ mod tests {
                     assert_eq!((event, pid), (6, u64::from(control.child.id())));
                 }
                 if role.starts_with("spawn-blocked") {
-                    // The anchor connects its fault barrier before announcing
-                    // itself, so once event 6 has arrived a missing barrier is
-                    // final rather than slow.
                     barrier_listener.set_nonblocking(true).unwrap();
                     let stream = match barrier_listener.accept() {
                         Ok((stream, _)) => stream,
-                        other => panic!("anchor did not connect fault barrier: {other:?}"),
+                        other => panic!(
+                            "anchor announced itself before connecting its fault barrier: {other:?}"
+                        ),
                     };
                     stream.set_nonblocking(false).unwrap();
                     stream
@@ -548,8 +564,8 @@ mod tests {
                 }
                 *control.beat.lock().unwrap() = Beat {
                     beating: [true; 2],
-                    previous: [started; 2],
-                    last: [started; 2],
+                    before_previous_write: [started; 2],
+                    before_last_write: [started; 2],
                     beats: [0; 2],
                     done: false,
                 };
@@ -564,10 +580,14 @@ mod tests {
                         for (owner, mut stream) in streams.iter().enumerate() {
                             if beat.beating[owner] {
                                 let now = monotonic_ms();
-                                // One 9-byte write is one frame on the stream.
+                                // The test thread writes frames on this stream
+                                // too. XNU sends a write below the socket's send
+                                // low-water mark whole (sosend in
+                                // bsd/kern/uipc_socket.c), so each frame stays whole.
                                 if stream.write_all(&[1, 0, 0, 0, 0, 0, 0, 0, 0]).is_ok() {
-                                    beat.previous[owner] = beat.last[owner];
-                                    beat.last[owner] = now;
+                                    beat.before_previous_write[owner] =
+                                        beat.before_last_write[owner];
+                                    beat.before_last_write[owner] = now;
                                     beat.beats[owner] += 1;
                                 } else {
                                     beat.beating[owner] = false;
@@ -579,24 +599,23 @@ mod tests {
                 }));
                 control
             }
-            /// Stops this owner's heartbeats and returns the earliest clock at
-            /// which the anchor may enforce its lease. The anchor stamps a frame
-            /// with the clock it read at the top of the turn that read it, which
-            /// can precede the frame's write. It reads one frame per owner per
-            /// turn, so while it keeps up, the stamp follows the previous
-            /// frame's write.
-            fn silence(&self, owner: usize) -> u64 {
+            fn pause_heartbeats(&self, owner: usize) {
                 let until = Instant::now() + Duration::from_secs(10);
                 loop {
                     let mut beat = self.beat.lock().unwrap();
                     if beat.beats[owner] > 0 {
                         beat.beating[owner] = false;
-                        return beat.previous[owner] + 1_000;
+                        return;
                     }
                     drop(beat);
                     assert!(Instant::now() < until, "owner {owner} never heartbeat");
                     std::thread::sleep(Duration::from_millis(10));
                 }
+            }
+            // The anchor stamps a frame with the clock read at the start of the
+            // turn that reads it. That turn follows the previous frame's write.
+            fn earliest_lease_stop(&self, owner: usize) -> u64 {
+                self.beat.lock().unwrap().before_previous_write[owner] + OWNER_LEASE_MS
             }
             fn resume(&self, owner: usize) {
                 self.beat.lock().unwrap().beating[owner] = true;
@@ -611,22 +630,14 @@ mod tests {
                 stream.read_exact(&mut frame).unwrap();
                 (frame[0], u64::from_le_bytes(frame[1..].try_into().unwrap()))
             }
-            /// The cause the anchor recorded just before signalling its group.
             fn stop_cause(&self) -> String {
-                std::fs::read_to_string(self.root.join("anchor.log"))
-                    .unwrap()
-                    .lines()
-                    .find_map(|line| line.strip_prefix("anchor stop: "))
-                    .expect("anchor recorded no stop cause")
-                    .to_owned()
+                recorded_stop_cause(&self.root.join("anchor.log"))
             }
             fn wait_killed(&mut self) -> u64 {
                 self.wait_killed_by(monotonic_ms() + 30_000)
             }
-            /// Fails if the anchor is seen alive at or after `limit`; returns a
-            /// clock sampled after its death was observed.
             fn wait_killed_by(&mut self, limit: u64) -> u64 {
-                let died = loop {
+                let seen_dead_at = loop {
                     let sampled = monotonic_ms();
                     if let Some(status) = self.child.try_wait().unwrap() {
                         assert_eq!(status.signal(), Some(9), "anchor status: {status}");
@@ -640,7 +651,7 @@ mod tests {
                     assert!(Instant::now() < until, "execution group quiescence unknown");
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                died
+                seen_dead_at
             }
         }
 
@@ -764,16 +775,13 @@ mod tests {
                     });
                 }
             }
-            // Execution far beyond every bound the tests wait for, so a
-            // transition deadline the anchor ignored can never pass for one
-            // it enforced.
             let scope = Scope::new(
                 std::env::var("ANCHOR_TEST_START").unwrap().parse().unwrap(),
                 std::env::var("ANCHOR_TEST_PREPARATION")
                     .unwrap()
                     .parse()
                     .unwrap(),
-                60_000,
+                ANCHOR_EXECUTION_MS,
                 1_000,
             )
             .unwrap();
@@ -824,8 +832,7 @@ mod tests {
             c.barrier.as_mut().unwrap().read_exact(&mut ready).unwrap();
             assert_eq!(ready, [1]);
             assert!(monotonic_ms() < c.deadline);
-            // A blocked spawn must not delay the deadline by more than 10 s.
-            c.wait_killed_by(c.deadline + 10_000);
+            c.wait_killed_by(c.deadline + STOP_SLACK_MS);
             assert_eq!(c.stop_cause(), "preparation deadline");
             assert!(
                 !c.root.join("descendant.pid").exists(),
@@ -869,7 +876,7 @@ mod tests {
                 .or_else(|| panic.downcast_ref::<&str>().copied())
                 .unwrap_or("");
             assert!(
-                reason.starts_with("anchor did not connect fault barrier:"),
+                reason.starts_with("anchor announced itself before connecting its fault barrier:"),
                 "unexpected startup failure: {reason}"
             );
             assert!(
@@ -959,19 +966,16 @@ mod tests {
                 Control::send(owner, 2, deadline);
                 Control::send(owner, 3, 0);
             }
-            // A death or departure is early only if a clock read after seeing
-            // it is still before the deadline.
             let positive_until = monotonic_ms() + 150;
             while monotonic_ms() < positive_until {
                 let anchor_alive = c.child.try_wait().unwrap().is_none();
                 let descendant_held = unsafe { getpgid(descendant) } == c.child.id() as i32;
-                let seen_at = monotonic_ms();
                 assert!(
-                    anchor_alive || seen_at >= deadline,
+                    held_or_past(anchor_alive, deadline),
                     "unintended early anchor termination"
                 );
                 assert!(
-                    descendant_held || seen_at >= deadline,
+                    held_or_past(descendant_held, deadline),
                     "descendant must still inhabit the registered group before deadline"
                 );
                 if !anchor_alive || !descendant_held {
@@ -979,10 +983,9 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            // The anchor's own 60 s execution window ends long after this bound.
-            let died = c.wait_killed_by(deadline + 10_000);
+            let seen_dead_at = c.wait_killed_by(deadline + STOP_SLACK_MS);
             assert!(
-                died >= deadline,
+                seen_dead_at >= deadline,
                 "termination must follow the matched transition deadline"
             );
             assert_eq!(c.stop_cause(), "execution deadline");
@@ -1003,27 +1006,27 @@ mod tests {
                 for owner in &mut c.owners {
                     assert_eq!(Control::receive(owner).0, 7);
                 }
-                // Far enough out that the deadline cannot end the anchor before
-                // the rejected frame has been read.
-                let deadline = monotonic_ms() + 20_000;
+                let unreached_deadline = monotonic_ms() + 20_000;
                 Control::send(
                     &mut c.owners[0],
                     2,
                     if fault == "past" {
                         monotonic_ms() - 1
                     } else {
-                        deadline
+                        unreached_deadline
                     },
                 );
-                // After a past transition the anchor may already have stopped.
                 let second = if fault == "mismatch" {
-                    deadline + 1
+                    unreached_deadline + 1
                 } else {
-                    deadline
+                    unreached_deadline
                 };
-                let _ = c.owners[1].write_all(&[&[2], second.to_le_bytes().as_slice()].concat());
+                let sent = c.owners[1].write_all(&[&[2], second.to_le_bytes().as_slice()].concat());
+                if fault != "past" {
+                    sent.unwrap();
+                }
                 if fault == "duplicate" {
-                    Control::send(&mut c.owners[0], 2, deadline);
+                    Control::send(&mut c.owners[0], 2, unreached_deadline);
                 }
                 c.wait_killed();
                 assert_eq!(
@@ -1045,8 +1048,7 @@ mod tests {
                 assert_eq!(Control::receive(owner).0, 7);
                 assert_eq!(Control::receive(owner), (8, 0));
             }
-            // No heartbeat may land inside the fragment.
-            c.silence(0);
+            c.pause_heartbeats(0);
             c.owners[0].write_all(&[1, 0, 0]).unwrap();
             std::thread::sleep(Duration::from_millis(20));
             assert!(
@@ -1075,7 +1077,7 @@ mod tests {
             for owner in &mut c.owners {
                 assert_eq!(Control::receive(owner).0, 7);
             }
-            c.silence(0);
+            c.pause_heartbeats(0);
             c.owners[0].write_all(&[2, 0, 0]).unwrap();
             c.owners[0].shutdown(std::net::Shutdown::Write).unwrap();
             c.wait_killed();
@@ -1092,12 +1094,10 @@ mod tests {
             for owner in &mut c.owners {
                 assert_eq!(Control::receive(owner).0, 7);
             }
-            // Inside the anchor's 60 s execution window and far beyond both the
-            // preparation deadline and the bound below.
-            let execution_deadline = monotonic_ms() + 50_000;
+            let execution_deadline = monotonic_ms() + ANCHOR_EXECUTION_MS - STOP_SLACK_MS;
             Control::send(&mut c.owners[0], 2, execution_deadline);
-            let died = c.wait_killed_by(c.deadline + 10_000);
-            assert!(died >= c.deadline);
+            let seen_dead_at = c.wait_killed_by(c.deadline + STOP_SLACK_MS);
+            assert!(seen_dead_at >= c.deadline);
             assert_eq!(c.stop_cause(), "preparation deadline");
         }
 
@@ -1108,12 +1108,11 @@ mod tests {
                 for owner in &mut c.owners {
                     assert_eq!(Control::receive(owner).0, 7);
                 }
-                // The other owner keeps heartbeating, and an open channel is not
-                // liveness: the silent owner's lease must stop the anchor.
-                let lease = c.silence(silent);
-                let died = c.wait_killed_by(lease + 10_000);
+                c.pause_heartbeats(silent);
+                let lease = c.earliest_lease_stop(silent);
+                let seen_dead_at = c.wait_killed_by(lease + STOP_SLACK_MS);
                 assert!(
-                    died >= lease,
+                    seen_dead_at >= lease,
                     "unintended early termination is not lease enforcement"
                 );
                 assert_eq!(c.stop_cause(), "lease");
@@ -1187,7 +1186,7 @@ mod tests {
             while monotonic_ms() < positive_until {
                 let alive = c.child.try_wait().unwrap().is_none();
                 assert!(
-                    alive || monotonic_ms() >= deadline,
+                    held_or_past(alive, deadline),
                     "the blocked payload must survive until the deadline"
                 );
                 if !alive {
@@ -1195,9 +1194,8 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            // The anchor's own 60 s execution window ends long after this bound.
-            let died = c.wait_killed_by(deadline + 10_000);
-            assert!(died >= deadline);
+            let seen_dead_at = c.wait_killed_by(deadline + STOP_SLACK_MS);
+            assert!(seen_dead_at >= deadline);
             assert_eq!(c.stop_cause(), "execution deadline");
             eprintln!("blocked Node payload={payload_id} anchor/group={} observed HTTP 200 ready before absolute deadline={deadline}; SIGKILL, reaped anchor and ESRCH confirmed", c.child.id());
         }

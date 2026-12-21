@@ -5,7 +5,7 @@ pub(crate) mod owner_launch;
 #[path = "mock_run_receiver.rs"]
 pub(crate) mod receiver;
 
-use super::{group_absent, monotonic_ms, run_anchor, Scope};
+use super::{group_absent, monotonic_ms, run_anchor, Scope, OWNER_LEASE_MS};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{net::UnixStream, process::CommandExt};
@@ -395,7 +395,7 @@ fn owner_loop(
             scope.stop(now);
         }
         if scope.clip(now, 1).is_err()
-            || (!broker_exited && now.saturating_sub(peer_seen) >= 1_000)
+            || (!broker_exited && now.saturating_sub(peer_seen) >= OWNER_LEASE_MS)
             || monitor.stopped.load(Ordering::SeqCst)
         {
             monitor.stopped.store(true, Ordering::SeqCst);
@@ -736,6 +736,8 @@ struct OwnedChildren {
     receiver: Option<receiver::SupervisorLink>,
 }
 
+const DEAD_ANCHOR_HANG_CUTOFF_SECS: u64 = 20;
+
 #[test]
 #[ignore = "explicit native mock ownership process entry; never application code"]
 fn native_supervision_process() {
@@ -962,8 +964,10 @@ fn native_supervision_process() {
             while anchor.try_wait().unwrap().is_none() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            // A live broker, so only the reaped anchor can revoke these owners.
-            let broker = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            let live_broker_stand_in = Command::new("/bin/sleep")
+                .arg((DEAD_ANCHOR_HANG_CUTOFF_SECS + 10).to_string())
+                .spawn()
+                .unwrap();
             std::thread::spawn(move || {
                 let _keep_group_open = remote_group;
                 loop {
@@ -984,7 +988,7 @@ fn native_supervision_process() {
                 monitor,
                 Some(OwnedChildren {
                     anchor,
-                    broker,
+                    broker: live_broker_stand_in,
                     receiver: None,
                 }),
                 Arc::new(AtomicBool::new(false)),
@@ -1190,8 +1194,6 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    /// A test's own scratch root: removed with its log when the test passes,
-    /// kept and named when it fails.
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -1214,7 +1216,6 @@ mod tests {
             .unwrap()
             .join(format!("native-bootstrap-{}", uuid::Uuid::new_v4()));
         let _scratch = Scratch(root.clone());
-        // Windows that cover startup and acceptance; neither expires in a pass.
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
             .env_clear()
@@ -1272,9 +1273,6 @@ mod tests {
             .stderr(log)
             .spawn()
             .unwrap();
-        // Under heavy load the broker has taken over 45 s to start here. The
-        // fault must land inside the child's 120 s preparation window, so
-        // expiry can never be what ends this chain.
         let until = Instant::now() + Duration::from_secs(100);
         while !root.join("authority/ready.json").exists() && Instant::now() < until {
             if child.try_wait().unwrap().is_some() {
@@ -1286,7 +1284,6 @@ mod tests {
         if root.is_dir() {
             std::fs::write(root.join("fault.request"), b"broker-loss").unwrap();
         }
-        // Far below the preparation deadline: only the broker loss ends it.
         let until = Instant::now() + Duration::from_secs(10);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -1300,6 +1297,12 @@ mod tests {
             real_broker_ready,
             "native ownership did not start the maintained broker; log {}",
             root.with_extension("log").display()
+        );
+        let cause = super::super::recorded_stop_cause(&root.with_extension("log"));
+        let broker_loss_outcomes = ["eof", "stop", "lease", "payload failed"];
+        assert!(
+            broker_loss_outcomes.contains(&cause.as_str()),
+            "broker loss did not end the anchor: {cause}"
         );
         let descriptor: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("authority/ready.json")).unwrap())
@@ -1322,6 +1325,7 @@ mod tests {
 
     #[test]
     fn receiver_requires_timely_witness_and_observed_successful_exit() {
+        let hang_cutoff = Duration::from_secs(20);
         for control in [
             "positive",
             "missing",
@@ -1349,18 +1353,17 @@ mod tests {
                 crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                     .join(format!("receiver-{control}-{}", uuid::Uuid::new_v4()));
             let _scratch = Scratch(root.clone());
-            let execution_ms = match control {
-                // Accepted controls finish far inside this window.
-                "positive" | "cancel-after" | "fragmented" => 10_000,
-                // These must reach their fault boundary inside the window,
-                // which then has to expire.
-                "verify-blocked"
-                | "record-renamed"
-                | "post-cas-gap"
-                | "suspended-after-witness" => 2_000,
-                // The rest are rejected before or at expiry, and their sender
-                // delays are relative to the window.
-                _ => 400,
+            let complete = matches!(control, "positive" | "cancel-after" | "fragmented");
+            let reaches_fault_boundary = matches!(
+                control,
+                "verify-blocked" | "record-renamed" | "post-cas-gap" | "suspended-after-witness"
+            );
+            let execution_ms = if complete {
+                10_000
+            } else if reaches_fault_boundary {
+                2_000
+            } else {
+                400
             };
             let log = std::fs::File::create(root.with_extension("log")).unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
@@ -1369,8 +1372,12 @@ mod tests {
                 .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
                 .env("SOUNDROBE_NATIVE_ROLE", "receiver")
                 .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-                // Covers startup; no control depends on preparation expiry.
-                .env("SOUNDROBE_NATIVE_PREPARATION_MS", "30000")
+                .env(
+                    "SOUNDROBE_NATIVE_PREPARATION_MS",
+                    (hang_cutoff + Duration::from_secs(10))
+                        .as_millis()
+                        .to_string(),
+                )
                 .env("SOUNDROBE_NATIVE_EXECUTION_MS", execution_ms.to_string())
                 .env("SOUNDROBE_NATIVE_CONTROL", format!("receiver-{control}"))
                 .stdin(Stdio::null())
@@ -1380,12 +1387,10 @@ mod tests {
                 .unwrap();
             let started = Instant::now();
             if control == "suspended-after-witness" {
-                // The receiver records the sender's identity after spawning it,
-                // so the sender can announce its witness first.
                 while !root.join("witness-sent-before-suspension").exists()
                     || !root.join("supervisor-identity.json").exists()
                 {
-                    assert!(started.elapsed() < Duration::from_secs(20));
+                    assert!(started.elapsed() < hang_cutoff);
                     assert!(child.try_wait().unwrap().is_none());
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -1406,8 +1411,6 @@ mod tests {
                     if String::from_utf8_lossy(&state.stdout).contains('T') {
                         break;
                     }
-                    // The receiver kills the sender at its deadline, so a sender
-                    // that never stops fails the check above first.
                     assert!(
                         witnessed.elapsed() < Duration::from_secs(10),
                         "actual sender suspension"
@@ -1419,13 +1422,9 @@ mod tests {
                 if let Some(status) = child.try_wait().unwrap() {
                     break status;
                 }
-                assert!(
-                    started.elapsed() < Duration::from_secs(20),
-                    "receiver hung: {control}"
-                );
+                assert!(started.elapsed() < hang_cutoff, "receiver hung: {control}");
                 std::thread::sleep(Duration::from_millis(5));
             };
-            let complete = matches!(control, "positive" | "cancel-after" | "fragmented");
             assert_eq!(
                 status.success(),
                 complete,
@@ -1505,10 +1504,7 @@ mod tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            // Hang detector. The peer heartbeats and the group channel stays
-            // open, so neither EOF nor a lease can stop these owners; only
-            // revocation on the reaped anchor exits 78.
-            if start.elapsed() > Duration::from_secs(20) {
+            if start.elapsed() > Duration::from_secs(super::DEAD_ANCHOR_HANG_CUTOFF_SECS) {
                 child.kill().unwrap();
                 break child.wait().unwrap();
             }
@@ -1575,19 +1571,10 @@ mod tests {
                 crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                     .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
             let _scratch = Scratch(root.clone());
-            // file-sync and provisional-rename park the broker's staging, so
-            // only execution expiry ends them: their window must cover the
-            // work up to that boundary, which has taken over 6 s under load,
-            // and then expire. The others never reach expiry in a pass.
-            let execution_ms: u64 = if matches!(control, "file-sync" | "provisional-rename") {
-                20_000
-            } else {
-                30_000
-            };
+            let parks_staging = matches!(control, "file-sync" | "provisional-rename");
+            let execution_ms: u64 = if parks_staging { 20_000 } else { 30_000 };
             let preparation_ms: u64 = 60_000;
-            // No chain outlives both windows; past them, with slack for
-            // teardown, it is hung.
-            let bound = Duration::from_millis(preparation_ms + execution_ms + 10_000);
+            let hang_cutoff = Duration::from_millis(preparation_ms + execution_ms + 10_000);
             let log = std::fs::File::create(root.with_extension("log")).unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", super::ENTRY, "--ignored", "--nocapture"])
@@ -1595,7 +1582,6 @@ mod tests {
                 .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
                 .env("SOUNDROBE_NATIVE_ROLE", "receiver")
                 .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-                // Covers the real broker's startup; never the stop cause.
                 .env(
                     "SOUNDROBE_NATIVE_PREPARATION_MS",
                     preparation_ms.to_string(),
@@ -1613,7 +1599,7 @@ mod tests {
                     break status;
                 }
                 assert!(
-                    started.elapsed() < bound,
+                    started.elapsed() < hang_cutoff,
                     "bounded managed finalization: {control}"
                 );
                 std::thread::sleep(Duration::from_millis(5));
@@ -1648,7 +1634,7 @@ mod tests {
             if control != "positive" {
                 while !super::super::group_absent(group) {
                     assert!(
-                        started.elapsed() < bound,
+                        started.elapsed() < hang_cutoff,
                         "bounded failed-finalization containment: {control}"
                     );
                     std::thread::sleep(Duration::from_millis(2));
@@ -1694,12 +1680,9 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let log = std::fs::File::create(root.join("native.log")).unwrap();
         let execution_ms: u64 = match control {
-            // Joint retirement must complete inside the window.
             "retirement" => 30_000,
-            // The payload's exit, leaving its descendant, must be observed
-            // inside the window.
             "retirement-descendant" => 10_000,
-            _ => 1_000,
+            _ => 5_000,
         };
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -1712,7 +1695,6 @@ mod tests {
             .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
             .env("SOUNDROBE_NATIVE_ROLE", "supervisor")
             .env("SOUNDROBE_NATIVE_OUTPUT", &root)
-            // Covers startup; containment must be seen long before it ends.
             .env("SOUNDROBE_NATIVE_PREPARATION_MS", "60000")
             .env("SOUNDROBE_NATIVE_EXECUTION_MS", execution_ms.to_string())
             .env("SOUNDROBE_NATIVE_CONTROL", control)
@@ -1750,7 +1732,6 @@ mod tests {
             unsafe { libc::getpgid(ready["pid"].as_u64().unwrap() as i32) },
             group
         );
-        // The payload records the exchange after it has answered.
         let until = Instant::now() + Duration::from_secs(10);
         while !root.join("wire-observed").exists() {
             assert!(
@@ -1765,9 +1746,8 @@ mod tests {
         let fault_at = super::super::monotonic_ms();
         std::fs::write(root.join("fault.request"), control).unwrap();
         let stopped = Instant::now();
-        // The once-only deadline the owners record when execution begins.
-        let deadline =
-            matches!(control, "execution-deadline" | "retirement-descendant").then(|| {
+        let execution_deadline = matches!(control, "execution-deadline" | "retirement-descendant")
+            .then(|| {
                 let scope = root.join("execution-scope.json");
                 let until = Instant::now() + Duration::from_secs(10);
                 while !scope.exists() {
@@ -1806,7 +1786,7 @@ mod tests {
                 unsafe { libc::getpgid(descendant["pid"].as_u64().unwrap() as i32) } == group;
             let owner_alive = child.try_wait().unwrap().is_none();
             assert!(
-                super::super::monotonic_ms() < deadline.unwrap(),
+                super::super::monotonic_ms() < execution_deadline.unwrap(),
                 "the payload exit was observed only after the execution deadline"
             );
             assert!(
@@ -1815,16 +1795,16 @@ mod tests {
             );
             assert!(owner_alive);
         }
-        // Containment must follow its own cause within 10 s. The payload's
-        // 60 s busy wait, the 60 s preparation window and retirement's 30 s
-        // execution window all end far later, so none of them can pass for it.
-        let bound = deadline.unwrap_or(fault_at) + 10_000;
+        let containment_cutoff = execution_deadline.unwrap_or(fault_at) + 10_000;
         let contained_at = loop {
             let checked = super::super::monotonic_ms();
             if super::super::group_absent(group) {
                 break super::super::monotonic_ms();
             }
-            assert!(checked < bound, "{control} failed to contain the group");
+            assert!(
+                checked < containment_cutoff,
+                "{control} failed to contain the group"
+            );
             std::thread::sleep(Duration::from_millis(5));
         };
         let status = loop {
@@ -1835,8 +1815,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(status.success(), control == "retirement");
-        if let Some(deadline) = deadline {
-            assert!(contained_at >= deadline, "not the execution deadline");
+        let expected_causes: &[&str] = match control {
+            "broker-loss" | "supervisor-loss" => &["eof", "stop"],
+            "retirement" => &["retired"],
+            _ => &["execution deadline", "stop"],
+        };
+        let cause = super::super::recorded_stop_cause(&root.join("native.log"));
+        assert!(
+            expected_causes.contains(&cause.as_str()),
+            "{control} ended the anchor for {cause}"
+        );
+        if let Some(execution_deadline) = execution_deadline {
+            assert!(
+                contained_at >= execution_deadline,
+                "not the execution deadline"
+            );
         }
         if control == "supervisor-loss" {
             use std::os::unix::process::ExitStatusExt;
@@ -1857,7 +1850,6 @@ mod tests {
             "infra::mock_run_authority::supervisor::ownership::",
             "native_supervision_process"
         );
-        // An absolute window, as the receiver passes one, that covers startup.
         let start = super::super::monotonic_ms();
         let deadline = start + 2_000;
         let mut child = Command::new(std::env::current_exe().unwrap())
