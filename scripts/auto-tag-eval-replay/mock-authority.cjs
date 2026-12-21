@@ -179,12 +179,14 @@ async function start(binary, output, membership, bindings, fault, supervision) {
   }
   const ready = path.join(directory, 'ready.json');
   const descriptor = await new Promise((resolve, reject) => {
-    const watcher = fs.watch(directory, () => {
+    // Polled, not watched: macOS starts FSEvents asynchronously, so a watcher
+    // can miss a ready.json that lands just after the check below.
+    const poll = setInterval(() => {
       if (fs.existsSync(ready)) finish(null, JSON.parse(fs.readFileSync(ready)));
-    });
+    }, 25);
     const timer = setTimeout(() => finish(Error('mock broker startup unavailable')), 20000);
     const finish = (error, value) => {
-      watcher.close(); clearTimeout(timer);
+      clearInterval(poll); clearTimeout(timer);
       if (error) reject(error); else resolve(value);
     };
     exited?.then(() => { if (!fs.existsSync(ready)) finish(Error('mock broker exited before readiness')); });

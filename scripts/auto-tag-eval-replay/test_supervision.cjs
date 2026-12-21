@@ -1507,3 +1507,22 @@ test('storage audit validates issuance history, terminal reserve and both origin
     assert.notEqual(check().status,0);
   } finally { fs.rmSync(root,{recursive:true}); }
 });
+
+test('broker readiness is read even when the directory watcher reports nothing', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { start } = require('./mock-authority.cjs');
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-authority-ready-'));
+  const watch = fs.watch;
+  // macOS starts FSEvents asynchronously, so a watcher can miss a file that
+  // lands just after the first existence check.
+  fs.watch = () => ({ close() {} });
+  try {
+    const started = start('unused', output, [], {}, null, true);
+    setTimeout(() => fs.writeFileSync(path.join(output, 'authority', 'ready.json'), '{"mode":"other"}'), 50);
+    // The mode check runs only after the readiness file is read.
+    await assert.rejects(started, /mock broker mode mismatch/);
+  } finally {
+    fs.watch = watch;
+    fs.rmSync(output, { recursive: true });
+  }
+});
