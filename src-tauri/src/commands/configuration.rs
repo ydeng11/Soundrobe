@@ -216,31 +216,91 @@ mod tests {
     }
 
     #[cfg(feature = "desktop")]
-    #[test]
-    fn the_assistant_cannot_send_the_saved_key_to_a_new_endpoint() {
-        use crate::commands::assistant::resolve_credentials;
-        let dir = std::env::temp_dir().join(format!("soundrobe-llm-test-{}", uuid::Uuid::new_v4()));
-        let config = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
-        let assistant = AssistantServicesState::default();
-        let set = |key: &str, value: Value| {
-            set_config_and_sync_assistant(&config, &assistant, key, &value)
-        };
-        let assistant_key = || {
-            let snapshot = assistant.snapshot().unwrap();
-            resolve_credentials(
-                config.raw().llm_api_key.as_deref(),
+    struct Desktop {
+        config: ConfigState,
+        assistant: AssistantServicesState,
+    }
+
+    #[cfg(feature = "desktop")]
+    impl Desktop {
+        fn open(dir: &std::path::Path, env: EnvMap) -> Self {
+            Self {
+                config: ConfigState::init_in_with_env(dir.to_path_buf(), Arc::new(env)),
+                assistant: AssistantServicesState::default(),
+            }
+        }
+
+        fn save(&self, key: &str, value: Value) -> Result<(), String> {
+            set_config_and_sync_assistant(&self.config, &self.assistant, key, &value);
+            Ok(())
+        }
+
+        fn assistant_key(&self) -> Option<String> {
+            let snapshot = self.assistant.snapshot().unwrap();
+            crate::commands::assistant::resolve_credentials(
+                self.config.raw().llm_api_key.as_deref(),
                 None,
                 &snapshot.api_key,
                 &snapshot.model,
             )
             .0
-        };
-        set("llmBaseUrl", json!("https://saved.test/v1"));
-        set("llmApiKey", json!("sk-saved"));
-        assert_eq!(assistant_key().as_deref(), Some("sk-saved"));
+        }
+    }
 
-        set("llmBaseUrl", json!("https://elsewhere.test/v1"));
+    #[cfg(feature = "desktop")]
+    fn data_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("soundrobe-llm-test-{}", uuid::Uuid::new_v4()))
+    }
 
-        assert_eq!(assistant_key(), None);
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_assistant_cannot_send_the_saved_key_to_a_new_endpoint() {
+        let desktop = Desktop::open(&data_dir(), EnvMap::new());
+        desktop
+            .save("llmBaseUrl", json!("https://saved.test/v1"))
+            .unwrap();
+        desktop.save("llmApiKey", json!("sk-saved")).unwrap();
+        assert_eq!(desktop.assistant_key().as_deref(), Some("sk-saved"));
+
+        desktop
+            .save("llmBaseUrl", json!("https://elsewhere.test/v1"))
+            .unwrap();
+
+        assert_eq!(desktop.assistant_key(), None);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_assistant_sends_no_key_after_the_server_moves_the_shared_endpoint() {
+        let dir = data_dir();
+        let desktop = Desktop::open(&dir, EnvMap::new());
+        desktop
+            .save("llmBaseUrl", json!("https://saved.test/v1"))
+            .unwrap();
+        desktop.save("llmApiKey", json!("sk-saved")).unwrap();
+        let server = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+
+        server
+            .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
+            .unwrap();
+        desktop.save("llmModel", json!("m")).unwrap();
+
+        assert_eq!(
+            desktop.config.raw().llm_base_url.as_deref(),
+            Some("https://elsewhere.test/v1")
+        );
+        assert_eq!(desktop.assistant_key(), None);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn desktop_settings_report_a_refused_setting() {
+        let desktop = Desktop::open(&data_dir(), EnvMap::new().set("LLM_API_KEY", "env-key"));
+
+        let error = desktop
+            .save("llmBaseUrl", json!("https://elsewhere.test/v1"))
+            .unwrap_err();
+
+        assert!(error.contains("LLM_API_KEY"), "{error}");
     }
 }

@@ -530,6 +530,23 @@ describe("SettingsModal", () => {
     expect(keyStart).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
   });
 
+  it("stays open and says why when a setting is refused", async () => {
+    const onClose = vi.fn();
+    window.api.getConfig = vi.fn().mockResolvedValue({ llmModel: "model", llmProvider: "openrouter" });
+    window.api.setConfig = vi.fn(async (key: string) => {
+      if (key === "llmProvider") {
+        throw new Error("the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set");
+      }
+    });
+
+    render(<SettingsModal open={true} onClose={onClose} />);
+    fireEvent.change(await screen.findByDisplayValue("OpenRouter"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByText("Save"));
+
+    expect(await screen.findByText(/comes from LLM_API_KEY/)).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("passes empty key to testLlmConnection when displayed key is masked", async () => {
     const testLlmConnection = vi
       .fn()

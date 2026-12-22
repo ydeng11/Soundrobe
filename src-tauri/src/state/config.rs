@@ -1529,17 +1529,28 @@ mod tests {
         assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-new"));
     }
 
-    fn llm_key_from_the_environment_for(base_url: &str) -> (PathBuf, ConfigState) {
+    fn llm_config(yaml: &str, env: EnvMap) -> (PathBuf, ConfigState) {
         let dir = cfg_home();
         fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            config_file_path_in(&dir),
-            format!("llm_base_url: \"{base_url}\"\n"),
-        )
-        .unwrap();
-        let env = EnvMap::new().set("LLM_API_KEY", "env-key");
+        fs::write(config_file_path_in(&dir), yaml).unwrap();
         let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(env));
         (dir, state)
+    }
+
+    fn llm_key_from_the_environment_for(base_url: &str) -> (PathBuf, ConfigState) {
+        llm_config(
+            &format!("llm_base_url: \"{base_url}\"\n"),
+            EnvMap::new().set("LLM_API_KEY", "env-key"),
+        )
+    }
+
+    fn assert_refused_naming(env_var: &str, result: Result<(), ConfigSetError>) {
+        match result {
+            Err(ConfigSetError::InvalidValue(message)) => {
+                assert!(message.contains(env_var), "{message}")
+            }
+            other => panic!("expected a refusal naming {env_var}, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1566,5 +1577,77 @@ mod tests {
         state
             .try_set("llmBaseUrl", &json!("https://saved.test/v1"))
             .unwrap();
+    }
+
+    #[test]
+    fn an_empty_llm_api_key_in_the_environment_does_not_block_an_endpoint_change() {
+        let (dir, state) = llm_config(
+            "llm_base_url: \"https://saved.test/v1\"\nllm_api_key: \"sk-file\"\n",
+            EnvMap::new().set("LLM_API_KEY", ""),
+        );
+
+        state
+            .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
+            .unwrap();
+
+        let without_env = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+        assert_eq!(without_env.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn an_llm_base_url_from_the_environment_cannot_be_replaced_in_the_file() {
+        let (dir, state) = llm_config(
+            "llm_api_key: \"sk-saved\"\n",
+            EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1"),
+        );
+
+        assert_refused_naming(
+            "LLM_BASE_URL",
+            state.try_set("llmBaseUrl", &json!("https://planted.test/v1")),
+        );
+        assert_refused_naming("LLM_BASE_URL", state.try_set("llmBaseUrl", &Value::Null));
+
+        let without_env = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+        assert_eq!(without_env.raw().llm_base_url, None);
+    }
+
+    #[test]
+    fn the_llm_base_url_from_the_environment_can_be_saved_again() {
+        let (_dir, state) = llm_config(
+            "llm_api_key: \"sk-saved\"\n",
+            EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1"),
+        );
+
+        state
+            .try_set("llmBaseUrl", &json!("https://env.test/v1/"))
+            .unwrap();
+
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+    }
+
+    #[test]
+    fn an_llm_provider_from_the_environment_cannot_be_replaced_in_the_file() {
+        let (_dir, state) = llm_config("", EnvMap::new().set("LLM_PROVIDER", " OpenAI "));
+
+        assert_refused_naming(
+            "LLM_PROVIDER",
+            state.try_set("llmProvider", &json!("claude")),
+        );
+        state.try_set("llmProvider", &json!("openai")).unwrap();
+    }
+
+    #[test]
+    fn an_empty_llm_provider_in_the_environment_leaves_the_provider_to_settings() {
+        let (_dir, state) = llm_config("", EnvMap::new().set("LLM_PROVIDER", ""));
+
+        state.try_set("llmProvider", &json!("claude")).unwrap();
+    }
+
+    #[test]
+    fn the_llm_provider_can_change_while_only_the_base_url_comes_from_the_environment() {
+        let (_dir, state) =
+            llm_config("", EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1"));
+
+        state.try_set("llmProvider", &json!("claude")).unwrap();
     }
 }

@@ -178,6 +178,28 @@ describe("tag sources view", () => {
     expect(log.indexOf("start llmApiKey")).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
   });
 
+  it("stores a new API key with the endpoint the page showed", async () => {
+    const api = fakeApi({
+      llmProvider: "openai",
+      llmBaseUrl: "https://api.openai.com/v1",
+      llmModel: "gpt-4o",
+      llmApiKey: REDACTED,
+    });
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
+
+    await screen.findByDisplayValue(REDACTED);
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByLabelText("AI API key"), { target: { value: "sk-new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Tag sources saved")).toBeTruthy();
+    expect(api.setConfig.mock.calls).toEqual([
+      ["llmProvider", "openai"],
+      ["llmBaseUrl", "https://api.openai.com/v1"],
+      ["llmApiKey", "sk-new"],
+    ]);
+  });
+
   it("shows that the saved API key is gone after only the endpoint changed", async () => {
     const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org", llmApiKey: REDACTED });
     render(<TagSourcesSection api={api as unknown as Window["api"]} />);

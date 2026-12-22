@@ -2322,3 +2322,36 @@ mod deterministic_contract_tests {
         path
     }
 }
+
+#[cfg(test)]
+mod ai_client_tests {
+    use super::*;
+    use crate::infra::openrouter::{LlmEndpoint, ProviderKind};
+    use crate::state::config::EnvMap;
+
+    fn audit_ai_endpoint(settings: &[(&str, &str)]) -> LlmEndpoint {
+        let dir =
+            std::env::temp_dir().join(format!("soundrobe-audit-llm-{}", uuid::Uuid::new_v4()));
+        let config = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+        for (key, value) in settings {
+            config.try_set(key, &serde_json::json!(value)).unwrap();
+        }
+        audit_clients(&ProviderState::default(), &config)
+            .0
+            .unwrap()
+            .endpoint()
+    }
+
+    #[test]
+    fn audit_ai_checks_go_to_the_saved_provider_and_endpoint() {
+        let claude = audit_ai_endpoint(&[("llmProvider", "claude"), ("llmApiKey", "sk-ant")]);
+        assert_eq!(claude.base_url, "https://api.anthropic.com/v1");
+        assert_eq!(claude.provider, ProviderKind::Anthropic);
+
+        let custom = audit_ai_endpoint(&[
+            ("llmBaseUrl", "https://llm.example.test/v1"),
+            ("llmApiKey", "sk-custom"),
+        ]);
+        assert_eq!(custom.base_url, "https://llm.example.test/v1");
+    }
+}

@@ -445,6 +445,14 @@ impl OpenRouterClient {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn endpoint(&self) -> LlmEndpoint {
+        LlmEndpoint {
+            provider: self.provider,
+            base_url: self.base_url.clone(),
+        }
+    }
+
     /// Send a minimal prompt to verify the provider, model, and credentials
     /// work.  Returns the responding model name on success.
     pub async fn test_connection(&self) -> Result<String, OpenRouterError> {
