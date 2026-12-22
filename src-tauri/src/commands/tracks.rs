@@ -2368,10 +2368,16 @@ fn ape_track_from_parts(
         path: path.to_string_lossy().into_owned(),
         title: first_tag(&tags, "TITLE"),
         artist: first_tag(&tags, "ARTIST"),
-        artists: tags.get("ARTIST").cloned().unwrap_or_default(),
+        artists: plural_tags::ARTISTS
+            .values_in(&tags)
+            .cloned()
+            .unwrap_or_else(|| tags.get("ARTIST").cloned().unwrap_or_default()),
         album: first_tag(&tags, "ALBUM"),
         album_artist: album_artist.clone(),
-        album_artists: album_artist.into_iter().collect(),
+        album_artists: plural_tags::ALBUM_ARTISTS
+            .values_in(&tags)
+            .cloned()
+            .unwrap_or_else(|| album_artist.into_iter().collect()),
         remixers: plural_tags::REMIXERS
             .values_in(&tags)
             .cloned()

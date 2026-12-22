@@ -3887,21 +3887,27 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
     apply_ape_text(tag, "COMMENT", &patch.comment)?;
     apply_ape_text(tag, "DESCRIPTION", &patch.description)?;
     apply_ape_lyrics(tag, &patch.lyrics)?;
-    apply_ape_merged_list(tag, "ARTIST", &patch.artist, &patch.artists)?;
-    apply_ape_merged_list(
-        tag,
-        "ALBUM ARTIST",
-        &patch.album_artist,
-        &patch.album_artists,
-    )?;
+    apply_ape_text(tag, "ARTIST", &patch.artist)?;
+    // Each list has its own item under its Vorbis name, so ARTIST and ALBUM
+    // ARTIST keep the credit alone: TagLib reads every ARTIST value as one artist.
     for row in &PLURAL_TAGS {
-        if !(row.patch)(patch).is_omitted() {
+        let list = (row.patch)(patch);
+        if !list.is_omitted() {
             for key in row.ape_purged {
                 tag.remove(key);
             }
         }
+        apply_ape_list(tag, row.vorbis, list)?;
     }
-    apply_ape_merged_list(tag, "REMIXER", &Patch::Omitted, &patch.remixers)?;
+    // As in Vorbis, an album artist set without its list becomes the list.
+    if patch.album_artists.is_omitted() {
+        let list = match &patch.album_artist {
+            Patch::Omitted => Patch::Omitted,
+            Patch::Null => Patch::Null,
+            Patch::Value(value) => Patch::Value(StringList::One(value.clone())),
+        };
+        apply_ape_list(tag, plural_tags::ALBUM_ARTISTS.vorbis, &list)?;
+    }
     apply_ape_bool(tag, "COMPILATION", &patch.compilation)?;
     apply_ape_provider(tag, "MUSICBRAINZ_TRACKID", &patch.musicbrainz_track_id)?;
     apply_ape_provider(tag, "MUSICBRAINZ_ALBUMID", &patch.musicbrainz_album_id)?;
@@ -3927,7 +3933,7 @@ fn apply_ape_text(tag: &mut ApeTag, key: &str, patch: &Patch<String>) -> Result<
 }
 
 /// Genres are written one per entry; APE keeps multiple values NUL-separated
-/// in one item, as it does for ARTIST.
+/// in one item, as it does for ARTISTS.
 fn apply_ape_genre(tag: &mut ApeTag, patch: &Patch<String>) -> Result<(), ApiError> {
     match patch {
         Patch::Value(value) => {
@@ -4001,29 +4007,15 @@ fn apply_ape_provider(
     Ok(())
 }
 
-fn apply_ape_merged_list(
-    tag: &mut ApeTag,
-    key: &str,
-    primary: &Patch<String>,
-    list: &Patch<StringList>,
-) -> Result<(), ApiError> {
-    if matches!(primary, Patch::Omitted) && matches!(list, Patch::Omitted) {
+fn apply_ape_list(tag: &mut ApeTag, key: &str, list: &Patch<StringList>) -> Result<(), ApiError> {
+    if list.is_omitted() {
         return Ok(());
     }
-    let mut values = Vec::new();
-    if let Patch::Value(value) = primary {
-        if !value.is_empty() {
-            values.push(value.clone());
-        }
-    }
-    if let Patch::Value(list) = list {
-        for value in list.normalized() {
-            if !values.contains(&value) {
-                values.push(value);
-            }
-        }
-    }
     tag.remove(key);
+    let values = match list {
+        Patch::Value(list) => list.normalized(),
+        _ => Vec::new(),
+    };
     if !values.is_empty() {
         tag.insert(ApeItem::new(
             key.to_string(),
@@ -7001,6 +6993,50 @@ mod tests {
             TrackWriteOutcome::Skipped
         );
         assert_eq!(fs::read(&path).unwrap(), before_noop);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// APE gives each name list its own item, as Vorbis does with ARTIST and
+    /// ARTISTS. A reader such as TagLib (Navidrome) takes every ARTIST value as
+    /// one artist, so the joined credit must be ARTIST's only value; the lists
+    /// read back as written, and an edit of a list alone keeps the credit.
+    #[test]
+    fn ape_keeps_the_artist_credit_apart_from_the_artist_lists() {
+        use crate::commands::tracks::ape_text_values;
+        let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        let patch: TrackPatch = serde_json::from_value(serde_json::json!({
+            "artist": "Lead Artist feat. Guest",
+            "artists": ["Lead Artist", "Guest"],
+            "albumArtist": "Lead Artist",
+            "albumArtists": ["Lead Artist", "Second Lead"]
+        }))
+        .unwrap();
+        write_ape_atomic(&path, &patch).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.artist.as_deref(), Some("Lead Artist feat. Guest"));
+        assert_eq!(track.artists, ["Lead Artist", "Guest"]);
+        assert_eq!(track.album_artist.as_deref(), Some("Lead Artist"));
+        assert_eq!(track.album_artists, ["Lead Artist", "Second Lead"]);
+        assert_eq!(
+            ape_text_values(&path, "ARTIST"),
+            ["Lead Artist feat. Guest"]
+        );
+        assert_eq!(ape_text_values(&path, "ALBUM ARTIST"), ["Lead Artist"]);
+
+        let list_only: TrackPatch =
+            serde_json::from_value(serde_json::json!({"artists": ["Solo Artist"]})).unwrap();
+        write_ape_atomic(&path, &list_only).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.artist.as_deref(), Some("Lead Artist feat. Guest"));
+        assert_eq!(track.artists, ["Solo Artist"]);
+
+        // As in Vorbis, an album artist set without its list becomes the list.
+        let album_artist_only: TrackPatch =
+            serde_json::from_value(serde_json::json!({"albumArtist": "New Lead"})).unwrap();
+        write_ape_atomic(&path, &album_artist_only).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.album_artist.as_deref(), Some("New Lead"));
+        assert_eq!(track.album_artists, ["New Lead"]);
         fs::remove_dir_all(root).unwrap();
     }
 
