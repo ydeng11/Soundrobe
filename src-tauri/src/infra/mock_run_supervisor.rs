@@ -272,9 +272,16 @@ mod mac {
         let mut child: Option<Child> = None;
         let mut exited = false;
         let mut payload_absent_reported = false;
+        let stalled =
+            std::env::var("SOUNDROBE_NATIVE_CONTROL").as_deref() == Ok("final-stalled-anchor");
         let mut turn_started = monotonic_ms();
         loop {
-            let now = monotonic_ms();
+            let mut now = monotonic_ms();
+            if stalled {
+                // As if a loaded machine descheduled the anchor for 100 ms right
+                // after this reading, so frames sent in that time are stamped after it.
+                now = now.saturating_sub(100);
+            }
             let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
             if scope.clip(now, 1).is_err() {
                 terminate_own_group(group, expired(&scope));

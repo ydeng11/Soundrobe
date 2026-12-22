@@ -383,7 +383,12 @@ pub(super) fn run(root: PathBuf, mut scope: Scope) -> ! {
     let mut cause = None;
     let mut turn_started = monotonic_ms();
     loop {
-        let now = monotonic_ms();
+        let mut now = monotonic_ms();
+        if control == "final-stalled-receiver" {
+            // As if a loaded machine descheduled the receiver for 100 ms right
+            // after this reading, so frames sent in that time are stamped after it.
+            now = now.saturating_sub(100);
+        }
         let turn = now.saturating_sub(std::mem::replace(&mut turn_started, now));
         if !recording && scope.clip(now, 1).is_err() {
             cause.get_or_insert(expired(&scope));

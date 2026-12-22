@@ -1741,6 +1741,8 @@ mod tests {
         for control in [
             "positive",
             "stalled-supervisor",
+            "stalled-anchor",
+            "stalled-receiver",
             "file-sync",
             "provisional-rename",
             "retire-one",
@@ -1750,7 +1752,10 @@ mod tests {
                 crate::infra::mock_run_authority::supervisor::ownership::supervision_artifacts()
                     .join(format!("final-{control}-{}", uuid::Uuid::new_v4()));
             let _scratch = Scratch(root.clone());
-            let positive = matches!(control, "positive" | "stalled-supervisor");
+            let positive = matches!(
+                control,
+                "positive" | "stalled-supervisor" | "stalled-anchor" | "stalled-receiver"
+            );
             let parks_staging = matches!(control, "file-sync" | "provisional-rename");
             let execution_ms: u64 = if parks_staging { 20_000 } else { 30_000 };
             let preparation_ms: u64 = 60_000;
