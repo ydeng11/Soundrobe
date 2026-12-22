@@ -118,8 +118,9 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// Audit and auto-tag read the aliases while another save writes them.
-    /// A reader sees every alias saved so far, never an emptied file.
+    /// Only a save reads the file, and audit and auto-tag can run two at
+    /// once. A save that reads while another writes must see every alias
+    /// saved so far, never an emptied file it would start again from.
     #[test]
     fn a_reader_never_sees_a_partly_written_alias_file() {
         use std::sync::atomic::AtomicBool;
