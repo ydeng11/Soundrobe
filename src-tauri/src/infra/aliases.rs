@@ -14,8 +14,9 @@ pub fn save_alias(path: &Path, hint: &str, alias: &str) -> Result<(), io::Error>
         return Ok(());
     }
     // A file that cannot be read or parsed still holds the user's aliases, so
-    // the save fails instead of replacing them.
+    // the save fails instead of replacing them. An empty one holds none.
     let mut aliases = match fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => serde_json::Map::new(),
         Ok(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
             .map_err(|error| {
                 io::Error::new(
@@ -98,6 +99,22 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), original);
             assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A file an interrupted save of an earlier version left empty holds no
+    /// aliases, so learning starts again from it.
+    #[test]
+    fn an_empty_alias_file_is_saved_over() {
+        let root = temp_root();
+        let path = root.join("artist-aliases.json");
+        fs::write(&path, "").unwrap();
+
+        save_alias(&path, "周杰倫", "Jay Chou").unwrap();
+
+        let aliases: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(aliases, serde_json::json!({"周杰倫": ["Jay Chou"]}));
         fs::remove_dir_all(root).unwrap();
     }
 
