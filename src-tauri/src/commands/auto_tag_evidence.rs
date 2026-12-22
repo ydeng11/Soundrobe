@@ -642,7 +642,7 @@ async fn runtime_identity_diagnostic_uses_original_primary_scope_not_guest_or_hi
     }
     // Synthetic conflicting spellings recognized by the actual FLAC reader.
     use lofty::tag::TagExt;
-    let mut comments = lofty::ogg::VorbisComments::new();
+    let mut comments = lofty::ogg::tag::VorbisComments::new();
     comments.push("ALBUMARTIST".into(), "盧廣仲".into());
     comments.push("ALBUMARTISTS".into(), "盧廣仲".into());
     comments.push("ALBUM ARTISTS".into(), "Another primary".into());
@@ -663,7 +663,7 @@ async fn runtime_identity_diagnostic_uses_original_primary_scope_not_guest_or_hi
         "insufficient",
         "competing spaced plural alias cannot disappear behind the preferred DTO spelling"
     );
-    let mut comments = lofty::ogg::VorbisComments::new();
+    let mut comments = lofty::ogg::tag::VorbisComments::new();
     comments.push("ALBUMARTIST".into(), "盧廣仲".into());
     comments
         .save_to_path(&original[0].path, lofty::config::WriteOptions::new())
@@ -698,7 +698,7 @@ async fn runtime_identity_diagnostic_uses_original_primary_scope_not_guest_or_hi
     fs::write(&original[0].path, plain).unwrap();
     // A real reader-to-diagnostic control for repeated standard primary tags.
     // The existing DTO retains only the first; do not mistake it for completeness.
-    let mut comments = lofty::ogg::VorbisComments::new();
+    let mut comments = lofty::ogg::tag::VorbisComments::new();
     comments.push("ALBUMARTIST".into(), "盧廣仲".into());
     comments.push("ALBUMARTIST".into(), "Another primary".into());
     comments

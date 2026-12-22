@@ -264,7 +264,7 @@ pub(crate) fn track_folder(dir: &Path, count: u32, bits: u16) {
 /// Writes Vorbis comments to a FLAC, as a tagger or the splitter leaves them.
 pub(crate) fn tag_flac(path: &Path, tags: &[(&str, &str)]) {
     use lofty::tag::TagExt;
-    let mut comments = lofty::ogg::VorbisComments::new();
+    let mut comments = lofty::ogg::tag::VorbisComments::new();
     for (key, value) in tags {
         comments.push((*key).into(), (*value).into());
     }

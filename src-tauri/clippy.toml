@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "lofty::ogg::tag::VorbisComments::remove", reason = "it matches the key case-sensitively, but Vorbis field names are case-insensitive and stored in any case; use mutations::remove_vorbis_field" },
+]

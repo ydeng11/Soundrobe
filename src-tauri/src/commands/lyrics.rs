@@ -20,7 +20,8 @@ use lofty::id3::v2::{Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame
 use lofty::iff::wav::WavFile;
 use lofty::mp4::{AtomData, AtomIdent, Mp4File};
 use lofty::mpeg::MpegFile;
-use lofty::ogg::{OpusFile, VorbisComments, VorbisFile};
+use lofty::ogg::tag::VorbisComments;
+use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::tag::ItemKey;
 #[cfg(all(test, feature = "desktop"))]
 use lofty::tag::TagExt;
@@ -1026,7 +1027,11 @@ pub(crate) fn id3_lyrics_document(tag: &Id3v2Tag) -> Result<Option<LyricsDocumen
             continue;
         }
         if let Frame::Binary(binary) = frame {
-            let synchronized = match SynchronizedTextFrame::parse(&binary.data, binary.flags()) {
+            let synchronized = match SynchronizedTextFrame::parse(
+                &binary.data,
+                lofty::config::ParsingMode::Strict,
+                binary.flags(),
+            ) {
                 Ok(synchronized) => synchronized,
                 Err(error) => {
                     first_error.get_or_insert_with(|| error.to_string());
@@ -1555,7 +1560,12 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
-            let sylt = SynchronizedTextFrame::parse(&sylt.data, sylt.flags()).unwrap();
+            let sylt = SynchronizedTextFrame::parse(
+                &sylt.data,
+                lofty::config::ParsingMode::Strict,
+                sylt.flags(),
+            )
+            .unwrap();
             assert_eq!(sylt.language, *b"zho");
             assert_eq!(sylt.timestamp_format, lofty::id3::v2::TimestampFormat::MS);
             assert_eq!(sylt.content_type, SyncTextContentType::Lyrics);
