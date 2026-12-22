@@ -4551,12 +4551,13 @@ fn frame_id(id: &'static str) -> FrameId<'static> {
 
 /// ID3v2.3 has no TDRC: it defines TYER as the four-digit year and TDAT as the
 /// day and month (DDMM), so a full date is split between them. Other text
-/// stays one TYER value, since no ID3v2.3 frame holds it whole.
+/// stays one TYER value, since no ID3v2.3 frame holds it whole. TIME goes
+/// with the rest: readers join it to whatever date the file holds.
 fn apply_year(tag: &mut Id3v2Tag, patch: &Patch<String>, use_id3v23: bool) {
     if matches!(patch, Patch::Omitted) {
         return;
     }
-    for id in ["TYER", "TDAT", "TDRC"] {
+    for id in ["TYER", "TDAT", "TIME", "TDRC"] {
         drop(tag.remove(&frame_id(id)));
     }
     if let Patch::Value(value) = patch {
@@ -11635,6 +11636,40 @@ mod tests {
                 expected,
                 "{year} after an unrelated save"
             );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// ID3v2.3 keeps the time of day in TIME, beside TYER and TDAT, and readers
+    /// join the three into one date. A new date must not inherit the time the
+    /// file held for the old one.
+    #[test]
+    fn id3v23_date_saves_drop_the_old_time_of_day() {
+        for patch in [
+            serde_json::json!({"year": "2001-05-06", "lyrics": "la la"}),
+            serde_json::json!({"year": "2001-05-06"}),
+        ] {
+            let (root, path) = copy_valid_mpeg_fixture();
+            let mut tag = b"ID3\x03\0\0\0\0\0\0".to_vec();
+            for (id, text) in [("TYER", "1999"), ("TIME", "1030")] {
+                tag.extend_from_slice(id.as_bytes());
+                tag.extend_from_slice(&(1 + text.len() as u32).to_be_bytes());
+                tag.extend_from_slice(&[0, 0, 0]);
+                tag.extend_from_slice(text.as_bytes());
+            }
+            tag[9] = (tag.len() - 10) as u8;
+            tag.extend(fs::read(&path).unwrap());
+            fs::write(&path, tag).unwrap();
+            let time = |path: &Path| {
+                read_id3v2(path)
+                    .unwrap()
+                    .get_text(&frame_id("TIME"))
+                    .map(str::to_owned)
+            };
+            assert_eq!(time(&path).as_deref(), Some("1030"));
+
+            write_mp3_atomic(&path, &serde_json::from_value(patch.clone()).unwrap()).unwrap();
+            assert_eq!(time(&path), None, "{patch}");
             fs::remove_dir_all(root).unwrap();
         }
     }
