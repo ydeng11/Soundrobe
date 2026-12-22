@@ -138,22 +138,34 @@ export function invalidNumberField(draft: TagDraft): KeyField | null {
   return null;
 }
 
-/**
- * The write payload for the fields a draft touched. Artists go as the whole
- * list, lead first; genres go joined with "; ", which the native writers split
- * back into one entry per genre. Callers check `invalidNumberField` first.
- */
 /** Trimmed, with blanks and repeats dropped, in order; the last guard before a list is written. */
 const cleanList = (list: readonly string[]): string[] =>
   [...new Set(list.map((value) => value.trim()).filter(Boolean))];
 
+/**
+ * The artist credit players show (ARTIST, TPE1), for a changed artist list:
+ * one name as it is, several joined with " & " ("The Killers & Toni Halliday"
+ * over the list The Killers, Toni Halliday), none as no credit.
+ */
+const artistCredit = (names: readonly string[]): string | null =>
+  names.length > 0 ? names.join(" & ") : null;
+
+/**
+ * The write payload for the fields a draft touched. Artists go as the whole
+ * list, lead first, with the credit players show when the list changed: the
+ * writers set that credit only from it. Genres go joined with "; ", which the
+ * native writers split back into one entry per genre. Callers check
+ * `invalidNumberField` first.
+ */
 export function keyFieldPatch(draft: TagDraft, track: TrackData): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(draft) as Array<[KeyField, string | readonly string[]]>) {
     if (typeof value !== "string") {
       const list = cleanList(value);
-      if (key === "artists") patch.artists = list;
-      else patch.genre = list.length > 0 ? list.join("; ") : null;
+      if (key === "artists") {
+        patch.artists = list;
+        if (!sameValue(list, readKeyField(track, "artists"))) patch.artist = artistCredit(list);
+      } else patch.genre = list.length > 0 ? list.join("; ") : null;
       continue;
     }
     const trimmed = value.trim();
@@ -460,6 +472,7 @@ export function planWrites(files: FileTags[], rows: TagRow[]): FileWrite[] {
         fields[field] = after;
         // Keep the joined display field in step with the list it summarises.
         if (field === "albumArtists") fields.albumArtist = after[0] ?? null;
+        if (field === "artists") fields.artist = artistCredit(after);
       } else {
         fields[field] = after[0] ?? null;
       }

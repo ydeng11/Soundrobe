@@ -87,7 +87,7 @@ describe("useTagDrafts", () => {
     const { result, writeTracks } = setup();
     act(() => result.current.setField("/a", "artists", ["New Lead", "Guest"]));
     await act(() => result.current.save());
-    expect(writeTracks.mock.calls[0][0]).toEqual([{ path: "/a", fields: { artists: ["New Lead", "Guest"] } }]);
+    expect(writeTracks.mock.calls[0][0]).toEqual([{ path: "/a", fields: { artists: ["New Lead", "Guest"], artist: "New Lead & Guest" } }]);
   });
 
   it("holds each file's draft while another is edited, then saves both", async () => {

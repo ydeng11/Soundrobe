@@ -7141,6 +7141,61 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Every writer sets the credit players show (Vorbis ARTIST, ID3 TPE1, APE
+    /// ARTIST) only from `artist`, so a list saved alone leaves it naming the
+    /// old artist. The browser editor therefore sends the credit with a changed
+    /// list, as `keyFieldPatch` does in test/components/WebTags.test.ts; saved
+    /// together, the credit changes in every format, and a file without one
+    /// gets it.
+    #[test]
+    fn browser_artist_list_edits_update_the_credit_players_show() {
+        use crate::commands::tracks::ape_text_values;
+        let patch =
+            |value: serde_json::Value| -> TrackPatch { serde_json::from_value(value).unwrap() };
+        let credit = |path: &Path| -> Vec<String> {
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("flac") => read_flac(path)
+                    .unwrap()
+                    .vorbis_comments()
+                    .map(|comments| comments.get_all("ARTIST").map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                Some("mp3") => read_id3v2(path)
+                    .unwrap()
+                    .get_text(&frame_id("TPE1"))
+                    .map(|text| text.split('\0').map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                _ => ape_text_values(path, "ARTIST"),
+            }
+        };
+        let old = patch(serde_json::json!({"artist": "Old Artist", "artists": ["Old Artist"]}));
+        let browser_edit =
+            patch(serde_json::json!({"artists": ["New Artist"], "artist": "New Artist"}));
+        let ape = || copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        for (root, path) in [copy_flac_fixture(), copy_valid_mpeg_fixture(), ape()] {
+            write_track_dispatch(&path, &old).unwrap();
+            write_track_dispatch(
+                &path,
+                &patch(serde_json::json!({"artists": ["New Artist"]})),
+            )
+            .unwrap();
+            assert_eq!(credit(&path), ["Old Artist"], "{}", path.display());
+
+            write_track_dispatch(&path, &browser_edit).unwrap();
+            assert_eq!(credit(&path), ["New Artist"], "{}", path.display());
+            let track = read_track_metadata(&path).unwrap();
+            assert_eq!(track.artist.as_deref(), Some("New Artist"));
+            assert_eq!(track.artists, ["New Artist"]);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        let (root, path) = ape();
+        write_track_dispatch(&path, &patch(serde_json::json!({"artist": null}))).unwrap();
+        assert!(ape_text_values(&path, "ARTIST").is_empty());
+        write_track_dispatch(&path, &browser_edit).unwrap();
+        assert_eq!(ape_text_values(&path, "ARTIST"), ["New Artist"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// APE keeps a position and its total in one "N/M" item. A patch that
     /// changes one half keeps the other, as the separate number and total
     /// fields of every other format do.

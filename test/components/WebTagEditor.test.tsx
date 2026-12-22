@@ -158,7 +158,7 @@ describe("TagEditor with one track", () => {
 
     await screen.findByText("Tags saved to file");
     expect(writeTracks).toHaveBeenCalledWith([
-      { path: guest.path, fields: { artists: ["New Lead", "Other", "Earth, Wind & Fire"] } },
+      { path: guest.path, fields: { artists: ["New Lead", "Other", "Earth, Wind & Fire"], artist: "New Lead & Other & Earth, Wind & Fire" } },
     ]);
     expect(onMoreTags).not.toHaveBeenCalled();
   });
@@ -307,7 +307,7 @@ describe("TagEditor with several tracks", () => {
     fireEvent.click(button("Remove Guest from 1 track"));
     fireEvent.click(button("Save"));
     await screen.findByText("Tags saved to file");
-    expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"] } }]);
+    expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"], artist: "Lead" } }]);
   });
 
   it("renames a value only on the tracks that carry it, in its place", async () => {
@@ -318,7 +318,7 @@ describe("TagEditor with several tracks", () => {
     fireEvent.click(button("Save"));
     await screen.findByText("Tags saved to file");
     expect(writeTracks).toHaveBeenCalledWith([
-      { path: G.path, fields: { artists: ["Lead", "Guest Star", "Other"] } },
+      { path: G.path, fields: { artists: ["Lead", "Guest Star", "Other"], artist: "Lead & Guest Star & Other" } },
     ]);
   });
 
@@ -330,7 +330,7 @@ describe("TagEditor with several tracks", () => {
     expect(screen.queryByText("1/2")).toBeNull();
     fireEvent.click(button("Save"));
     await screen.findByText("Tags saved to file");
-    expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { artists: ["Lead", "Guest"] } }]);
+    expect(writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { artists: ["Lead", "Guest"], artist: "Lead & Guest" } }]);
   });
 
   it("makes the partial count a button that gives the value to the tracks lacking it", async () => {
@@ -343,8 +343,8 @@ describe("TagEditor with several tracks", () => {
     fireEvent.click(button("Save 2 files"));
     await screen.findByText("Tags saved to 2 files");
     expect(writeTracks).toHaveBeenCalledWith([
-      { path: A.path, fields: { artists: ["Lead", "Guest"] } },
-      { path: B.path, fields: { artists: ["Lead", "Guest"] } },
+      { path: A.path, fields: { artists: ["Lead", "Guest"], artist: "Lead & Guest" } },
+      { path: B.path, fields: { artists: ["Lead", "Guest"], artist: "Lead & Guest" } },
     ]);
   });
 
@@ -385,6 +385,6 @@ describe("TagEditor renaming then removing a chip", () => {
     expect(valuesOf("Artist")).toEqual(["Lead"]);
     fireEvent.click(button("Save"));
     await screen.findByText("Tags saved to file");
-    expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"] } }]);
+    expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"], artist: "Lead" } }]);
   });
 });
