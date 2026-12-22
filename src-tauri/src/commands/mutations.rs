@@ -4037,22 +4037,37 @@ fn apply_ape_bool(tag: &mut ApeTag, key: &str, patch: &Patch<bool>) -> Result<()
     Ok(())
 }
 
+/// APE keeps a position as one "N/M" item, so the half a patch leaves alone
+/// keeps its stored text. A total cannot stand without its number.
 fn apply_ape_position(
     tag: &mut ApeTag,
     key: &str,
     number: &Patch<u32>,
     total: &Patch<u32>,
 ) -> Result<(), ApiError> {
-    match number {
-        Patch::Omitted => {}
-        Patch::Null => tag.remove(key),
-        Patch::Value(number) => {
-            let value = match total {
-                Patch::Value(total) => format!("{number}/{total}"),
-                _ => number.to_string(),
-            };
-            tag.insert(ApeItem::new(key.to_string(), ItemValue::Text(value))?);
-        }
+    if number.is_omitted() && total.is_omitted() {
+        return Ok(());
+    }
+    let stored = tag
+        .get(key)
+        .and_then(|item| item.value().text())
+        .unwrap_or_default()
+        .to_owned();
+    let (stored_number, stored_total) = stored.split_once('/').unwrap_or((&stored, ""));
+    let half = |patch: &Patch<u32>, stored: &str| match patch {
+        Patch::Omitted => stored.trim().to_owned(),
+        Patch::Null => String::new(),
+        Patch::Value(value) => value.to_string(),
+    };
+    let (number, total) = (half(number, stored_number), half(total, stored_total));
+    tag.remove(key);
+    if !number.is_empty() {
+        let value = if total.is_empty() {
+            number
+        } else {
+            format!("{number}/{total}")
+        };
+        tag.insert(ApeItem::new(key.to_string(), ItemValue::Text(value))?);
     }
     Ok(())
 }
@@ -7037,6 +7052,34 @@ mod tests {
         let track = read_track_metadata(&path).unwrap();
         assert_eq!(track.album_artist.as_deref(), Some("New Lead"));
         assert_eq!(track.album_artists, ["New Lead"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// APE keeps a position and its total in one "N/M" item. A patch that
+    /// changes one half keeps the other, as the separate number and total
+    /// fields of every other format do.
+    #[test]
+    fn ape_position_edits_keep_the_half_they_leave_alone() {
+        let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        let positions = |patch: serde_json::Value| {
+            let patch: TrackPatch = serde_json::from_value(patch).unwrap();
+            write_ape_atomic(&path, &patch).unwrap();
+            let track = read_track_metadata(&path).unwrap();
+            (
+                track.track_number,
+                track.track_total,
+                track.disc_number,
+                track.disc_total,
+            )
+        };
+        let all = serde_json::json!({
+            "trackNumber": 3, "trackTotal": 12, "discNumber": 1, "discTotal": 2
+        });
+        assert_eq!(positions(all), (Some(3), Some(12), Some(1), Some(2)));
+        let halves = serde_json::json!({"trackNumber": 4, "discTotal": 3});
+        assert_eq!(positions(halves), (Some(4), Some(12), Some(1), Some(3)));
+        let cleared_total = serde_json::json!({"trackTotal": null});
+        assert_eq!(positions(cleared_total), (Some(4), None, Some(1), Some(3)));
         fs::remove_dir_all(root).unwrap();
     }
 
