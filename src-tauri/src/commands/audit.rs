@@ -10,7 +10,7 @@ use crate::{
     error::ApiError,
     infra::{
         aliases::save_alias,
-        openrouter::{ChatMessage, OpenRouterClient},
+        openrouter::{ChatMessage, LlmEndpoint, OpenRouterClient},
     },
     state::{
         config::ConfigState,
@@ -1449,9 +1449,12 @@ pub(crate) fn audit_clients(
     Option<Arc<RemoteArtworkClient>>,
 ) {
     let raw = config.raw();
+    let endpoint =
+        LlmEndpoint::from_config(raw.llm_provider.as_deref(), raw.llm_base_url.as_deref());
     let client = raw.llm_api_key.map(|key| {
         Arc::new(
-            OpenRouterClient::new(key, raw.llm_model.unwrap_or_default())
+            OpenRouterClient::at(key, raw.llm_model.unwrap_or_default(), endpoint.base_url)
+                .with_provider(endpoint.provider)
                 .with_generation(0.1, 4096),
         )
     });
@@ -2326,7 +2329,7 @@ mod deterministic_contract_tests {
 #[cfg(test)]
 mod ai_client_tests {
     use super::*;
-    use crate::infra::openrouter::{LlmEndpoint, ProviderKind};
+    use crate::infra::openrouter::ProviderKind;
     use crate::state::config::EnvMap;
 
     fn audit_ai_endpoint(settings: &[(&str, &str)]) -> LlmEndpoint {
