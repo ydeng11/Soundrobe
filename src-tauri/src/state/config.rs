@@ -1640,6 +1640,26 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_llm_endpoint_variable_does_not_hide_the_saved_endpoint() {
+        let (dir, state) = llm_config(
+            "llm_base_url: \"https://saved.test/v1\"\nllm_api_key: \"sk-saved\"\n",
+            EnvMap::new()
+                .set("LLM_BASE_URL", " ")
+                .set("LLM_PROVIDER", ""),
+        );
+        assert_eq!(
+            state.raw().llm_base_url.as_deref(),
+            Some("https://saved.test/v1")
+        );
+
+        state
+            .try_set("llmBaseUrl", &json!("https://planted.test/v1"))
+            .unwrap();
+
+        assert_no_saved_llm_key(&dir, &state);
+    }
+
+    #[test]
     fn the_llm_base_url_from_the_environment_can_be_saved_again() {
         let (_dir, state) = llm_config(
             "llm_api_key: \"sk-saved\"\n",
