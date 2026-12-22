@@ -180,6 +180,21 @@ describe("tag sources view", () => {
     expect(log.indexOf("start llmApiKey")).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
   });
 
+  it("shows that the saved API key is gone after only the endpoint changed", async () => {
+    // The service drops the saved key when the endpoint moves. A masked key
+    // left on screen would hide that the AI fallback no longer has a key.
+    const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org", llmApiKey: REDACTED });
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
+
+    await screen.findByLabelText("AI model");
+    api.getConfig.mockResolvedValueOnce({ llmModel: "gpt-4o", llmBaseUrl: "https://new.example.org", llmApiKey: null });
+    fireEvent.change(screen.getByLabelText("AI base URL"), { target: { value: "https://new.example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/enter the API key for the new endpoint/i)).toBeTruthy();
+    expect((screen.getByLabelText("AI API key") as HTMLInputElement).value).toBe("");
+  });
+
   it("exposes a load failure with a retry before credentials can be changed", async () => {
     const api = fakeApi({ llmModel: "gpt-4o" });
     api.getConfig.mockRejectedValueOnce(new Error("config unavailable"));

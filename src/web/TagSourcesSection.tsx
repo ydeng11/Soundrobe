@@ -193,7 +193,16 @@ export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSource
         const field = key as keyof TagSourceSettings;
         setSavedSettings((current) => current && { ...current, [field]: settings[field] });
       }
-      setMessage("Tag sources saved");
+      let keyCleared = false;
+      if (writes.some(([key]) => key === "llmProvider" || key === "llmBaseUrl")) {
+        // The service drops the saved key when the endpoint moves, so show
+        // the key it kept rather than the one this form loaded.
+        const llmApiKey = settingString(((await api.getConfig()) as Record<string, unknown>).llmApiKey);
+        setSettings((current) => ({ ...current, llmApiKey }));
+        setSavedSettings((current) => current && { ...current, llmApiKey });
+        keyCleared = Boolean(settings.llmApiKey) && !llmApiKey;
+      }
+      setMessage(keyCleared ? "Tag sources saved. Enter the API key for the new endpoint." : "Tag sources saved");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
