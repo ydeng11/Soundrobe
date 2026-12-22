@@ -542,7 +542,7 @@ describe("SettingsModal", () => {
     window.api.getConfig = vi.fn().mockResolvedValue({ llmModel: "model", llmProvider: "openrouter" });
     window.api.setConfig = vi.fn(async (key: string) => {
       if (key === "llmEndpoint") {
-        throw new Error("the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set");
+        throw new Error("the LLM API key comes from LLM_API_KEY, which is only sent to the endpoint LLM_PROVIDER and LLM_BASE_URL name; enter a key for the new endpoint or change the endpoint where LLM_API_KEY is set");
       }
     });
 

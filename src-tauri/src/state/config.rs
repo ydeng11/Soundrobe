@@ -868,15 +868,9 @@ impl ConfigState {
         after: String,
         saves_key: bool,
     ) -> Result<String, ConfigSetError> {
-        let destination = |text: &str| llm_endpoint(&load_from(text, self.env.as_ref()));
-        let endpoint = destination(&after);
-        let moved = !destination(before).same_destination(&endpoint);
-        if moved && self.env_value("LLM_API_KEY").is_some() {
-            return Err(ConfigSetError::InvalidValue(
-                "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
-                    .to_string(),
-            ));
-        }
+        let resolve = |text: &str| load_from(text, self.env.as_ref());
+        let endpoint = llm_endpoint(&resolve(&after));
+        let moved = !llm_endpoint(&resolve(before)).same_destination(&endpoint);
         let after = if moved && !saves_key {
             apply_key(&after, "llm_api_key", &format_yaml_value(&Value::Null))
         } else {
@@ -891,15 +885,30 @@ impl ConfigState {
                 .map(|_| parse_file(before).1)
         };
         let recorded = match key_endpoint {
-            Some(endpoint) => Value::String(endpoint.base_url.trim_end_matches('/').to_string()),
-            None if yaml_entries(&after).any(|(key, _)| key == LLM_KEY_BASE_URL) => Value::Null,
-            None => return Ok(after),
+            Some(endpoint) => Some(Value::String(
+                endpoint.base_url.trim_end_matches('/').to_string(),
+            )),
+            None if yaml_entries(&after).any(|(key, _)| key == LLM_KEY_BASE_URL) => {
+                Some(Value::Null)
+            }
+            None => None,
         };
-        Ok(apply_key(
-            &after,
-            LLM_KEY_BASE_URL,
-            &format_yaml_value(&recorded),
-        ))
+        let after = match recorded {
+            Some(value) => apply_key(&after, LLM_KEY_BASE_URL, &format_yaml_value(&value)),
+            None => after,
+        };
+        // Settings must not quietly stop using LLM_API_KEY: a move away from
+        // its endpoint needs a key entered for the new one.
+        let drops_env_key = self.env_value("LLM_API_KEY").is_some_and(|env_key| {
+            resolve(before).llm_api_key == Some(env_key) && resolve(&after).llm_api_key.is_none()
+        });
+        if drops_env_key {
+            return Err(ConfigSetError::InvalidValue(
+                "the LLM API key comes from LLM_API_KEY, which is only sent to the endpoint LLM_PROVIDER and LLM_BASE_URL name; enter a key for the new endpoint or change the endpoint where LLM_API_KEY is set"
+                    .to_string(),
+            ));
+        }
+        Ok(after)
     }
 
     /// Best-effort write for callers that have no way to report a failure.

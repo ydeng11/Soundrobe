@@ -338,7 +338,8 @@ export function SettingsModal({
                       placeholder="sk-… (leave blank to keep current)"
                     />
                     <p className="text-[10px] text-text-muted/60 mt-1">
-                      Can also be set via the <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_API_KEY</code> env var
+                      Can also be set via the <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_API_KEY</code> env var, which is only sent to the endpoint{" "}
+                      <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_PROVIDER</code> and <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_BASE_URL</code> name
                     </p>
                   </FieldRow>
 
