@@ -53,14 +53,21 @@ describe("repository layout", () => {
       resolve(repositoryRoot, "src-tauri/src/commands/mutations.rs"),
       "utf8",
     );
-    const definitions = mutations.match(
+    const installs = mutations.match(
+      /pub\(crate\) fn install_file_atomic\(source: &Path, destination: &Path\)/g,
+    );
+    const replaces = mutations.match(
       /pub\(crate\) fn replace_file_atomic\(source: &Path, destination: &Path\)/g,
     );
 
-    // Review recovery is a sibling command module and imports this helper on
-    // every target, so both the Unix and Windows implementations must retain
-    // crate visibility.
-    expect(definitions).toHaveLength(2);
+    // Review recovery and covers are sibling command modules that call these
+    // helpers on every target. `install_file_atomic` has a Unix and a Windows
+    // implementation, and `replace_file_atomic` is one definition shared by
+    // both, so each must retain crate visibility and the shared one must not
+    // be compiled for a single platform.
+    expect(installs).toHaveLength(2);
+    expect(replaces).toHaveLength(1);
+    expect(mutations).not.toMatch(/#\[cfg\([^\]]*\)\]\npub\(crate\) fn replace_file_atomic\(/);
   });
 
   it("wires auto-tag review state and commands into the desktop runtime", () => {
