@@ -5,9 +5,9 @@
 //!   - `config_get` returns the **redacted** renderer view, or `{}` on internal
 //!     error — Electron's handler catches and returns an empty object; it never
 //!     rejects, so this command returns the value directly (no `Result`).
-//!   - `config_set` writes the camelCase key to disk + refreshes, and never
-//!     rejects — Electron's handler catches and logs; the write/refresh failure
-//!     is logged inside [`ConfigState::set`], and the command returns `()`.
+//!   - `config_set` writes the camelCase key to disk + refreshes, and rejects
+//!     with the reason when [`ConfigState::try_set`] refuses or cannot save
+//!     the value, as the server's `config:set` does.
 
 use serde_json::json;
 #[cfg(feature = "desktop")]
@@ -42,7 +42,6 @@ pub fn tag_suggestions(query: String) -> Vec<TagSuggestion> {
 }
 
 /// `setConfig(key, value)` — persist a renderer camelCase key and refresh.
-/// Sync; never rejects — failures are logged inside `ConfigState::set`.
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn config_set(
@@ -50,8 +49,8 @@ pub fn config_set(
     assistant: State<'_, AssistantServicesState>,
     key: String,
     value: Value,
-) {
-    set_config_and_sync_assistant(&state, &assistant, &key, &value);
+) -> Result<(), ApiError> {
+    set_config_and_sync_assistant(&state, &assistant, &key, &value)
 }
 
 #[cfg(feature = "desktop")]
@@ -60,12 +59,15 @@ fn set_config_and_sync_assistant(
     assistant: &AssistantServicesState,
     key: &str,
     value: &Value,
-) {
-    state.set(key, value);
+) -> Result<(), ApiError> {
+    state
+        .try_set(key, value)
+        .map_err(|error| ApiError::Message(error.to_string()))?;
     if key == "llmModel" {
         let model = state.raw().llm_model.unwrap_or_default();
         assistant.update_config_value(key, &Value::String(model));
     }
+    Ok(())
 }
 
 /// Test an LLM connection by sending a minimal prompt to the specified
@@ -225,8 +227,8 @@ mod tests {
         }
 
         fn save(&self, key: &str, value: Value) -> Result<(), String> {
-            set_config_and_sync_assistant(&self.config, &self.assistant, key, &value);
-            Ok(())
+            set_config_and_sync_assistant(&self.config, &self.assistant, key, &value)
+                .map_err(|error| error.to_string())
         }
 
         fn assistant_key(&self) -> Option<String> {

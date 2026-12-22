@@ -760,7 +760,7 @@ impl ConfigState {
         !endpoint(before).same_destination(&endpoint(after))
     }
 
-    /// Desktop preserves Electron's best-effort, non-rejecting config command.
+    /// Best-effort write for callers that have no way to report a failure.
     pub fn set(&self, camel_key: &str, value: &Value) {
         if let Err(error) = self.try_set(camel_key, value) {
             tracing::warn!(%error, "config update failed");
