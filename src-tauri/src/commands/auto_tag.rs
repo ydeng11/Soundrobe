@@ -8322,6 +8322,19 @@ mod tests {
         }).await;
     }
 
+    #[test]
+    fn auto_tag_builds_no_ai_client_with_a_key_saved_for_another_endpoint() {
+        let config =
+            crate::state::config::llm_key_saved_for_another_endpoint("http://127.0.0.1:1/v1").raw();
+
+        let failure = tag_correction_client(&config, 1)
+            .err()
+            .expect("a key saved for another endpoint must not build a client");
+
+        assert_eq!(failure.code, "ai_not_configured");
+        assert!(!field_sources::research::enabled(&config));
+    }
+
     #[tokio::test]
     async fn recording_only_write_preserves_unresolved_album_positions_versions_and_audio() {
         let root = temp_root();

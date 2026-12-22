@@ -70,9 +70,8 @@ describe("tag source secret handling", () => {
     const writes = buildTagSourceWrites(settings({ llmProvider: "", llmModel: "" }));
     const byKey = Object.fromEntries(writes);
 
-    expect(byKey.llmProvider).toBeNull();
     expect(byKey.llmModel).toBeNull();
-    expect(byKey.llmBaseUrl).toBeNull();
+    expect(byKey.llmEndpoint).toEqual({ provider: null, baseUrl: null });
   });
 
   it("sends a blank key for a redacted credential so the service resolves the stored one", () => {
@@ -154,19 +153,13 @@ describe("tag sources view", () => {
     expect(await screen.findByText("Tag sources saved")).toBeTruthy();
     expect(api.setConfig.mock.calls).toEqual([
       ["llmModel", "gpt-4o-mini"],
-      ["llmBaseUrl", "https://new.example.org"],
-      ["llmBaseUrl", "https://new.example.org"],
+      ["llmEndpoint", { provider: null, baseUrl: "https://new.example.org" }],
+      ["llmEndpoint", { provider: null, baseUrl: "https://new.example.org" }],
     ]);
   });
 
-  it("writes a new API key only after the endpoint it belongs to is saved", async () => {
-    const log: string[] = [];
+  it("saves a new API key in the same write as the endpoint it belongs to", async () => {
     const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org", llmApiKey: REDACTED });
-    api.setConfig.mockImplementation(async (key: string) => {
-      log.push(`start ${key}`);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      log.push(`end ${key}`);
-    });
     render(<TagSourcesSection api={api as unknown as Window["api"]} />);
 
     await screen.findByLabelText("AI model");
@@ -174,8 +167,10 @@ describe("tag sources view", () => {
     fireEvent.change(screen.getByLabelText("AI API key"), { target: { value: "sk-new" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(log).toContain("end llmApiKey"));
-    expect(log.indexOf("start llmApiKey")).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
+    expect(await screen.findByText("Tag sources saved")).toBeTruthy();
+    expect(api.setConfig.mock.calls).toEqual([
+      ["llmEndpoint", { provider: null, baseUrl: "https://new.example.org", apiKey: "sk-new" }],
+    ]);
   });
 
   it("stores a new API key with the endpoint the page showed", async () => {
@@ -194,9 +189,7 @@ describe("tag sources view", () => {
 
     expect(await screen.findByText("Tag sources saved")).toBeTruthy();
     expect(api.setConfig.mock.calls).toEqual([
-      ["llmProvider", "openai"],
-      ["llmBaseUrl", "https://api.openai.com/v1"],
-      ["llmApiKey", "sk-new"],
+      ["llmEndpoint", { provider: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-new" }],
     ]);
   });
 

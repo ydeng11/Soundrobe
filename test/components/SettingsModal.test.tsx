@@ -313,12 +313,13 @@ describe("SettingsModal", () => {
     const saveBtn = screen.getByText("Save");
     fireEvent.click(saveBtn);
 
-    // Should have called setConfig with the new key
+    // The new key is saved with the endpoint it belongs to
     await waitFor(() => {
-      expect(setConfig).toHaveBeenCalledWith(
-        "llmApiKey",
-        "sk-or-v1-newkey",
-      );
+      expect(setConfig).toHaveBeenCalledWith("llmEndpoint", {
+        provider: null,
+        baseUrl: null,
+        apiKey: "sk-or-v1-newkey",
+      });
     });
 
     // llmModel should also be saved (unchanged value is also written)
@@ -359,7 +360,7 @@ describe("SettingsModal", () => {
     fireEvent.click(screen.getByText("Save"));
 
     await waitFor(() => {
-      expect(setConfig).toHaveBeenCalledWith("llmBaseUrl", null);
+      expect(setConfig).toHaveBeenCalledWith("llmEndpoint", { provider: null, baseUrl: null });
     });
   });
 
@@ -436,6 +437,7 @@ describe("SettingsModal", () => {
 
     // Secret fields should NOT be saved because their values are masked
     await waitFor(() => {
+      expect(setConfig).toHaveBeenCalledWith("llmEndpoint", { provider: null, baseUrl: null });
       expect(setConfig).not.toHaveBeenCalledWith(
         "llmApiKey",
         expect.any(String),
@@ -488,22 +490,20 @@ describe("SettingsModal", () => {
 
     // The real key should be saved
     await waitFor(() => {
-      expect(setConfig).toHaveBeenCalledWith(
-        "llmApiKey",
-        "sk-or-v1-newkey",
-      );
+      expect(setConfig).toHaveBeenCalledWith("llmEndpoint", {
+        provider: null,
+        baseUrl: null,
+        apiKey: "sk-or-v1-newkey",
+      });
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("writes a new API key only after the endpoint it belongs to is saved", async () => {
-    const log: string[] = [];
-    const setConfig = vi.fn(async (key: string) => {
-      log.push(`start ${key}`);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      log.push(`end ${key}`);
-    });
+  it("saves a new API key in the same write as the endpoint it belongs to", async () => {
+    // Separate writes would let another window move the endpoint between them,
+    // and the key would be stored for that endpoint instead.
+    const setConfig = vi.fn().mockResolvedValue(undefined);
     window.api = {
       getConfig: vi.fn().mockResolvedValue({
         llmModel: "model",
@@ -524,17 +524,24 @@ describe("SettingsModal", () => {
     });
     fireEvent.click(screen.getByText("Save"));
 
-    await waitFor(() => expect(log).toContain("end llmApiKey"));
-    const keyStart = log.indexOf("start llmApiKey");
-    expect(keyStart).toBeGreaterThan(log.indexOf("end llmProvider"));
-    expect(keyStart).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
+    await waitFor(() =>
+      expect(setConfig).toHaveBeenCalledWith(
+        "llmEndpoint",
+        expect.objectContaining({ provider: "claude", apiKey: "sk-ant-new" }),
+      ),
+    );
+    const keys = setConfig.mock.calls.map(([key]) => key);
+    expect(keys.filter((key) => key === "llmEndpoint")).toHaveLength(1);
+    expect(keys).not.toContain("llmProvider");
+    expect(keys).not.toContain("llmBaseUrl");
+    expect(keys).not.toContain("llmApiKey");
   });
 
   it("stays open and says why when a setting is refused", async () => {
     const onClose = vi.fn();
     window.api.getConfig = vi.fn().mockResolvedValue({ llmModel: "model", llmProvider: "openrouter" });
     window.api.setConfig = vi.fn(async (key: string) => {
-      if (key === "llmProvider") {
+      if (key === "llmEndpoint") {
         throw new Error("the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set");
       }
     });

@@ -110,18 +110,15 @@ describe("WebSettingsPage", () => {
     await waitFor(() => expect(setConfig).toHaveBeenCalled());
     expect(setConfig).toHaveBeenCalledWith("llmModel", "new-model");
     expect(setConfig).toHaveBeenCalledWith("lyricsApiUrl", "https://lyrics.example/api");
+    expect(setConfig).toHaveBeenCalledWith("llmEndpoint", { provider: "openrouter", baseUrl: null });
     expect(setConfig).not.toHaveBeenCalledWith("llmApiKey", "****7f");
     expect(setConfig).not.toHaveBeenCalledWith("discogsToken", "****21");
     expect(setConfig).not.toHaveBeenCalledWith("llmApiKey", "");
   });
 
-  it("writes a new API key only after the endpoint it belongs to is saved", async () => {
-    const log: string[] = [];
-    window.api.setConfig = vi.fn(async (key: string) => {
-      log.push(`start ${key}`);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      log.push(`end ${key}`);
-    });
+  it("saves a new API key in the same write as the endpoint it belongs to", async () => {
+    const setConfig = vi.fn().mockResolvedValue(undefined);
+    window.api.setConfig = setConfig;
     render(<WebSettingsPage />);
 
     await screen.findByDisplayValue("openai/gpt-4o-mini");
@@ -131,10 +128,18 @@ describe("WebSettingsPage", () => {
     fireEvent.change(screen.getByLabelText("LLM API key"), { target: { value: "sk-new" } });
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
 
-    await waitFor(() => expect(log).toContain("end llmApiKey"));
-    const keyStart = log.indexOf("start llmApiKey");
-    expect(keyStart).toBeGreaterThan(log.indexOf("end llmProvider"));
-    expect(keyStart).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
+    await waitFor(() =>
+      expect(setConfig).toHaveBeenCalledWith("llmEndpoint", {
+        provider: "openrouter",
+        baseUrl: "https://new.example/v1",
+        apiKey: "sk-new",
+      }),
+    );
+    const keys = setConfig.mock.calls.map(([key]) => key);
+    expect(keys.filter((key) => key === "llmEndpoint")).toHaveLength(1);
+    expect(keys).not.toContain("llmProvider");
+    expect(keys).not.toContain("llmBaseUrl");
+    expect(keys).not.toContain("llmApiKey");
   });
 
   it("tests the configured connection without exposing a raw key", async () => {

@@ -211,6 +211,33 @@ mod tests {
         assert!(error.to_string().starts_with("LLM test failed"), "{error}");
     }
 
+    #[tokio::test]
+    async fn a_key_saved_for_another_endpoint_is_not_tested_at_the_saved_endpoint() {
+        let config =
+            crate::state::config::llm_key_saved_for_another_endpoint("http://127.0.0.1:9/v1");
+
+        let error = test_llm_connection_at("", "m", None, None, &config)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("none configured"), "{error}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_assistant_has_no_key_saved_for_another_endpoint() {
+        let config =
+            crate::state::config::llm_key_saved_for_another_endpoint("http://127.0.0.1:9/v1");
+
+        let (key, _model) = crate::commands::assistant::resolve_credentials(
+            config.raw().llm_api_key.as_deref(),
+            None,
+            "m",
+        );
+
+        assert_eq!(key, None);
+    }
+
     #[cfg(feature = "desktop")]
     struct Desktop {
         config: ConfigState,

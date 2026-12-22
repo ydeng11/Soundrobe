@@ -2346,6 +2346,16 @@ mod ai_client_tests {
     }
 
     #[test]
+    fn audit_builds_no_ai_client_with_a_key_saved_for_another_endpoint() {
+        let config =
+            crate::state::config::llm_key_saved_for_another_endpoint("https://moved.test/v1");
+
+        let ai_client = audit_clients(&ProviderState::default(), &config).0;
+
+        assert!(ai_client.is_none());
+    }
+
+    #[test]
     fn audit_ai_checks_go_to_the_saved_provider_and_endpoint() {
         let claude = audit_ai_endpoint(&[("llmProvider", "claude"), ("llmApiKey", "sk-ant")]);
         assert_eq!(claude.base_url, "https://api.anthropic.com/v1");

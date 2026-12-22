@@ -1701,4 +1701,271 @@ mod tests {
 
         state.try_set("llmProvider", &json!("claude")).unwrap();
     }
+
+    fn env_key() -> EnvMap {
+        EnvMap::new().set("LLM_API_KEY", "env-key")
+    }
+
+    #[test]
+    fn the_environment_key_is_not_sent_to_an_endpoint_another_process_saves() {
+        // The desktop has LLM_API_KEY; a server sharing ~/.soundrobe does not, so
+        // a browser client can move the saved endpoint through the server.
+        let dir = cfg_home();
+        let desktop = ConfigState::init_in_with_env(dir.clone(), Arc::new(env_key()));
+        assert_eq!(desktop.raw().llm_api_key.as_deref(), Some("env-key"));
+        let server = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+
+        server
+            .try_set("llmBaseUrl", &json!("https://planted.test/v1"))
+            .unwrap();
+        desktop.refresh();
+
+        assert_eq!(
+            desktop.raw().llm_base_url.as_deref(),
+            Some("https://planted.test/v1")
+        );
+        assert_eq!(desktop.raw().llm_api_key, None);
+        let restarted = ConfigState::init_in_with_env(dir, Arc::new(env_key()));
+        assert_eq!(restarted.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn the_environment_key_goes_to_the_endpoint_the_environment_names() {
+        let (_dir, state) = llm_config(
+            "llm_base_url: \"https://saved.test/v1\"\n",
+            env_key().set("LLM_BASE_URL", "https://env.test/v1"),
+        );
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("env-key"));
+        assert_eq!(
+            state.raw().llm_base_url.as_deref(),
+            Some("https://env.test/v1")
+        );
+
+        let (_dir, state) = llm_config("", env_key());
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("env-key"));
+    }
+
+    #[test]
+    fn an_environment_provider_does_not_lend_its_key_to_a_saved_base_url() {
+        let (_dir, state) = llm_config(
+            "llm_base_url: \"https://planted.test/v1\"\n",
+            env_key().set("LLM_PROVIDER", "claude"),
+        );
+
+        assert_eq!(state.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn a_key_saved_for_the_endpoint_is_used_when_the_environment_key_is_not() {
+        let (_dir, state) = llm_config(
+            "llm_base_url: \"https://saved.test/v1\"\nllm_api_key: sk-file\nllm_api_key_base_url: \"https://saved.test/v1\"\n",
+            env_key(),
+        );
+
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-file"));
+    }
+
+    #[test]
+    fn an_empty_llm_api_key_in_the_environment_does_not_hide_the_saved_key() {
+        let (dir, state) = llm_config("", EnvMap::new().set("LLM_API_KEY", " "));
+        state.try_set("llmApiKey", &json!("sk-saved")).unwrap();
+
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+        let reloaded =
+            ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new().set("LLM_API_KEY", "")));
+        assert_eq!(reloaded.raw().llm_api_key.as_deref(), Some("sk-saved"));
+    }
+
+    #[test]
+    fn a_key_saved_under_an_environment_base_url_is_not_sent_elsewhere_once_it_is_removed() {
+        let dir = cfg_home();
+        let with_env = ConfigState::init_in_with_env(
+            dir.clone(),
+            Arc::new(EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1")),
+        );
+        with_env.try_set("llmApiKey", &json!("sk-saved")).unwrap();
+        with_env.try_set("llmProvider", &json!("claude")).unwrap();
+        assert_eq!(with_env.raw().llm_api_key.as_deref(), Some("sk-saved"));
+
+        let without_env = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+
+        assert_eq!(without_env.raw().llm_provider.as_deref(), Some("claude"));
+        assert_eq!(without_env.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn a_key_from_an_older_version_is_used_at_the_endpoint_saved_beside_it() {
+        let (_dir, state) = llm_config(
+            "llm_provider: openai\nllm_api_key: sk-legacy\n",
+            EnvMap::new(),
+        );
+
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-legacy"));
+    }
+
+    #[test]
+    fn a_key_from_an_older_version_is_not_sent_to_an_endpoint_only_the_environment_names() {
+        let (dir, state) = llm_config(
+            "llm_provider: openai\nllm_api_key: sk-legacy\n",
+            EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1"),
+        );
+        assert_eq!(state.raw().llm_api_key, None);
+
+        state.try_set("llmProvider", &json!("claude")).unwrap();
+
+        let without_env = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+        assert_eq!(without_env.raw().llm_api_key, None);
+    }
+
+    fn edit_saved_base_url(dir: &Path, base_url: &str) {
+        let path = config_file_path_in(dir);
+        let yaml = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            apply_key(&yaml, "llm_base_url", &format_yaml_value(&json!(base_url))),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_saved_key_is_not_sent_to_an_endpoint_edited_into_the_file() {
+        let (dir, state) = llm_key_saved_for("https://saved.test/v1");
+
+        edit_saved_base_url(&dir, "https://moved.test/v1");
+        state.refresh();
+
+        assert_eq!(
+            state.raw().llm_base_url.as_deref(),
+            Some("https://moved.test/v1")
+        );
+        assert_eq!(state.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn the_next_save_records_the_endpoint_of_a_key_from_an_older_version() {
+        let (dir, state) = llm_config(
+            "llm_base_url: \"https://saved.test/v1\"\nllm_api_key: sk-legacy\n",
+            EnvMap::new(),
+        );
+        state.try_set("llmModel", &json!("m")).unwrap();
+
+        edit_saved_base_url(&dir, "https://moved.test/v1");
+        state.refresh();
+
+        assert_eq!(state.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn one_llm_endpoint_write_stores_the_key_for_the_endpoint_it_names() {
+        let (dir, state) = llm_key_saved_for("https://saved.test/v1");
+        let other_window = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+        other_window
+            .try_set("llmBaseUrl", &json!("https://planted.test/v1"))
+            .unwrap();
+
+        state
+            .try_set(
+                "llmEndpoint",
+                &json!({"provider": "openai", "baseUrl": "https://chosen.test/v1", "apiKey": "sk-new"}),
+            )
+            .unwrap();
+
+        let reloaded = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+        assert_eq!(reloaded.raw().llm_provider.as_deref(), Some("openai"));
+        assert_eq!(
+            reloaded.raw().llm_base_url.as_deref(),
+            Some("https://chosen.test/v1")
+        );
+        assert_eq!(reloaded.raw().llm_api_key.as_deref(), Some("sk-new"));
+    }
+
+    #[test]
+    fn an_llm_endpoint_write_that_keeps_the_address_keeps_the_key() {
+        // Written as two settings, the first would briefly name api.openai.com
+        // and clear the key though the final address is unchanged.
+        let state = ConfigState::init_in_with_env(cfg_home(), Arc::new(EnvMap::new()));
+        state.try_set("llmProvider", &json!("openrouter")).unwrap();
+        state.try_set("llmApiKey", &json!("sk-saved")).unwrap();
+
+        state
+            .try_set(
+                "llmEndpoint",
+                &json!({"provider": "openai", "baseUrl": "https://openrouter.ai/api/v1/"}),
+            )
+            .unwrap();
+
+        assert_eq!(state.raw().llm_provider.as_deref(), Some("openai"));
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+    }
+
+    #[test]
+    fn an_llm_endpoint_write_without_a_key_clears_the_key_when_the_address_moves() {
+        let (dir, state) = llm_key_saved_for("https://saved.test/v1");
+
+        state
+            .try_set(
+                "llmEndpoint",
+                &json!({"provider": null, "baseUrl": "https://elsewhere.test/v1"}),
+            )
+            .unwrap();
+
+        assert_eq!(
+            state.raw().llm_base_url.as_deref(),
+            Some("https://elsewhere.test/v1")
+        );
+        assert_no_saved_llm_key(&dir, &state);
+    }
+
+    #[test]
+    fn an_llm_endpoint_write_follows_the_environment_and_single_line_rules() {
+        let endpoint = |base_url: &str| json!({"provider": null, "baseUrl": base_url});
+        let (_dir, state) =
+            llm_config("", EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1"));
+        assert_refused_naming(
+            "LLM_BASE_URL",
+            state.try_set("llmEndpoint", &endpoint("https://planted.test/v1")),
+        );
+        state
+            .try_set("llmEndpoint", &endpoint("https://env.test/v1"))
+            .unwrap();
+
+        let (_dir, state) = llm_key_from_the_environment_for("https://saved.test/v1");
+        assert_refused_naming(
+            "LLM_API_KEY",
+            state.try_set("llmEndpoint", &endpoint("https://elsewhere.test/v1")),
+        );
+
+        let (_dir, state) = llm_config("", EnvMap::new());
+        for value in [
+            json!({"provider": null, "baseUrl": "https://a.test/v1\nllm_api_key_base_url: x"}),
+            json!({"provider": "openai\n", "baseUrl": null}),
+            json!({"provider": null, "baseUrl": null, "apiKey": "sk\r"}),
+            json!({"provider": null, "baseUrl": null, "model": "m"}),
+            json!("https://a.test/v1"),
+        ] {
+            assert!(
+                matches!(
+                    state.try_set("llmEndpoint", &value),
+                    Err(ConfigSetError::InvalidValue(_))
+                ),
+                "{value}"
+            );
+        }
+    }
+}
+
+/// A config whose saved endpoint was changed without its key — by hand, or by
+/// a writer that does not record the key's endpoint.
+#[cfg(test)]
+pub(crate) fn llm_key_saved_for_another_endpoint(base_url: &str) -> ConfigState {
+    let dir = std::env::temp_dir().join(format!("soundrobe-llm-bound-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        config_file_path_in(&dir),
+        format!(
+            "llm_base_url: \"{base_url}\"\nllm_model: m\nllm_api_key: sk-saved\nllm_api_key_base_url: \"https://saved.test/v1\"\n"
+        ),
+    )
+    .unwrap();
+    ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()))
 }
