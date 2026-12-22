@@ -24,7 +24,7 @@ interface WorkflowStep {
 }
 
 interface ReleaseWorkflow {
-  jobs: Record<string, { if?: string; steps: WorkflowStep[] }>;
+  jobs: Record<string, { if?: string; "runs-on"?: string; steps: WorkflowStep[] }>;
 }
 
 function namedStep(workflow: ReleaseWorkflow, job: string, name: string): WorkflowStep {
@@ -251,6 +251,16 @@ describe("package scripts", () => {
       expect(dependencies.run, `${job} media encoder`).toMatch(/\bffmpeg\b/);
       expect(dependencies.run, `${job} independent FLAC decoder`).toMatch(/\bflac\b/);
     }
+    // `npm test` in the unit job runs the desktop Rust suite too, so it needs
+    // the Rust job's runner and tools: 22.04's flac 1.3 passes a FLAC with
+    // trailing junk that the staging checks must reject, and the
+    // version-competition test needs fpcalc. Kept by hand, the two drifted.
+    expect(workflowJobs.jobs.unit["runs-on"], "unit runner").toBe(
+      workflowJobs.jobs["rust-tests"]["runs-on"],
+    );
+    expect(namedStep(workflowJobs, "unit", "Install Linux dependencies").run).toBe(
+      namedStep(workflowJobs, "rust-tests", "Install Linux dependencies").run,
+    );
   });
 
   it("loads the local dotenv file for the credentialed OpenRouter release gate", () => {
