@@ -465,11 +465,20 @@ pub fn save_config_in(data_dir: &Path, camel_key: &str, value: &Value) -> std::i
         return Ok(()); // unknown key — skip, never partially write
     };
     let path = config_file_path_in(data_dir);
-    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let existing = read_saved_config(&path)?;
     write_config_file(
         &path,
         &apply_key(&existing, yaml_key, &format_yaml_value(value)),
     )
+}
+
+/// The saved config.yaml a save builds on. A missing file is empty; one that
+/// cannot be read is an error, so the save fails instead of dropping it.
+fn read_saved_config(path: &Path) -> std::io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read,
+    }
 }
 
 /// Replace config.yaml with `text` in one step, so a reader, a crash or a full
@@ -903,7 +912,10 @@ impl ConfigState {
             }
         };
         let path = config_file_path_in(&self.data_dir);
-        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let existing = read_saved_config(&path).map_err(|error| {
+            tracing::warn!(%error, key = camel_key, "failed to read config before saving");
+            ConfigSetError::Persistence
+        })?;
         let updated = entries
             .iter()
             .fold(existing.clone(), |text, (yaml_key, value)| {
@@ -2504,6 +2516,50 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "llm_model: new\n");
         #[cfg(unix)]
         assert_eq!(mode(&path), 0o600);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// A config.yaml the app cannot read, here one with a comment saved in
+    /// GBK, is not empty: a save built on it would keep only the new setting
+    /// and drop the saved AI key. The save fails and the file stays as it is.
+    #[test]
+    fn a_settings_save_over_a_config_that_cannot_be_read_changes_nothing() {
+        let dir = cfg_home();
+        fs::create_dir_all(&dir).unwrap();
+        let path = config_file_path_in(&dir);
+        let original = [b"# \xce\xd2\xb5\xc4\n".as_slice(), SAVED_KEY.as_bytes()].concat();
+        fs::write(&path, &original).unwrap();
+        let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+
+        let result = state.try_set("llmModel", &json!("new-model"));
+
+        assert!(
+            matches!(result, Err(ConfigSetError::Persistence)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// The same holds for `save_config_in`, and for a file that can be
+    /// written but not read.
+    #[cfg(unix)]
+    #[test]
+    fn save_config_in_over_a_config_that_cannot_be_read_changes_nothing() {
+        let dir = cfg_home();
+        fs::create_dir_all(&dir).unwrap();
+        let path = config_file_path_in(&dir);
+        fs::write(&path, SAVED_KEY).unwrap();
+        set_mode(&path, 0o200);
+
+        let result = save_config_in(&dir, "llmModel", &json!("new-model"));
+        set_mode(&path, 0o600);
+
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAVED_KEY);
         assert_eq!(file_names(&dir), ["config.yaml"]);
     }
 }
