@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use crate::infra::openrouter::LlmEndpoint;
 use crate::infra::tag_catalog::canonicalize_clear_tags;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -471,11 +472,98 @@ pub fn save_config_in(data_dir: &Path, camel_key: &str, value: &Value) -> std::i
     )
 }
 
+/// Replace config.yaml with `text` in one step, so a reader, a crash or a full
+/// disk leaves the old file or the new one, never part of either.
 fn write_config_file(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    replace_file(
+        path,
+        text.as_bytes(),
+        |file, permissions| file.set_permissions(permissions),
+        |from, to| fs::rename(from, to),
+    )
+}
+
+/// Write `contents` to a temporary file beside the file `path` leads to, flush
+/// it, and `rename` it over that file. A symlink at `path` stays a link and
+/// its target is replaced. The target keeps its permission bits; a new file
+/// is readable by its owner alone, since config.yaml holds API keys. An error
+/// before the rename leaves the old file untouched and removes the temporary
+/// file. Once the rename succeeds the save has succeeded.
+fn replace_file(
+    path: &Path,
+    contents: &[u8],
+    set_permissions: impl FnOnce(&fs::File, fs::Permissions) -> std::io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let target = follow_links(path)?;
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("not a file path: {}", target.display()),
+        ));
+    };
+    fs::create_dir_all(dir)?;
+    let permissions = match fs::metadata(&target) {
+        // A rename needs write permission on the folder only. Refuse a file
+        // that cannot be written, as writing it in place did.
+        Ok(metadata) => fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map(|_| Some(metadata.permissions()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let temp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
+    let written = (|| {
+        file.write_all(contents)?;
+        // Best effort: SMB and FAT volumes may refuse it, and that must not
+        // fail the save. The file stays owner-only, as it was created.
+        if let Some(permissions) = permissions {
+            let _ = set_permissions(&file, permissions);
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written.and_then(|()| rename(&temp, &target)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
     }
-    fs::write(path, text)
+    // Make the rename itself survive a crash. Best effort: the rename has
+    // happened, and some network volumes cannot sync a folder.
+    #[cfg(unix)]
+    let _ = fs::File::open(dir).and_then(|folder| folder.sync_all());
+    Ok(())
+}
+
+/// The file `path` names once every symbolic link is followed. It may not
+/// exist yet.
+fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // Linux's limit on links followed in one lookup.
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = fs::read_link(&path)?;
+                path.pop();
+                path.push(link);
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "too many symbolic links: {}",
+        path.display()
+    )))
 }
 
 fn mask(s: &Option<String>) -> Value {
@@ -2144,5 +2232,278 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    // A save replaces config.yaml whole or not at all: the file holds the
+    // saved AI key and the endpoint it is bound to, and a torn file reads as
+    // "no key".
+
+    const SAVED_KEY: &str = "llm_base_url: https://saved.test/v1\nllm_api_key: sk-saved\nllm_api_key_base_url: https://saved.test/v1\n";
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The other app sharing `~/.soundrobe` reads config.yaml while this one
+    /// saves it. It must see the old settings or the new ones, never a
+    /// truncated file, and the new text must not keep a tail of the old.
+    #[test]
+    fn a_reader_sees_the_old_config_or_the_new_one_never_a_part() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let long = format!("{SAVED_KEY}{}", "# a long comment line\n".repeat(20_000));
+        let short = SAVED_KEY.replace("sk-saved", "sk-other");
+        let (dir, _state) = llm_config(&long, EnvMap::new());
+        let path = config_file_path_in(&dir);
+        let done = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (path, done, long, short) =
+                (path.clone(), done.clone(), long.clone(), short.clone());
+            std::thread::spawn(move || {
+                let mut torn = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    let text = fs::read_to_string(&path).unwrap();
+                    if text != long && text != short {
+                        torn.push(text.len());
+                    }
+                }
+                torn
+            })
+        };
+        for _ in 0..40 {
+            write_config_file(&path, &short).unwrap();
+            write_config_file(&path, &long).unwrap();
+        }
+        write_config_file(&path, &short).unwrap();
+        done.store(true, Ordering::Relaxed);
+
+        assert_eq!(
+            reader.join().unwrap(),
+            Vec::<usize>::new(),
+            "lengths of torn reads"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), short);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// A save that fails at its last step, with the new text already written
+    /// and flushed beside config.yaml, keeps the user's settings byte for
+    /// byte, reports the error, and removes the copy holding the new text.
+    #[test]
+    fn a_save_that_fails_keeps_the_old_config_and_leaves_no_temporary_file() {
+        let (dir, _state) = llm_config(SAVED_KEY, EnvMap::new());
+        let path = config_file_path_in(&dir);
+
+        let error = replace_file(
+            &path,
+            b"llm_model: new\n",
+            |file, permissions| file.set_permissions(permissions),
+            |_, _| Err(std::io::Error::other("rename refused")),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "rename refused");
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAVED_KEY);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// A settings save that cannot write beside config.yaml fails as a
+    /// persistence error and changes neither the file nor the live settings.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_save_with_nowhere_to_write_changes_nothing() {
+        let (dir, state) = llm_config(SAVED_KEY, EnvMap::new());
+        let path = config_file_path_in(&dir);
+        set_mode(&dir, 0o555);
+
+        let result = state.try_set("llmModel", &json!("new-model"));
+        set_mode(&dir, 0o755);
+
+        assert!(
+            matches!(result, Err(ConfigSetError::Persistence)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAVED_KEY);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+        assert_eq!(state.raw().llm_model, None);
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+    }
+
+    /// A user who narrowed config.yaml's permissions keeps them after a save.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_config_file_permissions() {
+        let (dir, state) = llm_config("debug: true\n", EnvMap::new());
+        let path = config_file_path_in(&dir);
+        set_mode(&path, 0o640);
+
+        state.try_set("llmModel", &json!("new-model")).unwrap();
+
+        assert_eq!(mode(&path), 0o640);
+        let saved = load_from(&fs::read_to_string(&path).unwrap(), &EnvMap::new());
+        assert_eq!(
+            (saved.debug, saved.llm_model.as_deref()),
+            (Some(true), Some("new-model"))
+        );
+    }
+
+    /// config.yaml holds API keys, so the first save creates it readable by
+    /// its owner alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_config_file_is_readable_by_its_owner_alone() {
+        let dir = cfg_home();
+        let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+
+        state.try_set("llmApiKey", &json!("sk-new")).unwrap();
+
+        assert_eq!(mode(&config_file_path_in(&dir)), 0o600);
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-new"));
+    }
+
+    /// Saving into a config.yaml the user made read-only is refused, as it
+    /// was when the file was written in place.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_config_file_is_not_replaced() {
+        let (dir, state) = llm_config(SAVED_KEY, EnvMap::new());
+        let path = config_file_path_in(&dir);
+        set_mode(&path, 0o444);
+
+        let result = state.try_set("llmModel", &json!("new-model"));
+
+        assert!(
+            matches!(result, Err(ConfigSetError::Persistence)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAVED_KEY);
+        assert_eq!(mode(&path), 0o444);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// A config.yaml kept in a dotfiles folder and linked into `~/.soundrobe`
+    /// stays a link: the save changes the file it points to.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_through_a_linked_config_changes_its_target_and_keeps_the_link() {
+        let home = cfg_home();
+        let dotfiles = home.join("dotfiles");
+        let data_dir = home.join(".soundrobe");
+        fs::create_dir_all(&dotfiles).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let target = dotfiles.join("soundrobe.yaml");
+        fs::write(&target, "debug: true\n").unwrap();
+        set_mode(&target, 0o600);
+        let link = config_file_path_in(&data_dir);
+        std::os::unix::fs::symlink("../dotfiles/soundrobe.yaml", &link).unwrap();
+        let state = ConfigState::init_in_with_env(data_dir.clone(), Arc::new(EnvMap::new()));
+
+        state.try_set("llmModel", &json!("new-model")).unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("../dotfiles/soundrobe.yaml")
+        );
+        let saved = load_from(&fs::read_to_string(&target).unwrap(), &EnvMap::new());
+        assert_eq!(
+            (saved.debug, saved.llm_model.as_deref()),
+            (Some(true), Some("new-model"))
+        );
+        assert_eq!(mode(&target), 0o600);
+        assert_eq!(file_names(&dotfiles), ["soundrobe.yaml"]);
+        assert_eq!(file_names(&data_dir), ["config.yaml"]);
+    }
+
+    /// A link set up before the file it points to exists gets that file on
+    /// the first save, and stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_through_a_link_to_a_missing_file_creates_the_target() {
+        let home = cfg_home();
+        let dotfiles = home.join("dotfiles");
+        let data_dir = home.join(".soundrobe");
+        fs::create_dir_all(&dotfiles).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let target = dotfiles.join("soundrobe.yaml");
+        let link = config_file_path_in(&data_dir);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let state = ConfigState::init_in_with_env(data_dir, Arc::new(EnvMap::new()));
+
+        state.try_set("llmModel", &json!("new-model")).unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "llm_model: new-model\n"
+        );
+        assert_eq!(mode(&target), 0o600);
+    }
+
+    /// On a volume that cannot sync a folder (SMB, FUSE), a save whose rename
+    /// went through is a saved setting: the app uses it at once, not only
+    /// after a restart.
+    #[cfg(unix)]
+    #[test]
+    fn a_renamed_save_counts_even_if_the_folder_cannot_be_synced() {
+        let (dir, state) = llm_config("debug: true\n", EnvMap::new());
+        // Without read permission the folder cannot be opened to sync it,
+        // though files in it can still be created and renamed.
+        set_mode(&dir, 0o300);
+
+        let result = state.try_set("llmModel", &json!("new-model"));
+        set_mode(&dir, 0o755);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(state.raw().llm_model.as_deref(), Some("new-model"));
+        let saved = load_from(
+            &fs::read_to_string(config_file_path_in(&dir)).unwrap(),
+            &EnvMap::new(),
+        );
+        assert_eq!(saved.llm_model.as_deref(), Some("new-model"));
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// A volume that refuses permission changes (SMB, FAT) does not fail the
+    /// save. The file then keeps the owner-only mode it was created with.
+    #[test]
+    fn a_save_where_permissions_cannot_be_set_still_saves() {
+        let (dir, _state) = llm_config(SAVED_KEY, EnvMap::new());
+        let path = config_file_path_in(&dir);
+
+        replace_file(
+            &path,
+            b"llm_model: new\n",
+            |_, _| Err(std::io::Error::other("permissions refused")),
+            |from, to| fs::rename(from, to),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "llm_model: new\n");
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
     }
 }
