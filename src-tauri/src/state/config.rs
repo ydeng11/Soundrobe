@@ -690,6 +690,7 @@ impl ConfigState {
             }
             _ => value.clone(),
         };
+        self.ensure_not_env_owned(camel_key, &value)?;
         let _guard: MutexGuard<'_, ()> = match self.write_lock.lock() {
             Ok(g) => g,
             Err(error) => {
@@ -701,7 +702,7 @@ impl ConfigState {
         let existing = fs::read_to_string(&path).unwrap_or_default();
         let mut updated = apply_key(&existing, yaml_key, &format_yaml_value(&value));
         if self.moves_llm_key(&existing, &updated) {
-            if self.env.get("LLM_API_KEY").is_some() {
+            if self.env_value("LLM_API_KEY").is_some() {
                 return Err(ConfigSetError::InvalidValue(
                     "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
                         .to_string(),
@@ -719,6 +720,33 @@ impl ConfigState {
         // is updated, guaranteeing the live config reflects the write before
         // the next queued writer starts.
         Ok(())
+    }
+
+    fn env_value(&self, name: &str) -> Option<String> {
+        self.env
+            .get(name)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+
+    fn ensure_not_env_owned(&self, camel_key: &str, value: &Value) -> Result<(), ConfigSetError> {
+        let (field, env_var, same): (&str, &str, fn(&str, &str) -> bool) = match camel_key {
+            "llmBaseUrl" => ("LLM base URL", "LLM_BASE_URL", |written, env| {
+                LlmEndpoint::openai(written).same_destination(&LlmEndpoint::openai(env))
+            }),
+            "llmProvider" => ("LLM provider", "LLM_PROVIDER", |written, env| {
+                written.eq_ignore_ascii_case(env)
+            }),
+            _ => return Ok(()),
+        };
+        match self.env_value(env_var) {
+            Some(env) if !same(value.as_str().unwrap_or_default().trim(), &env) => {
+                Err(ConfigSetError::InvalidValue(format!(
+                    "the {field} comes from {env_var}; change it where {env_var} is set"
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn moves_llm_key(&self, before: &str, after: &str) -> bool {
