@@ -99,31 +99,38 @@ pub fn config_file_path_in(data_dir: &Path) -> PathBuf {
     data_dir.join("config.yaml")
 }
 
+/// The file holds one key per line; a line break would start another key.
+fn single_line(camel_key: &str, value: &Value) -> Result<(), ConfigSetError> {
+    if value
+        .as_str()
+        .is_some_and(|text| text.contains(['\n', '\r']))
+    {
+        return Err(ConfigSetError::InvalidValue(format!(
+            "{camel_key} must be a single line"
+        )));
+    }
+    Ok(())
+}
+
 fn env_setting(env: &dyn Env, name: &str) -> Option<String> {
     env.get(name)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
 
-/// Load config from a flat YAML body plus environment overrides. Mirrors
-/// `loadConfig()`: file first, env overrides afterwards; defaults
-/// `remote_lookup_enabled` and `discogs_enabled` to `true`.
-pub fn load_from(text: &str, env: &dyn Env) -> AutoTagConfig {
-    let mut config = AutoTagConfig {
-        remote_lookup_enabled: Some(true),
-        discogs_enabled: Some(true),
-        acoustid_enabled: Some(false),
-        ..Default::default()
-    };
+/// The YAML key holding the base URL `llm_api_key` was saved for, written in
+/// the same write as the key. It is not a renderer setting, so `config:set`
+/// cannot name it.
+const LLM_KEY_BASE_URL: &str = "llm_api_key_base_url";
 
-    for line in text.split('\n') {
+/// Each `key: value` line of a flat YAML body, with matching quotes removed.
+fn yaml_entries(text: &str) -> impl Iterator<Item = (&str, String)> {
+    text.split('\n').filter_map(|line| {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
+            return None;
         }
-        let Some(colon) = trimmed.find(':') else {
-            continue;
-        };
+        let colon = trimmed.find(':')?;
         let key = trimmed[..colon].trim();
         let mut value = trimmed[colon + 1..].trim().to_string();
         if value.len() >= 2 {
@@ -140,13 +147,47 @@ pub fn load_from(text: &str, env: &dyn Env) -> AutoTagConfig {
                 };
             }
         }
-        apply_yaml_key(&mut config, key, &value);
+        Some((key, value))
+    })
+}
+
+fn llm_endpoint(config: &AutoTagConfig) -> LlmEndpoint {
+    LlmEndpoint::from_config(
+        config.llm_provider.as_deref(),
+        config.llm_base_url.as_deref(),
+    )
+}
+
+/// The file alone, before environment overrides, and the endpoint its saved
+/// LLM key belongs to: the base URL recorded beside the key, or for a key
+/// saved before that was recorded, the endpoint the file itself names.
+fn parse_file(text: &str) -> (AutoTagConfig, LlmEndpoint) {
+    let mut config = AutoTagConfig {
+        remote_lookup_enabled: Some(true),
+        discogs_enabled: Some(true),
+        acoustid_enabled: Some(false),
+        ..Default::default()
+    };
+    let mut key_base_url = None;
+    for (key, value) in yaml_entries(text) {
+        if key == LLM_KEY_BASE_URL {
+            key_base_url = parse_string_or_null(&value);
+        } else {
+            apply_yaml_key(&mut config, key, &value);
+        }
     }
+    let key_endpoint = key_base_url.map_or_else(|| llm_endpoint(&config), LlmEndpoint::openai);
+    (config, key_endpoint)
+}
+
+/// Load config from a flat YAML body plus environment overrides. Mirrors
+/// `loadConfig()`: file first, env overrides afterwards; defaults
+/// `remote_lookup_enabled` and `discogs_enabled` to `true`. Unlike
+/// `loadConfig()`, the LLM key is kept only for the endpoint it belongs to.
+pub fn load_from(text: &str, env: &dyn Env) -> AutoTagConfig {
+    let (mut config, saved_key_endpoint) = parse_file(text);
 
     // Environment overrides (highest priority), exactly as in loadConfig.
-    if let Some(v) = env.get("LLM_API_KEY") {
-        config.llm_api_key = Some(v);
-    }
     if let Some(v) = env.get("LLM_MODEL") {
         config.llm_model = Some(v);
     }
@@ -156,6 +197,22 @@ pub fn load_from(text: &str, env: &dyn Env) -> AutoTagConfig {
     if let Some(v) = env_setting(env, "LLM_BASE_URL") {
         config.llm_base_url = Some(v);
     }
+    // A key goes only to the endpoint chosen by whoever supplied it:
+    // LLM_API_KEY to the one the environment names, a saved key to the one it
+    // was saved for. Clients can change the saved endpoint, even from another
+    // process, but never supply LLM_API_KEY, so they cannot choose its endpoint.
+    let endpoint = llm_endpoint(&config);
+    let env_key_endpoint = LlmEndpoint::from_config(
+        env_setting(env, "LLM_PROVIDER").as_deref(),
+        env_setting(env, "LLM_BASE_URL").as_deref(),
+    );
+    let env_key =
+        env_setting(env, "LLM_API_KEY").filter(|_| endpoint.same_destination(&env_key_endpoint));
+    let saved_key = config
+        .llm_api_key
+        .take()
+        .filter(|_| endpoint.same_destination(&saved_key_endpoint));
+    config.llm_api_key = env_key.or(saved_key);
     if let Some(v) = env.get("AUTO_TAG_DISCOGS_TOKEN") {
         config.discogs_token = Some(v);
     }
@@ -481,6 +538,11 @@ pub fn redacted(config: &AutoTagConfig) -> Value {
 fn load_from_disk_in(data_dir: &Path, env: &dyn Env) -> AutoTagConfig {
     let text = fs::read_to_string(config_file_path_in(data_dir)).unwrap_or_default();
     let mut config = load_from(&text, env);
+    if env_setting(env, "LLM_API_KEY").is_some_and(|key| config.llm_api_key != Some(key)) {
+        tracing::warn!(
+            "LLM_API_KEY is not used: config.yaml names an LLM endpoint that LLM_PROVIDER and LLM_BASE_URL do not"
+        );
+    }
     if config.dataset_path.is_none() {
         config.dataset_path = Some(
             data_dir
@@ -629,15 +691,16 @@ impl ConfigState {
     /// and produce a stale in-memory snapshot.  Since `refresh` acquires
     /// `inner.lock()` independently there is no deadlock risk (no code path
     /// acquires `write_lock` while holding `inner.lock()`).
+    ///
+    /// `llmEndpoint` writes the LLM provider, base URL and, optionally, a new
+    /// key together; see [`Self::set_llm_endpoint`].
     pub fn try_set(&self, camel_key: &str, value: &Value) -> Result<(), ConfigSetError> {
+        if camel_key == "llmEndpoint" {
+            return self.set_llm_endpoint(value);
+        }
         let yaml_key = yaml_key_for(camel_key)
             .ok_or_else(|| ConfigSetError::UnsupportedKey(camel_key.to_string()))?;
-        // The file holds one key per line; a line break would start another key.
-        if value.as_str().is_some_and(|text| text.contains(['\n', '\r'])) {
-            return Err(ConfigSetError::InvalidValue(format!(
-                "{camel_key} must be a single line"
-            )));
-        }
+        single_line(camel_key, value)?;
         if camel_key == "acoustidApiKey"
             && value
                 .as_str()
@@ -697,6 +760,53 @@ impl ConfigState {
             _ => value.clone(),
         };
         self.ensure_not_env_owned(camel_key, &value)?;
+        let saves_llm_key =
+            camel_key == "llmApiKey" && value.as_str().is_some_and(|key| !key.is_empty());
+        self.write(camel_key, &[(yaml_key, value)], saves_llm_key)
+    }
+
+    /// Save the LLM provider and base URL, and a new key when one is given, in
+    /// one write. The key is then saved for exactly this endpoint: separate
+    /// writes would let another client move the endpoint between them.
+    fn set_llm_endpoint(&self, value: &Value) -> Result<(), ConfigSetError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct LlmEndpointSetting {
+            provider: Option<String>,
+            base_url: Option<String>,
+            api_key: Option<String>,
+        }
+        let setting: LlmEndpointSetting = serde_json::from_value(value.clone()).map_err(|_| {
+            ConfigSetError::InvalidValue(
+                "llmEndpoint must be an object with provider, baseUrl and optionally apiKey"
+                    .to_string(),
+            )
+        })?;
+        let mut entries = vec![
+            ("llm_provider", Value::from(setting.provider)),
+            ("llm_base_url", Value::from(setting.base_url)),
+        ];
+        for (camel_key, (_, value)) in ["llmProvider", "llmBaseUrl"].into_iter().zip(&entries) {
+            single_line(camel_key, value)?;
+            self.ensure_not_env_owned(camel_key, value)?;
+        }
+        let api_key = setting.api_key.filter(|key| !key.is_empty());
+        if let Some(key) = api_key.clone() {
+            let key = Value::String(key);
+            single_line("llmApiKey", &key)?;
+            entries.push(("llm_api_key", key));
+        }
+        self.write("llmEndpoint", &entries, api_key.is_some())
+    }
+
+    /// One serialised read-modify-write of `entries` that keeps the saved LLM
+    /// key with its endpoint, followed by `refresh`.
+    fn write(
+        &self,
+        camel_key: &str,
+        entries: &[(&str, Value)],
+        saves_llm_key: bool,
+    ) -> Result<(), ConfigSetError> {
         let _guard: MutexGuard<'_, ()> = match self.write_lock.lock() {
             Ok(g) => g,
             Err(error) => {
@@ -706,16 +816,12 @@ impl ConfigState {
         };
         let path = config_file_path_in(&self.data_dir);
         let existing = fs::read_to_string(&path).unwrap_or_default();
-        let mut updated = apply_key(&existing, yaml_key, &format_yaml_value(&value));
-        if self.moves_llm_key(&existing, &updated) {
-            if self.env_value("LLM_API_KEY").is_some() {
-                return Err(ConfigSetError::InvalidValue(
-                    "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
-                        .to_string(),
-                ));
-            }
-            updated = apply_key(&updated, "llm_api_key", &format_yaml_value(&Value::Null));
-        }
+        let updated = entries
+            .iter()
+            .fold(existing.clone(), |text, (yaml_key, value)| {
+                apply_key(&text, yaml_key, &format_yaml_value(value))
+            });
+        let updated = self.bind_llm_key(&existing, updated, saves_llm_key)?;
         if let Err(error) = write_config_file(&path, &updated) {
             tracing::warn!(%error, key = camel_key, "failed to save config");
             return Err(ConfigSetError::Persistence);
@@ -752,15 +858,48 @@ impl ConfigState {
         }
     }
 
-    fn moves_llm_key(&self, before: &str, after: &str) -> bool {
-        let endpoint = |text: &str| {
-            let config = load_from(text, self.env.as_ref());
-            LlmEndpoint::from_config(
-                config.llm_provider.as_deref(),
-                config.llm_base_url.as_deref(),
-            )
+    /// Keep the saved key with the endpoint it belongs to. A write that saves
+    /// a key records the endpoint the write leaves; a write that moves the
+    /// endpoint without one clears the key; any other write keeps the key's
+    /// endpoint, recording it for a key saved before endpoints were recorded.
+    fn bind_llm_key(
+        &self,
+        before: &str,
+        after: String,
+        saves_key: bool,
+    ) -> Result<String, ConfigSetError> {
+        let destination = |text: &str| llm_endpoint(&load_from(text, self.env.as_ref()));
+        let endpoint = destination(&after);
+        let moved = !destination(before).same_destination(&endpoint);
+        if moved && self.env_value("LLM_API_KEY").is_some() {
+            return Err(ConfigSetError::InvalidValue(
+                "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
+                    .to_string(),
+            ));
+        }
+        let after = if moved && !saves_key {
+            apply_key(&after, "llm_api_key", &format_yaml_value(&Value::Null))
+        } else {
+            after
         };
-        !endpoint(before).same_destination(&endpoint(after))
+        let key_endpoint = if saves_key {
+            Some(endpoint)
+        } else {
+            parse_file(&after)
+                .0
+                .llm_api_key
+                .map(|_| parse_file(before).1)
+        };
+        let recorded = match key_endpoint {
+            Some(endpoint) => Value::String(endpoint.base_url.trim_end_matches('/').to_string()),
+            None if yaml_entries(&after).any(|(key, _)| key == LLM_KEY_BASE_URL) => Value::Null,
+            None => return Ok(after),
+        };
+        Ok(apply_key(
+            &after,
+            LLM_KEY_BASE_URL,
+            &format_yaml_value(&recorded),
+        ))
     }
 
     /// Best-effort write for callers that have no way to report a failure.
@@ -1665,7 +1804,7 @@ mod tests {
     #[test]
     fn the_llm_base_url_from_the_environment_can_be_saved_again() {
         let (_dir, state) = llm_config(
-            "llm_api_key: \"sk-saved\"\n",
+            "llm_api_key: \"sk-saved\"\nllm_api_key_base_url: \"https://env.test/v1\"\n",
             EnvMap::new().set("LLM_BASE_URL", "https://env.test/v1"),
         );
 
