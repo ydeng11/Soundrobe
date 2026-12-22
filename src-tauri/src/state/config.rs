@@ -488,7 +488,7 @@ fn write_config_file(path: &Path, text: &str) -> std::io::Result<()> {
 /// its target is replaced. The target keeps its permission bits; a new file
 /// is readable by its owner alone, since config.yaml holds API keys. An error
 /// before the rename leaves the old file untouched and removes the temporary
-/// file.
+/// file. Once the rename succeeds the save has succeeded.
 fn replace_file(
     path: &Path,
     contents: &[u8],
@@ -525,8 +525,10 @@ fn replace_file(
     let mut file = options.open(&temp)?;
     let written = (|| {
         file.write_all(contents)?;
+        // Best effort: SMB and FAT volumes may refuse it, and that must not
+        // fail the save. The file stays owner-only, as it was created.
         if let Some(permissions) = permissions {
-            set_permissions(&file, permissions)?;
+            let _ = set_permissions(&file, permissions);
         }
         file.sync_all()
     })();
@@ -535,9 +537,10 @@ fn replace_file(
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
-    // Make the rename itself survive a crash.
+    // Make the rename itself survive a crash. Best effort: the rename has
+    // happened, and some network volumes cannot sync a folder.
     #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
+    let _ = fs::File::open(dir).and_then(|folder| folder.sync_all());
     Ok(())
 }
 
