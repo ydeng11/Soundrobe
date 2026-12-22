@@ -4542,19 +4542,41 @@ fn frame_id(id: &'static str) -> FrameId<'static> {
     FrameId::Valid(Cow::Borrowed(id))
 }
 
+/// ID3v2.3 has no TDRC: it defines TYER as the four-digit year and TDAT as the
+/// day and month (DDMM), so a full date is split between them. Other text
+/// stays one TYER value, since no ID3v2.3 frame holds it whole.
 fn apply_year(tag: &mut Id3v2Tag, patch: &Patch<String>, use_id3v23: bool) {
     if matches!(patch, Patch::Omitted) {
         return;
     }
-    drop(tag.remove(&frame_id("TYER")));
-    drop(tag.remove(&frame_id("TDRC")));
-    if let Patch::Value(value) = patch {
-        tag.insert(Frame::Text(TextInformationFrame::new(
-            frame_id(if use_id3v23 { "TYER" } else { "TDRC" }),
-            TextEncoding::UTF8,
-            value.clone(),
-        )));
+    for id in ["TYER", "TDAT", "TDRC"] {
+        drop(tag.remove(&frame_id(id)));
     }
+    if let Patch::Value(value) = patch {
+        let frames = match id3v23_year_and_day_month(value) {
+            Some((year, day_month)) if use_id3v23 => {
+                vec![("TYER", year.to_string()), ("TDAT", day_month)]
+            }
+            _ => vec![(if use_id3v23 { "TYER" } else { "TDRC" }, value.clone())],
+        };
+        for (id, text) in frames {
+            tag.insert(Frame::Text(TextInformationFrame::new(
+                frame_id(id),
+                TextEncoding::UTF8,
+                text,
+            )));
+        }
+    }
+}
+
+/// "YYYY-MM-DD" as ID3v2.3's TYER ("YYYY") and TDAT ("DDMM").
+fn id3v23_year_and_day_month(value: &str) -> Option<(&str, String)> {
+    let [year, month, day] = <[&str; 3]>::try_from(value.split('-').collect::<Vec<_>>()).ok()?;
+    let digits = |part: &str, len| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    let at_most = |part: &str, max| part.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n));
+    let valid = digits(year, 4) && digits(month, 2) && digits(day, 2);
+    let valid = valid && at_most(month, 12) && at_most(day, 31);
+    valid.then(|| (year, format!("{day}{month}")))
 }
 
 fn apply_text_frame(tag: &mut Id3v2Tag, id: &'static str, patch: &Patch<String>) {
@@ -11461,7 +11483,28 @@ mod tests {
     fn v23_tcon_text(bytes: &[u8]) -> String {
         let at = bytes.windows(4).position(|w| w == b"TCON").unwrap();
         let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
-        let body = &bytes[at + 10..at + 10 + size];
+        v23_text_body(&bytes[at + 10..at + 10 + size])
+    }
+
+    /// Every text frame of an ID3v2.3 tag, walked frame by frame as such a
+    /// reader does, so a frame Lofty renames on read (TYER) shows as stored.
+    fn v23_text_frames(bytes: &[u8]) -> Vec<(String, String)> {
+        assert_eq!(&bytes[..4], b"ID3\x03");
+        let end = 10 + crate::commands::tracks::syncsafe_u32(&bytes[6..10]).unwrap() as usize;
+        let mut frames = Vec::new();
+        let mut at = 10;
+        while at + 10 <= end && bytes[at] != 0 {
+            let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            let id = String::from_utf8_lossy(&bytes[at..at + 4]).into_owned();
+            if id.starts_with('T') && id != "TXXX" {
+                frames.push((id, v23_text_body(&bytes[at + 10..at + 10 + size])));
+            }
+            at += 10 + size;
+        }
+        frames
+    }
+
+    fn v23_text_body(body: &[u8]) -> String {
         match body[0] {
             0 => body[1..].iter().map(|&b| char::from(b)).collect(),
             1 => {
@@ -11473,6 +11516,47 @@ mod tests {
                 String::from_utf16(&units).unwrap()
             }
             other => panic!("unexpected ID3v2.3 text encoding {other}"),
+        }
+    }
+
+    /// ID3v2.3 defines TYER as the four-digit year, with day and month in TDAT
+    /// as DDMM. Saves with lyrics use ID3v2.3, so a full date must be split
+    /// there; a reader that takes TYER as written must never get "1999-03-02",
+    /// and a later save that leaves the year alone must keep the same frames.
+    #[test]
+    fn id3v23_saves_keep_the_year_in_tyer_and_day_month_in_tdat() {
+        for (year, tyer, tdat) in [("1999-03-02", "1999", Some("0203")), ("2001", "2001", None)] {
+            let (root, path) = copy_valid_mpeg_fixture();
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"year": year, "lyrics": "la la"}))
+                    .unwrap();
+            write_mp3_atomic(&path, &patch).unwrap();
+            let date_frames = |path: &Path| {
+                let frames = v23_text_frames(&fs::read(path).unwrap());
+                let text = |id: &str| {
+                    frames
+                        .iter()
+                        .find(|(frame, _)| frame == id)
+                        .map(|(_, text)| text.clone())
+                };
+                (text("TYER"), text("TDAT"))
+            };
+            let expected = (Some(tyer.to_string()), tdat.map(str::to_string));
+            assert_eq!(date_frames(&path), expected, "{year}");
+            assert_eq!(
+                read_track_metadata(&path).unwrap().year.as_deref(),
+                Some(tyer)
+            );
+
+            let title_only: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Other"})).unwrap();
+            write_mp3_atomic(&path, &title_only).unwrap();
+            assert_eq!(
+                date_frames(&path),
+                expected,
+                "{year} after an unrelated save"
+            );
+            fs::remove_dir_all(root).unwrap();
         }
     }
 
