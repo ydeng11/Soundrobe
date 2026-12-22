@@ -20,7 +20,7 @@ interface WorkflowStep {
   uses?: string;
   run?: string;
   env?: Record<string, string>;
-  with?: Record<string, string | boolean>;
+  with?: Record<string, string | number | boolean>;
 }
 
 interface ReleaseWorkflow {
@@ -206,6 +206,18 @@ describe("package scripts", () => {
     expect(scripts["test:mock-provider"]).toBe("vitest run test/scripts/mock-provider-service.test.ts");
     expect(scripts["test:review-eval"]).toBe("vitest run test/scripts/review-auto-tag-subset.test.ts test/scripts/build-auto-tag-eval-suite.test.ts && python3 -B scripts/auto-tag-eval-replay/test_paired.py && node --test scripts/auto-tag-eval-replay/test_paired_cli.cjs");
     expect(scripts["test:native-node"]).toBeUndefined();
+  });
+
+  it("checks out the history that the evaluation tests read", () => {
+    // test_paired_cli.cjs compares provider sources at two pinned commits, which
+    // a depth-1 checkout does not contain.
+    const workflow: ReleaseWorkflow = parse(
+      readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8"),
+    );
+    const checkout = workflow.jobs.unit.steps.find((step) =>
+      step.uses?.startsWith("actions/checkout@"),
+    );
+    expect(checkout?.with?.["fetch-depth"], "unit checkout depth").toBe(0);
   });
 
   it("gates the headless server runtime, not only the desktop feature", () => {

@@ -17,6 +17,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The evaluation replay tests read provider sources at pinned commits.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 22
