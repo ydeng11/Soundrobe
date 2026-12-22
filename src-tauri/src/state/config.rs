@@ -15,6 +15,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+use crate::infra::openrouter::LlmEndpoint;
 use crate::infra::tag_catalog::canonicalize_clear_tags;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -617,7 +618,7 @@ impl ConfigState {
     /// `inner.lock()` independently there is no deadlock risk (no code path
     /// acquires `write_lock` while holding `inner.lock()`).
     pub fn try_set(&self, camel_key: &str, value: &Value) -> Result<(), ConfigSetError> {
-        yaml_key_for(camel_key)
+        let yaml_key = yaml_key_for(camel_key)
             .ok_or_else(|| ConfigSetError::UnsupportedKey(camel_key.to_string()))?;
         // The file holds one key per line; a line break would start another key.
         if value.as_str().is_some_and(|text| text.contains(['\n', '\r'])) {
@@ -690,6 +691,33 @@ impl ConfigState {
                 return Err(ConfigSetError::Persistence);
             }
         };
+        if matches!(camel_key, "llmProvider" | "llmBaseUrl") {
+            // Settings clients never see the saved LLM key, so a write that
+            // moves the key's destination must not take the key along.
+            let text = fs::read_to_string(config_file_path_in(&self.data_dir)).unwrap_or_default();
+            let endpoint = |text: &str| {
+                let config = load_from(text, self.env.as_ref());
+                LlmEndpoint::from_config(
+                    config.llm_provider.as_deref(),
+                    config.llm_base_url.as_deref(),
+                )
+            };
+            let after = apply_key(&text, yaml_key, &format_yaml_value(&value));
+            if !endpoint(&text).same_destination(&endpoint(&after)) {
+                if self.env.get("LLM_API_KEY").is_some() {
+                    return Err(ConfigSetError::InvalidValue(
+                        "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
+                            .to_string(),
+                    ));
+                }
+                // Cleared first: if the endpoint write then fails, no key is
+                // left rather than the key at the new address.
+                if let Err(error) = save_config_in(&self.data_dir, "llmApiKey", &Value::Null) {
+                    tracing::warn!(%error, "failed to clear the saved LLM key");
+                    return Err(ConfigSetError::Persistence);
+                }
+            }
+        }
         if let Err(error) = save_config_in(&self.data_dir, camel_key, &value) {
             tracing::warn!(%error, key = camel_key, "failed to save config");
             return Err(ConfigSetError::Persistence);

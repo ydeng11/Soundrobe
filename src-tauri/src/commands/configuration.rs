@@ -9,9 +9,10 @@
 //!     rejects — Electron's handler catches and logs; the write/refresh failure
 //!     is logged inside [`ConfigState::set`], and the command returns `()`.
 //!
-//! `llmApiKey` and `llmModel` changes also refresh the assistant service's
-//! cached credentials from the resulting live config, matching Electron's
-//! `setStoredConfig` synchronization without exposing secrets to the renderer.
+//! `llmApiKey`, `llmModel`, and LLM endpoint changes also refresh the
+//! assistant service's cached credentials from the resulting live config,
+//! matching Electron's `setStoredConfig` synchronization without exposing
+//! secrets to the renderer.
 
 use serde_json::json;
 #[cfg(feature = "desktop")]
@@ -67,15 +68,17 @@ fn set_config_and_sync_assistant(
 ) {
     state.set(key, value);
     let live = state.raw();
-    let assistant_value = match key {
-        "llmApiKey" => Some(Value::String(live.llm_api_key.unwrap_or_default())),
-        "llmModel" => Some(Value::String(live.llm_model.unwrap_or_default())),
-        "llmProvider" | "llmBaseUrl" => Some(value.clone()),
-        _ => None,
+    // An endpoint change can clear the saved key, so the assistant's copy
+    // follows the live key after those writes too.
+    let (assistant_key, live_value) = match key {
+        "llmApiKey" | "llmProvider" | "llmBaseUrl" => ("llmApiKey", live.llm_api_key),
+        "llmModel" => ("llmModel", live.llm_model),
+        _ => return,
     };
-    if let Some(value) = assistant_value {
-        assistant.update_config_value(key, &value);
-    }
+    assistant.update_config_value(
+        assistant_key,
+        &Value::String(live_value.unwrap_or_default()),
+    );
 }
 
 /// Test an LLM connection by sending a minimal prompt to the specified
@@ -161,7 +164,7 @@ pub async fn test_llm_connection_at(
     // the key delivered anywhere but the endpoint saved with it.
     if uses_saved_key {
         let saved = LlmEndpoint::from_config(raw.llm_provider.as_deref(), raw.llm_base_url.as_deref());
-        if endpoint.base_url.trim_end_matches('/') != saved.base_url.trim_end_matches('/') {
+        if !endpoint.same_destination(&saved) {
             return Err(ApiError::Message(
                 "Enter the API key to test a different endpoint; the saved key is only sent to the saved endpoint."
                     .into(),

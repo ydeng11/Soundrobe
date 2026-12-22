@@ -193,11 +193,19 @@ export function WebSettingsPage({
     setError(null);
     setSaveMessage(null);
     try {
-      const writes: Promise<void>[] = [];
+      // Changing the endpoint clears the saved key, so a new key is written
+      // only once the endpoint it belongs to is saved.
+      const endpointSaved = Promise.all([
+        window.api.setConfig("llmProvider", settings.llmProvider || null),
+        window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null),
+      ]).then(() => undefined);
+      const writes: Promise<void>[] = [endpointSaved];
       // Redacted values are renderer-safe placeholders. Never send them back
       // to the service, and never send an empty value that would clear a key.
+      if (settings.llmApiKey && !settings.llmApiKey.startsWith("****")) {
+        writes.push(endpointSaved.then(() => window.api.setConfig("llmApiKey", settings.llmApiKey)));
+      }
       for (const [key, value] of [
-        ["llmApiKey", settings.llmApiKey],
         ["discogsToken", settings.discogsToken],
         ["acoustidApiKey", settings.acoustidApiKey],
         ["theAudioDbApiKey", settings.theAudioDbApiKey],
@@ -208,8 +216,6 @@ export function WebSettingsPage({
       }
       writes.push(window.api.setConfig("acoustidEnabled", settings.acoustidEnabled));
       writes.push(window.api.setConfig("llmModel", settings.llmModel));
-      writes.push(window.api.setConfig("llmProvider", settings.llmProvider || null));
-      writes.push(window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null));
       writes.push(window.api.setConfig("lyricsApiUrl", settings.lyricsApiUrl || null));
       writes.push(window.api.setConfig("lyricsDownloadEnabled", settings.lyricsDownloadEnabled));
       writes.push(window.api.setConfig("chineseScript", settings.chineseScript || null));

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl/Cmd+S on Monitoring, Staging or Settings no longer saves unsaved workspace edits you cannot see.
 - An album you **Mark done**, or a staging release that changes state, no longer reappears in its old state when a refresh that started earlier answers late.
 - **Test connection** for AI fallback no longer sends the saved API key to an endpoint typed in the form but not saved. Enter the key again to test a different endpoint.
+- Changing the AI endpoint (the provider or base URL that decides where requests go) now clears the saved API key, so enter the key again for the new endpoint. Before, the saved key was sent to whichever endpoint was saved next, including one set from the browser, which never shows the key. Saving the endpoint unchanged keeps the key. While the key comes from the `LLM_API_KEY` environment variable, Settings cannot change the endpoint, because that key cannot be cleared there; the browser workspace reports this when it refuses the save. Change the endpoint where the key is set.
 - A setting value can no longer contain a line break (which could add a second, unrelated line to `config.yaml`), and a saved value containing a double quote now reads back unchanged.
 - Cover Art Archive images are now downloaded over HTTPS. The archive lists `http://` image links, so cover bytes were fetched unencrypted.
 - MusicBrainz lookups made while researching single releases now identify Soundrobe with its project URL, as MusicBrainz requires.

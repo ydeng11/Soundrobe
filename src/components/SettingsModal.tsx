@@ -152,12 +152,20 @@ export function SettingsModal({
     setSaveError(null);
 
     try {
-      const promises: Promise<void>[] = [];
+      // Changing the endpoint clears the saved key, so a new key is written
+      // only once the endpoint it belongs to is saved.
+      const endpointSaved = Promise.all([
+        window.api.setConfig("llmProvider", settings.llmProvider || null),
+        window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null),
+      ]).then(() => undefined);
+      const promises: Promise<void>[] = [endpointSaved];
       // Secret fields: only save when the value is a real (non-masked) key.
       // The renderer displays a redacted placeholder like "****b7" loaded
       // from getConfig — saving that would overwrite the real key.
       if (settings.llmApiKey && !settings.llmApiKey.startsWith("****")) {
-        promises.push(window.api.setConfig("llmApiKey", settings.llmApiKey));
+        promises.push(
+          endpointSaved.then(() => window.api.setConfig("llmApiKey", settings.llmApiKey)),
+        );
       }
       if (settings.discogsToken && !settings.discogsToken.startsWith("****")) {
         promises.push(
@@ -174,8 +182,6 @@ export function SettingsModal({
       }
       promises.push(window.api.setConfig("acoustidEnabled", settings.acoustidEnabled));
       promises.push(window.api.setConfig("llmModel", settings.llmModel));
-      promises.push(window.api.setConfig("llmProvider", settings.llmProvider || null));
-      promises.push(window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null));
       promises.push(window.api.setConfig("lyricsDownloadEnabled", settings.lyricsDownloadEnabled));
       promises.push(window.api.setConfig("lyricsApiUrl", settings.lyricsApiUrl || null));
       promises.push(window.api.setConfig("debug", settings.debug));

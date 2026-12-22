@@ -78,6 +78,9 @@ export function isRedacted(value: string): boolean {
  * Secret keys are only written when the operator entered a new value: a
  * redacted placeholder or an empty string must never reach the service, or
  * saving an unrelated field would erase a stored credential.
+ *
+ * Writes are applied in order. Changing the endpoint clears the saved AI
+ * key, so the key comes after the endpoint it belongs to.
  */
 export function buildTagSourceWrites(
   settings: TagSourceSettings,
@@ -87,7 +90,6 @@ export function buildTagSourceWrites(
     ["discogsToken", settings.discogsToken],
     ["acoustidApiKey", settings.acoustidApiKey],
     ["theAudioDbApiKey", settings.theAudioDbApiKey],
-    ["llmApiKey", settings.llmApiKey],
   ] as const) {
     if (value && !isRedacted(value)) {
       writes.push([key, value]);
@@ -97,6 +99,9 @@ export function buildTagSourceWrites(
   writes.push(["llmProvider", settings.llmProvider || null]);
   writes.push(["llmModel", settings.llmModel || null]);
   writes.push(["llmBaseUrl", settings.llmBaseUrl || null]);
+  if (settings.llmApiKey && !isRedacted(settings.llmApiKey)) {
+    writes.push(["llmApiKey", settings.llmApiKey]);
+  }
   return writes;
 }
 
