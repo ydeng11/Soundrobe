@@ -619,6 +619,26 @@ mod tests {
     }
 
     #[test]
+    fn zip_with_a_symlink_entry_is_rejected_and_writes_nothing() {
+        // A symlink member could point later staging writes outside the
+        // extraction directory, so the built-in reader refuses the archive.
+        let dir = TempDir::new();
+        let archive = dir.join("linked.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("ok.flac", options).unwrap();
+        writer.write_all(b"audio").unwrap();
+        writer.add_symlink("escape", "/etc", options).unwrap();
+        writer.finish().unwrap();
+        let err = extract_archive(&archive, ArchiveKind::Zip, &tools()).unwrap_err();
+        assert!(
+            matches!(&err, StagingError::Unsupported(m) if m == "symlink in archive: escape"),
+            "{err}"
+        );
+        assert_eq!(tree(dir.path()), ["linked.zip"]);
+    }
+
+    #[test]
     fn tar_gz_and_plain_tar_extract_and_reject_traversal() {
         let dir = TempDir::new();
         let tgz = dir.join("album.tar.gz");
