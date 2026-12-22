@@ -224,21 +224,6 @@ mod tests {
     }
 
     #[cfg(feature = "desktop")]
-    #[test]
-    fn the_assistant_has_no_key_saved_for_another_endpoint() {
-        let config =
-            crate::state::config::llm_key_saved_for_another_endpoint("http://127.0.0.1:9/v1");
-
-        let (key, _model) = crate::commands::assistant::resolve_credentials(
-            config.raw().llm_api_key.as_deref(),
-            None,
-            "m",
-        );
-
-        assert_eq!(key, None);
-    }
-
-    #[cfg(feature = "desktop")]
     struct Desktop {
         config: ConfigState,
         assistant: AssistantServicesState,

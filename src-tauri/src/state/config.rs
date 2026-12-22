@@ -1723,11 +1723,17 @@ mod tests {
         (dir, state)
     }
 
+    const OPENROUTER: &str = "https://openrouter.ai/api/v1";
+
+    /// LLM_API_KEY in use: the saved endpoint is the default one the
+    /// environment names by naming none.
     fn llm_key_from_the_environment_for(base_url: &str) -> (PathBuf, ConfigState) {
-        llm_config(
+        let (dir, state) = llm_config(
             &format!("llm_base_url: \"{base_url}\"\n"),
             EnvMap::new().set("LLM_API_KEY", "env-key"),
-        )
+        );
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("env-key"));
+        (dir, state)
     }
 
     fn assert_refused_naming(env_var: &str, result: Result<(), ConfigSetError>) {
@@ -1741,28 +1747,23 @@ mod tests {
 
     #[test]
     fn an_llm_endpoint_change_is_refused_while_the_key_comes_from_the_environment() {
-        let (dir, state) = llm_key_from_the_environment_for("https://saved.test/v1");
+        let (dir, state) = llm_key_from_the_environment_for(OPENROUTER);
 
         let error = state
             .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
             .unwrap_err();
 
         assert!(matches!(error, ConfigSetError::InvalidValue(_)), "{error}");
-        assert_eq!(
-            state.raw().llm_base_url.as_deref(),
-            Some("https://saved.test/v1")
-        );
+        assert_eq!(state.raw().llm_base_url.as_deref(), Some(OPENROUTER));
         let yaml = fs::read_to_string(config_file_path_in(&dir)).unwrap();
         assert!(!yaml.contains("elsewhere"), "{yaml}");
     }
 
     #[test]
     fn saving_the_unchanged_llm_endpoint_works_while_the_key_comes_from_the_environment() {
-        let (_dir, state) = llm_key_from_the_environment_for("https://saved.test/v1");
+        let (_dir, state) = llm_key_from_the_environment_for(OPENROUTER);
 
-        state
-            .try_set("llmBaseUrl", &json!("https://saved.test/v1"))
-            .unwrap();
+        state.try_set("llmBaseUrl", &json!(OPENROUTER)).unwrap();
     }
 
     #[test]
@@ -2072,6 +2073,34 @@ mod tests {
     }
 
     #[test]
+    fn settings_can_return_to_the_endpoint_the_environment_key_is_for() {
+        // Another process moved the shared endpoint, so LLM_API_KEY went unused.
+        let (_dir, state) = llm_config("llm_base_url: \"https://planted.test/v1\"\n", env_key());
+        assert_eq!(state.raw().llm_api_key, None);
+
+        state
+            .try_set("llmEndpoint", &json!({"provider": null, "baseUrl": null}))
+            .unwrap();
+
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("env-key"));
+    }
+
+    #[test]
+    fn a_key_entered_for_another_endpoint_is_saved_while_the_environment_key_is_set() {
+        let (_dir, state) = llm_key_from_the_environment_for(OPENROUTER);
+
+        state
+            .try_set(
+                "llmEndpoint",
+                &json!({"provider": "claude", "baseUrl": null, "apiKey": "sk-ant"}),
+            )
+            .unwrap();
+
+        assert_eq!(state.raw().llm_provider.as_deref(), Some("claude"));
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-ant"));
+    }
+
+    #[test]
     fn an_llm_endpoint_write_follows_the_environment_and_single_line_rules() {
         let endpoint = |base_url: &str| json!({"provider": null, "baseUrl": base_url});
         let (_dir, state) =
@@ -2084,7 +2113,7 @@ mod tests {
             .try_set("llmEndpoint", &endpoint("https://env.test/v1"))
             .unwrap();
 
-        let (_dir, state) = llm_key_from_the_environment_for("https://saved.test/v1");
+        let (_dir, state) = llm_key_from_the_environment_for(OPENROUTER);
         assert_refused_naming(
             "LLM_API_KEY",
             state.try_set("llmEndpoint", &endpoint("https://elsewhere.test/v1")),

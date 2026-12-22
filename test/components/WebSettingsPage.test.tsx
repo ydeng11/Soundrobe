@@ -233,7 +233,7 @@ describe("WebSettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(setConfig).toHaveBeenCalled());
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(setConfig).not.toHaveBeenCalledWith("llmApiKey", "****7f");
+    expect(setConfig).toHaveBeenCalledWith("llmEndpoint", { provider: "openrouter", baseUrl: null });
   });
 
   it("keeps the workspace drawer open when Apply fails and discards its draft on Cancel", async () => {
