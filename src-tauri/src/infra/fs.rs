@@ -88,6 +88,27 @@ pub(crate) fn replace_file_with(
     Ok(())
 }
 
+/// Move a state file that cannot be read or parsed to `<stem>.corrupt-<UTC
+/// time>` beside it, so the next save does not overwrite what it holds.
+/// Returns where it went.
+pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    // No `:`, which Windows does not allow in a file name.
+    let now = time::OffsetDateTime::now_utc();
+    let stamp = format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}.{:09}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.nanosecond()
+    );
+    let aside = path.with_extension(format!("corrupt-{stamp}"));
+    fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
 /// The file `path` names once every symbolic link is followed. It may not
 /// exist yet.
 fn follow_links(path: &Path) -> io::Result<PathBuf> {
