@@ -1,3 +1,21 @@
 disallowed-methods = [
     { path = "lofty::ogg::tag::VorbisComments::remove", reason = "it matches the key case-sensitively, but Vorbis field names are case-insensitive and stored in any case; use mutations::remove_vorbis_field" },
+    # On `VorbisComments` these remove through that same `remove`. Clippy can
+    # name only the `Accessor` trait method, so they are flagged on every tag
+    # type; calls on `Id3v2Tag`, `Ilst` or Lofty's `Tag` are safe and allowed on
+    # the function that makes them.
+    { path = "lofty::tag::Accessor::remove_artist", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_title", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_album", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_genre", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_comment", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_track", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_track_total", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_disk", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_disk_total", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::remove_date", reason = "on VorbisComments it leaves a field stored in another letter case; use mutations::remove_vorbis_field" },
+    { path = "lofty::tag::Accessor::set_track", reason = "on VorbisComments it leaves the old value stored in another letter case; use mutations::remove_vorbis_field, then insert" },
+    { path = "lofty::tag::Accessor::set_track_total", reason = "on VorbisComments it leaves the old value stored in another letter case; use mutations::remove_vorbis_field, then insert" },
+    { path = "lofty::tag::Accessor::set_disk_total", reason = "on VorbisComments it leaves the old value stored in another letter case; use mutations::remove_vorbis_field, then insert" },
+    { path = "lofty::tag::Accessor::set_date", reason = "on VorbisComments it leaves the old value stored in another letter case; use mutations::remove_vorbis_field, then insert" },
 ]

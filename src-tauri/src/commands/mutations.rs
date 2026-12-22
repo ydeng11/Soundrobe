@@ -1795,6 +1795,8 @@ fn is_reserved_extra_key(key: &str) -> bool {
         )
 }
 
+// Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
     let stored_lists: Vec<(&str, String)> = PLURAL_TAGS
         .iter()
@@ -4178,6 +4180,8 @@ fn apply_mp4_freeform_list(tag: &mut Ilst, name: &str, patch: &Patch<StringList>
     }
 }
 
+// Accessor on an Ilst removes MP4 atoms, not Vorbis fields (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn apply_mp4_number_pair(tag: &mut Ilst, patch: &TrackPatch) {
     match patch.track_number {
         Patch::Omitted => {}
@@ -4451,6 +4455,8 @@ fn apply_vorbis_bool(tag: &mut lofty::ogg::tag::VorbisComments, key: &str, patch
     }
 }
 
+// Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Result<(), ApiError> {
     match &patch.title {
         Patch::Omitted => {}
@@ -7308,21 +7314,23 @@ mod tests {
     }
 
     /// Intent: a WAV save writes the tag after the audio, as it always has.
-    /// Lofty 0.26 would instead rewrite a roomy tag that sits before the audio
-    /// in place and relabel the leftover bytes `JUNK` without clearing them,
-    /// so a comment the user cleared would stay readable in the file.
+    /// Lofty 0.26 would instead rewrite a tag that sits before the audio in
+    /// place whenever the new tag fits, and relabel the rest of the old one
+    /// `JUNK` without clearing it, so the end of a long comment the user
+    /// cleared (or of lyrics or a cover) would stay readable in the file.
     #[test]
     fn wav_saves_put_the_tag_after_the_audio_and_keep_no_old_tag_bytes() {
-        let cleared = b"cleared comment text";
+        // Past the new tag and its padding, where only that leftover reaches.
+        let cleared = "end of the cleared comment";
+        let comment = format!("{}{cleared}", "a".repeat(3000));
         for writer in ["track", "extra tags"] {
             let (root, path) = copy_to_temp(&media_fixture("minimal.wav"), "track.wav");
             let wav = fs::read(&path).unwrap();
             let mut old = Id3v2Tag::new();
             old.set_title("Old title".to_string());
-            old.set_comment(String::from_utf8(cleared.to_vec()).unwrap());
+            old.set_comment(comment.clone());
             let mut id3 = Vec::new();
-            old.dump_to(&mut id3, WriteOptions::new().preferred_padding(4096))
-                .unwrap();
+            old.dump_to(&mut id3, WriteOptions::new()).unwrap();
             let data_at = wav_chunks(&wav)
                 .unwrap()
                 .iter()
@@ -7340,6 +7348,11 @@ mod tests {
             let riff = (seeded.len() - 8) as u32;
             seeded[4..8].copy_from_slice(&riff.to_le_bytes());
             fs::write(&path, &seeded).unwrap();
+            assert_eq!(
+                read_track_metadata(&path).unwrap().comment.as_deref(),
+                Some(comment.as_str()),
+                "{writer}"
+            );
 
             let outcome = if writer == "track" {
                 let patch: TrackPatch = serde_json::from_value(
@@ -7356,13 +7369,15 @@ mod tests {
             };
             assert_eq!(outcome, TrackWriteOutcome::Replaced, "{writer}");
             let bytes = fs::read(&path).unwrap();
+            assert!(
+                !bytes
+                    .windows(cleared.len())
+                    .any(|window| window == cleared.as_bytes()),
+                "{writer}: old tag bytes are left in the file"
+            );
             let chunks = wav_chunks(&bytes).unwrap();
             let ids = chunks.iter().map(|chunk| chunk.id).collect::<Vec<_>>();
             assert_eq!(ids, [*b"fmt ", *b"data", *b"ID3 "], "{writer}");
-            assert!(
-                !bytes.windows(cleared.len()).any(|window| window == cleared),
-                "{writer}"
-            );
             assert_eq!(
                 read_track_metadata(&path).unwrap().comment,
                 None,
@@ -10560,6 +10575,8 @@ mod tests {
     /// frames in their own frames, and a deleted text-frame row must delete
     /// that frame.
     #[test]
+    // Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn more_tags_round_trip_is_lossless_for_comments_urls_and_deleted_frames() {
         use lofty::id3::v2::{CommentFrame, ExtendedUrlFrame, UrlLinkFrame};
         let (root, path) = copy_fixture();
@@ -10635,6 +10652,8 @@ mod tests {
     /// comments stay out of More tags; a user's described comment shows,
     /// survives an unrelated save, and can be edited or deleted.
     #[test]
+    // Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn more_tags_show_and_keep_a_user_described_comment() {
         use lofty::id3::v2::CommentFrame;
         let (root, path) = copy_fixture();
