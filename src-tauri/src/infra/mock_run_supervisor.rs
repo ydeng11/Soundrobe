@@ -122,8 +122,8 @@ mod mac {
         fn raise(signal: i32) -> i32;
         fn clock_gettime(clock: u32, output: *mut i64) -> i32;
         fn fcntl(fd: i32, command: i32, ...) -> i32;
-        fn read(fd: i32, data: *mut u8, size: usize) -> isize;
-        fn write(fd: i32, data: *const u8, size: usize) -> isize;
+        fn read(fd: i32, data: *mut std::ffi::c_void, size: usize) -> isize;
+        fn write(fd: i32, data: *const std::ffi::c_void, size: usize) -> isize;
     }
 
     pub(super) fn monotonic_ms() -> u64 {
@@ -252,8 +252,11 @@ mod mac {
         unsafe {
             payload.pre_exec(move || {
                 let fd = child_gate.as_raw_fd();
-                let mut release = 0;
-                if write(fd, &1_u8, 1) != 1 || read(fd, &mut release, 1) != 1 || release != 1 {
+                let mut release = 0_u8;
+                if write(fd, std::ptr::from_ref(&1_u8).cast(), 1) != 1
+                    || read(fd, std::ptr::from_mut(&mut release).cast(), 1) != 1
+                    || release != 1
+                {
                     return Err(std::io::Error::from_raw_os_error(22));
                 }
                 Ok(())
@@ -806,12 +809,15 @@ mod tests {
                 unsafe {
                     payload.pre_exec(move || {
                         extern "C" {
-                            fn read(fd: i32, data: *mut u8, size: usize) -> isize;
-                            fn write(fd: i32, data: *const u8, size: usize) -> isize;
+                            fn read(fd: i32, data: *mut std::ffi::c_void, size: usize) -> isize;
+                            fn write(fd: i32, data: *const std::ffi::c_void, size: usize) -> isize;
                         }
                         let fd = barrier.as_raw_fd();
-                        let mut byte = 0;
-                        if write(fd, &1_u8, 1) != 1 || read(fd, &mut byte, 1) != 1 || byte != 1 {
+                        let mut byte = 0_u8;
+                        if write(fd, std::ptr::from_ref(&1_u8).cast(), 1) != 1
+                            || read(fd, std::ptr::from_mut(&mut byte).cast(), 1) != 1
+                            || byte != 1
+                        {
                             return Err(std::io::Error::from_raw_os_error(22));
                         }
                         Ok(())

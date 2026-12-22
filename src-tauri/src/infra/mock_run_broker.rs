@@ -154,6 +154,7 @@ pub(crate) struct Broker {
     pub(crate) descriptor: Value,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     socket_root: std::path::PathBuf,
+    #[cfg(target_os = "macos")]
     shared: Arc<Shared>,
 }
 impl Drop for Broker {
@@ -270,6 +271,7 @@ impl Broker {
             descriptor: json!({"mode":"durable_mock_only","gateway":gateway,"socket":socket,"owner":owner}),
             tasks: vec![http_task, ipc_task],
             socket_root,
+            #[cfg(target_os = "macos")]
             shared,
         })
     }

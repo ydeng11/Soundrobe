@@ -1471,10 +1471,11 @@ fn utf16_bom_big_endian(bytes: &[u8]) -> Option<bool> {
 
 fn decode_utf16(bytes: &[u8], big_endian: bool) -> String {
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter(|pair| !matches!(pair, [0xfe, 0xff] | [0xff, 0xfe]))
-        .map(|pair| {
-            let pair = [pair[0], pair[1]];
+        .map(|&pair| {
             if big_endian {
                 u16::from_be_bytes(pair)
             } else {
@@ -1867,9 +1868,13 @@ fn mp4_audio_properties_seekable<R: Read + Seek>(
         }
         let mut table = vec![0_u8; table_bytes];
         read_exact_at(reader, stsz.0 + 12, &mut table)?;
-        table.chunks_exact(4).try_fold(0_u64, |total, entry| {
-            total.checked_add(u64::from(u32::from_be_bytes(entry.try_into().ok()?)))
-        })?
+        table
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .try_fold(0_u64, |total, &entry| {
+                total.checked_add(u64::from(u32::from_be_bytes(entry)))
+            })?
     };
     let duration = duration_units as f64 / f64::from(timescale);
     Some((duration, audio_bytes as f64 * 8.0 / duration))
