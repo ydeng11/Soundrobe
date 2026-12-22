@@ -1,1 +1,111 @@
-//! Infrastructure for `fs`. Not yet implemented; see parity plan.
+//! Saving Soundrobe's own state files (`config.yaml` and the JSON files beside
+//! it) so that a reader, a crash or a full disk sees the old file or the new
+//! one, never part of either.
+
+#[cfg(all(test, unix))]
+use crate::infra::mock_run_authority::storage::files as fs;
+#[cfg(not(all(test, unix)))]
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// Write `contents` to a temporary file beside the file `path` leads to, flush
+/// it, and `rename` it over that file. A symlink at `path` stays a link and
+/// its target is replaced. The target keeps its permission bits; a new file
+/// gets `new_file_mode` (Unix, before the umask): `0o600` for a file holding
+/// secrets, `0o666` for the mode an ordinary write would give it. An error
+/// before the rename leaves the old file untouched and removes the temporary
+/// file. Once the rename succeeds the save has succeeded.
+pub fn replace_file(path: &Path, contents: &[u8], new_file_mode: u32) -> io::Result<()> {
+    replace_file_with(
+        path,
+        contents,
+        new_file_mode,
+        |file, permissions| file.set_permissions(permissions),
+        |from, to| fs::rename(from, to),
+    )
+}
+
+/// [`replace_file`] with its permission copy and rename supplied by the
+/// caller, so tests can make either fail.
+pub(crate) fn replace_file_with(
+    path: &Path,
+    contents: &[u8],
+    new_file_mode: u32,
+    set_permissions: impl FnOnce(&fs::File, std::fs::Permissions) -> io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let target = follow_links(path)?;
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a file path: {}", target.display()),
+        ));
+    };
+    fs::create_dir_all(dir)?;
+    let permissions = match fs::metadata(&target) {
+        // A rename needs write permission on the folder only. Refuse a file
+        // that cannot be written, as writing it in place did.
+        Ok(metadata) => fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map(|_| Some(metadata.permissions()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let temp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(all(unix, not(test)))]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, new_file_mode);
+    #[cfg(all(unix, test))]
+    options.mode(new_file_mode);
+    #[cfg(not(unix))]
+    let _ = new_file_mode;
+    let mut file = options.open(&temp)?;
+    let written = (|| {
+        file.write_all(contents)?;
+        // Best effort: SMB and FAT volumes may refuse it, and that must not
+        // fail the save. The file keeps the mode it was created with.
+        if let Some(permissions) = permissions {
+            let _ = set_permissions(&file, permissions);
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written.and_then(|()| rename(&temp, &target)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    // Make the rename itself survive a crash. Best effort: the rename has
+    // happened, and some network volumes cannot sync a folder.
+    #[cfg(unix)]
+    let _ = fs::File::open(dir).and_then(|folder| folder.sync_all());
+    Ok(())
+}
+
+/// The file `path` names once every symbolic link is followed. It may not
+/// exist yet.
+fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // Linux's limit on links followed in one lookup.
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = std::fs::read_link(&path)?;
+                path.pop();
+                path.push(link);
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other(format!(
+        "too many symbolic links: {}",
+        path.display()
+    )))
+}
