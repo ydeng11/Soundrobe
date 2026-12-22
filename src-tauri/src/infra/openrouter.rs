@@ -315,8 +315,6 @@ impl LlmEndpoint {
         }
     }
 
-    /// Whether a key saved with this endpoint may be sent to `other`. Only
-    /// the address counts, and a trailing slash does not change it.
     pub fn same_destination(&self, other: &Self) -> bool {
         self.base_url.trim_end_matches('/') == other.base_url.trim_end_matches('/')
     }

@@ -78,9 +78,6 @@ export function isRedacted(value: string): boolean {
  * Secret keys are only written when the operator entered a new value: a
  * redacted placeholder or an empty string must never reach the service, or
  * saving an unrelated field would erase a stored credential.
- *
- * Writes are applied in order. Changing the endpoint clears the saved AI
- * key, so the key comes after the endpoint it belongs to.
  */
 export function buildTagSourceWrites(
   settings: TagSourceSettings,
@@ -195,8 +192,6 @@ export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSource
       }
       let keyCleared = false;
       if (writes.some(([key]) => key === "llmProvider" || key === "llmBaseUrl")) {
-        // The service drops the saved key when the endpoint moves, so show
-        // the key it kept rather than the one this form loaded.
         const llmApiKey = settingString(((await api.getConfig()) as Record<string, unknown>).llmApiKey);
         setSettings((current) => ({ ...current, llmApiKey }));
         setSavedSettings((current) => current && { ...current, llmApiKey });

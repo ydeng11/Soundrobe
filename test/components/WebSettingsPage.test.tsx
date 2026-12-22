@@ -116,8 +116,6 @@ describe("WebSettingsPage", () => {
   });
 
   it("writes a new API key only after the endpoint it belongs to is saved", async () => {
-    // The service clears the saved key when the endpoint changes, so a key
-    // that lands before the endpoint write would be erased by it.
     const log: string[] = [];
     window.api.setConfig = vi.fn(async (key: string) => {
       log.push(`start ${key}`);

@@ -401,12 +401,18 @@ pub fn save_config_in(data_dir: &Path, camel_key: &str, value: &Value) -> std::i
         return Ok(()); // unknown key — skip, never partially write
     };
     let path = config_file_path_in(data_dir);
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    write_config_file(
+        &path,
+        &apply_key(&existing, yaml_key, &format_yaml_value(value)),
+    )
+}
+
+fn write_config_file(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let existing = fs::read_to_string(&path).unwrap_or_default();
-    let updated = apply_key(&existing, yaml_key, &format_yaml_value(value));
-    fs::write(&path, updated)
+    fs::write(path, text)
 }
 
 fn mask(s: &Option<String>) -> Value {
@@ -691,34 +697,19 @@ impl ConfigState {
                 return Err(ConfigSetError::Persistence);
             }
         };
-        if matches!(camel_key, "llmProvider" | "llmBaseUrl") {
-            // Settings clients never see the saved LLM key, so a write that
-            // moves the key's destination must not take the key along.
-            let text = fs::read_to_string(config_file_path_in(&self.data_dir)).unwrap_or_default();
-            let endpoint = |text: &str| {
-                let config = load_from(text, self.env.as_ref());
-                LlmEndpoint::from_config(
-                    config.llm_provider.as_deref(),
-                    config.llm_base_url.as_deref(),
-                )
-            };
-            let after = apply_key(&text, yaml_key, &format_yaml_value(&value));
-            if !endpoint(&text).same_destination(&endpoint(&after)) {
-                if self.env.get("LLM_API_KEY").is_some() {
-                    return Err(ConfigSetError::InvalidValue(
-                        "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
-                            .to_string(),
-                    ));
-                }
-                // Cleared first: if the endpoint write then fails, no key is
-                // left rather than the key at the new address.
-                if let Err(error) = save_config_in(&self.data_dir, "llmApiKey", &Value::Null) {
-                    tracing::warn!(%error, "failed to clear the saved LLM key");
-                    return Err(ConfigSetError::Persistence);
-                }
+        let path = config_file_path_in(&self.data_dir);
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let mut updated = apply_key(&existing, yaml_key, &format_yaml_value(&value));
+        if self.moves_llm_key(&existing, &updated) {
+            if self.env.get("LLM_API_KEY").is_some() {
+                return Err(ConfigSetError::InvalidValue(
+                    "the LLM API key comes from LLM_API_KEY; change the LLM endpoint where that key is set"
+                        .to_string(),
+                ));
             }
+            updated = apply_key(&updated, "llm_api_key", &format_yaml_value(&Value::Null));
         }
-        if let Err(error) = save_config_in(&self.data_dir, camel_key, &value) {
+        if let Err(error) = write_config_file(&path, &updated) {
             tracing::warn!(%error, key = camel_key, "failed to save config");
             return Err(ConfigSetError::Persistence);
         }
@@ -728,6 +719,17 @@ impl ConfigState {
         // is updated, guaranteeing the live config reflects the write before
         // the next queued writer starts.
         Ok(())
+    }
+
+    fn moves_llm_key(&self, before: &str, after: &str) -> bool {
+        let endpoint = |text: &str| {
+            let config = load_from(text, self.env.as_ref());
+            LlmEndpoint::from_config(
+                config.llm_provider.as_deref(),
+                config.llm_base_url.as_deref(),
+            )
+        };
+        !endpoint(before).same_destination(&endpoint(after))
     }
 
     /// Desktop preserves Electron's best-effort, non-rejecting config command.
@@ -1452,8 +1454,6 @@ mod tests {
         assert_eq!(state.raw().llm_model.as_deref(), Some("say \"hi\" now"));
     }
 
-    // Settings clients never see the saved LLM key, so a settings write must
-    // not be able to have the key sent to an address the client chose.
     fn llm_key_saved_for(base_url: &str) -> (PathBuf, ConfigState) {
         let dir = cfg_home();
         let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
@@ -1486,7 +1486,6 @@ mod tests {
 
     #[test]
     fn changing_the_llm_provider_clears_the_saved_key_when_it_picks_the_address() {
-        // With no base URL, the provider decides which host receives the key.
         let dir = cfg_home();
         let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
         state.try_set("llmProvider", &json!("openai")).unwrap();
@@ -1499,14 +1498,15 @@ mod tests {
 
     #[test]
     fn saving_an_llm_endpoint_that_resolves_to_the_same_address_keeps_the_key() {
-        // Every settings save rewrites both endpoint fields, changed or not.
         let (_dir, state) = llm_key_saved_for("https://saved.test/v1");
         for same in ["https://saved.test/v1", "https://saved.test/v1/"] {
             state.try_set("llmBaseUrl", &json!(same)).unwrap();
         }
         assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+    }
 
-        // Naming OpenRouter sends the key where the unset default already did.
+    #[test]
+    fn naming_the_default_llm_provider_keeps_the_key() {
         let state = ConfigState::init_in_with_env(cfg_home(), Arc::new(EnvMap::new()));
         state.try_set("llmApiKey", &json!("sk-saved")).unwrap();
         state.try_set("llmProvider", &json!("openrouter")).unwrap();
@@ -1529,19 +1529,22 @@ mod tests {
         assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-new"));
     }
 
-    #[test]
-    fn an_llm_endpoint_change_is_refused_while_the_key_comes_from_the_environment() {
-        // Settings cannot clear an environment key, so moving the endpoint
-        // would send that key to the new address.
+    fn llm_key_from_the_environment_for(base_url: &str) -> (PathBuf, ConfigState) {
         let dir = cfg_home();
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             config_file_path_in(&dir),
-            "llm_base_url: \"https://saved.test/v1\"\n",
+            format!("llm_base_url: \"{base_url}\"\n"),
         )
         .unwrap();
         let env = EnvMap::new().set("LLM_API_KEY", "env-key");
         let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(env));
+        (dir, state)
+    }
+
+    #[test]
+    fn an_llm_endpoint_change_is_refused_while_the_key_comes_from_the_environment() {
+        let (dir, state) = llm_key_from_the_environment_for("https://saved.test/v1");
 
         let error = state
             .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
@@ -1554,7 +1557,12 @@ mod tests {
         );
         let yaml = fs::read_to_string(config_file_path_in(&dir)).unwrap();
         assert!(!yaml.contains("elsewhere"), "{yaml}");
-        // Saving the unchanged endpoint, as every settings save does, still works.
+    }
+
+    #[test]
+    fn saving_the_unchanged_llm_endpoint_works_while_the_key_comes_from_the_environment() {
+        let (_dir, state) = llm_key_from_the_environment_for("https://saved.test/v1");
+
         state
             .try_set("llmBaseUrl", &json!("https://saved.test/v1"))
             .unwrap();

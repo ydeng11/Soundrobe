@@ -160,8 +160,6 @@ describe("tag sources view", () => {
   });
 
   it("writes a new API key only after the endpoint it belongs to is saved", async () => {
-    // The service clears the saved key when the endpoint changes, so a key
-    // that lands before the endpoint write would be erased by it.
     const log: string[] = [];
     const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org", llmApiKey: REDACTED });
     api.setConfig.mockImplementation(async (key: string) => {
@@ -181,8 +179,6 @@ describe("tag sources view", () => {
   });
 
   it("shows that the saved API key is gone after only the endpoint changed", async () => {
-    // The service drops the saved key when the endpoint moves. A masked key
-    // left on screen would hide that the AI fallback no longer has a key.
     const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org", llmApiKey: REDACTED });
     render(<TagSourcesSection api={api as unknown as Window["api"]} />);
 

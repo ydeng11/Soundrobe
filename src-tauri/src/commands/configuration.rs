@@ -8,11 +8,6 @@
 //!   - `config_set` writes the camelCase key to disk + refreshes, and never
 //!     rejects — Electron's handler catches and logs; the write/refresh failure
 //!     is logged inside [`ConfigState::set`], and the command returns `()`.
-//!
-//! `llmApiKey`, `llmModel`, and LLM endpoint changes also refresh the
-//! assistant service's cached credentials from the resulting live config,
-//! matching Electron's `setStoredConfig` synchronization without exposing
-//! secrets to the renderer.
 
 use serde_json::json;
 #[cfg(feature = "desktop")]
@@ -68,8 +63,6 @@ fn set_config_and_sync_assistant(
 ) {
     state.set(key, value);
     let live = state.raw();
-    // An endpoint change can clear the saved key, so the assistant's copy
-    // follows the live key after those writes too.
     let (assistant_key, live_value) = match key {
         "llmApiKey" | "llmProvider" | "llmBaseUrl" => ("llmApiKey", live.llm_api_key),
         "llmModel" => ("llmModel", live.llm_model),
@@ -225,8 +218,6 @@ mod tests {
     #[cfg(feature = "desktop")]
     #[test]
     fn the_assistant_cannot_send_the_saved_key_to_a_new_endpoint() {
-        // The assistant falls back to its own copy of the saved key, so
-        // clearing only the stored key would still send it to the new address.
         use crate::commands::assistant::resolve_credentials;
         let dir = std::env::temp_dir().join(format!("soundrobe-llm-test-{}", uuid::Uuid::new_v4()));
         let config = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));

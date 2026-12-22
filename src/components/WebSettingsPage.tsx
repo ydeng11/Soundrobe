@@ -193,8 +193,6 @@ export function WebSettingsPage({
     setError(null);
     setSaveMessage(null);
     try {
-      // Changing the endpoint clears the saved key, so a new key is written
-      // only once the endpoint it belongs to is saved.
       const endpointSaved = Promise.all([
         window.api.setConfig("llmProvider", settings.llmProvider || null),
         window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null),
