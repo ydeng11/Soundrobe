@@ -99,6 +99,12 @@ pub fn config_file_path_in(data_dir: &Path) -> PathBuf {
     data_dir.join("config.yaml")
 }
 
+fn env_setting(env: &dyn Env, name: &str) -> Option<String> {
+    env.get(name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// Load config from a flat YAML body plus environment overrides. Mirrors
 /// `loadConfig()`: file first, env overrides afterwards; defaults
 /// `remote_lookup_enabled` and `discogs_enabled` to `true`.
@@ -144,10 +150,10 @@ pub fn load_from(text: &str, env: &dyn Env) -> AutoTagConfig {
     if let Some(v) = env.get("LLM_MODEL") {
         config.llm_model = Some(v);
     }
-    if let Some(v) = env.get("LLM_PROVIDER") {
+    if let Some(v) = env_setting(env, "LLM_PROVIDER") {
         config.llm_provider = Some(v);
     }
-    if let Some(v) = env.get("LLM_BASE_URL") {
+    if let Some(v) = env_setting(env, "LLM_BASE_URL") {
         config.llm_base_url = Some(v);
     }
     if let Some(v) = env.get("AUTO_TAG_DISCOGS_TOKEN") {
@@ -723,10 +729,7 @@ impl ConfigState {
     }
 
     fn env_value(&self, name: &str) -> Option<String> {
-        self.env
-            .get(name)
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
+        env_setting(self.env.as_ref(), name)
     }
 
     fn ensure_not_env_owned(&self, camel_key: &str, value: &Value) -> Result<(), ConfigSetError> {
