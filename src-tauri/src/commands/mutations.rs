@@ -3102,7 +3102,15 @@ fn try_ape_inplace_update(
     }
 
     let after = read_track_metadata_from_bytes(&candidate)?;
-    if same_metadata(before, after) {
+    // The reader shows only the first ARTIST and ALBUM ARTIST value, so the
+    // metadata cannot see a merged item from older saves cut to its credit.
+    let credits = |tag: Option<&ApeTag>| {
+        ["ARTIST", "ALBUM ARTIST"].map(|key| {
+            let item = tag.and_then(|tag| tag.get(key));
+            item.and_then(|item| item.value().text()).map(str::to_owned)
+        })
+    };
+    if credits(parsed.ape()) == credits(Some(&tag)) && same_metadata(before, after) {
         return Ok(Some(TrackWriteOutcome::Skipped));
     }
 
@@ -3888,6 +3896,24 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
     apply_ape_text(tag, "DESCRIPTION", &patch.description)?;
     apply_ape_lyrics(tag, &patch.lyrics)?;
     apply_ape_text(tag, "ARTIST", &patch.artist)?;
+    // Older saves merged the credit and its list into one item, credit first.
+    // Saving the list alone leaves the credit there by itself.
+    for (key, credit, list) in [
+        ("ARTIST", &patch.artist, &patch.artists),
+        ("ALBUM ARTIST", &patch.album_artist, &patch.album_artists),
+    ] {
+        if !credit.is_omitted() || list.is_omitted() {
+            continue;
+        }
+        let merged_credit = tag
+            .get(key)
+            .and_then(|item| item.value().text())
+            .and_then(|text| text.split_once('\0'))
+            .map(|(credit, _)| credit.to_owned());
+        if let Some(merged_credit) = merged_credit {
+            apply_ape_text(tag, key, &Patch::Value(merged_credit))?;
+        }
+    }
     // Each list has its own item under its Vorbis name, so ARTIST and ALBUM
     // ARTIST keep the credit alone: TagLib reads every ARTIST value as one artist.
     for row in &PLURAL_TAGS {
@@ -7053,6 +7079,65 @@ mod tests {
         let track = read_track_metadata(&path).unwrap();
         assert_eq!(track.album_artist.as_deref(), Some("New Lead"));
         assert_eq!(track.album_artists, ["New Lead"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Older saves merged the credit and the names into ARTIST (and ALBUM
+    /// ARTIST), credit first. Soundrobe shows only that first value, but TagLib
+    /// lists every value as an artist, so the first save of a list must leave
+    /// the credit alone there, and a save that only does that must not be
+    /// skipped as unchanged.
+    #[test]
+    fn ape_saves_reduce_a_merged_artist_item_to_the_credit() {
+        use crate::commands::tracks::ape_text_values;
+        let legacy = |items: &[(&str, &str)]| {
+            let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+            let mut file = File::open(&path).unwrap();
+            let parsed =
+                ApeFile::read_from(&mut file, ParseOptions::new().read_properties(false)).unwrap();
+            let mut tag = parsed.ape().cloned().unwrap_or_default();
+            for (key, value) in items {
+                let item = ItemValue::Text(value.to_string());
+                tag.insert(ApeItem::new(key.to_string(), item).unwrap());
+            }
+            // As the writer does: the audio alone, then the tag after it.
+            let core = ape_audio_core(&fs::read(&path).unwrap()).unwrap().to_vec();
+            fs::write(&path, core).unwrap();
+            tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            (root, path)
+        };
+        let save = |path: &Path, patch: serde_json::Value| {
+            write_ape_atomic(path, &serde_json::from_value(patch).unwrap()).unwrap()
+        };
+
+        let (root, path) = legacy(&[
+            ("ARTIST", "Lead feat. Guest\0Lead\0Guest"),
+            ("ALBUM ARTIST", "Lead\0Lead\0Second Lead"),
+        ]);
+        save(
+            &path,
+            serde_json::json!({"artists": ["Lead", "Guest"], "albumArtists": ["Lead", "Second Lead"]}),
+        );
+        assert_eq!(ape_text_values(&path, "ARTIST"), ["Lead feat. Guest"]);
+        assert_eq!(ape_text_values(&path, "ALBUM ARTIST"), ["Lead"]);
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.artist.as_deref(), Some("Lead feat. Guest"));
+        assert_eq!(track.artists, ["Lead", "Guest"]);
+        assert_eq!(track.album_artists, ["Lead", "Second Lead"]);
+        fs::remove_dir_all(root).unwrap();
+
+        // A file whose lists already have their own items reads the same
+        // before and after; only the merged ARTIST item changes.
+        let (root, path) = legacy(&[
+            ("ARTIST", "Lead feat. Guest\0Lead\0Guest"),
+            ("ARTISTS", "Lead\0Guest"),
+        ]);
+        let outcome = save(
+            &path,
+            serde_json::json!({"artist": "Lead feat. Guest", "artists": ["Lead", "Guest"]}),
+        );
+        assert_eq!(outcome, TrackWriteOutcome::Replaced);
+        assert_eq!(ape_text_values(&path, "ARTIST"), ["Lead feat. Guest"]);
         fs::remove_dir_all(root).unwrap();
     }
 
