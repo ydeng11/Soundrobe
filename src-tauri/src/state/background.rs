@@ -20,7 +20,6 @@
 //! without letting a library-sized run grow the settings file.
 
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use time::format_description::well_known::Rfc3339;
@@ -616,6 +615,7 @@ fn unix_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use time::{Date, Month, Time};
 
     fn dir(tag: &str) -> PathBuf {
