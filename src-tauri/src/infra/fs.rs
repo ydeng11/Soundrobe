@@ -88,15 +88,17 @@ pub(crate) fn replace_file_with(
     Ok(())
 }
 
-/// Move a state file that cannot be read or parsed to `<stem>.corrupt-<UTC
-/// time>` beside it, so the next save does not overwrite what it holds.
-/// Returns where it went. A folder at `path` is left where it is: a save
-/// cannot replace it.
+/// Move a state file that cannot be parsed to `<stem>.corrupt-<UTC time>`
+/// beside it, so the next save does not overwrite what it holds. A link at
+/// `path` stays, and the file it leads to is moved, as [`replace_file`]
+/// replaces that file. Returns where it went. A folder is left where it is:
+/// a save cannot replace it.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    if fs::metadata(path)?.is_dir() {
+    let target = follow_links(path)?;
+    if fs::metadata(&target)?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::IsADirectory,
-            format!("{} is a folder", path.display()),
+            format!("{} is a folder", target.display()),
         ));
     }
     // No `:`, which Windows does not allow in a file name.
@@ -111,8 +113,8 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
         now.second(),
         now.nanosecond()
     );
-    let aside = path.with_extension(format!("corrupt-{stamp}"));
-    fs::rename(path, &aside)?;
+    let aside = target.with_extension(format!("corrupt-{stamp}"));
+    fs::rename(&target, &aside)?;
     Ok(aside)
 }
 
@@ -157,6 +159,35 @@ mod tests {
         assert!(path.join("kept").is_dir());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         assert!(replace_file(&path, b"{}", 0o666).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A state file kept in a dotfiles folder and linked into the data folder
+    /// is set aside where it lives. The link stays, so the next save writes a
+    /// fresh file there, where the operator keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_moves_the_file_a_link_points_to() {
+        let dir =
+            std::env::temp_dir().join(format!("soundrobe-set-aside-{}", uuid::Uuid::new_v4()));
+        let (data, dotfiles) = (dir.join("data"), dir.join("dotfiles"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let target = dotfiles.join("staging.json");
+        std::fs::write(&target, "{ not json").unwrap();
+        let link = data.join("staging.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let aside = set_aside(&link).unwrap();
+
+        assert_eq!(aside.parent(), Some(dotfiles.as_path()));
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ not json");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        replace_file(&link, b"{}", 0o666).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
