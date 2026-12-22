@@ -910,6 +910,22 @@ impl ConfigState {
     }
 }
 
+/// A config whose saved endpoint was changed without its key — by hand, or by
+/// a writer that does not record the key's endpoint.
+#[cfg(test)]
+pub(crate) fn llm_key_saved_for_another_endpoint(base_url: &str) -> ConfigState {
+    let dir = std::env::temp_dir().join(format!("soundrobe-llm-bound-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        config_file_path_in(&dir),
+        format!(
+            "llm_base_url: \"{base_url}\"\nllm_model: m\nllm_api_key: sk-saved\nllm_api_key_base_url: \"https://saved.test/v1\"\n"
+        ),
+    )
+    .unwrap();
+    ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2091,20 +2107,4 @@ mod tests {
             );
         }
     }
-}
-
-/// A config whose saved endpoint was changed without its key — by hand, or by
-/// a writer that does not record the key's endpoint.
-#[cfg(test)]
-pub(crate) fn llm_key_saved_for_another_endpoint(base_url: &str) -> ConfigState {
-    let dir = std::env::temp_dir().join(format!("soundrobe-llm-bound-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        config_file_path_in(&dir),
-        format!(
-            "llm_base_url: \"{base_url}\"\nllm_model: m\nllm_api_key: sk-saved\nllm_api_key_base_url: \"https://saved.test/v1\"\n"
-        ),
-    )
-    .unwrap();
-    ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()))
 }
