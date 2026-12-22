@@ -296,24 +296,32 @@ pub struct BackgroundState {
 }
 
 impl BackgroundState {
-    /// Load from `data_dir`, falling back to defaults on a missing or
-    /// unusable file. One that does not parse is moved aside to
-    /// `background-tagging.corrupt-<time>`; one that cannot be read is left in
-    /// place and not saved over. Neither is ever replaced.
+    /// Load from `data_dir`, falling back to defaults on a missing file. One
+    /// that does not parse is moved aside to `background-tagging.corrupt-<time>`;
+    /// one that cannot be read is left in place and not saved over. Neither is
+    /// ever replaced, and either starts with background tagging off: it may
+    /// have been turned off, and on it sweeps every library.
     pub fn init_in(data_dir: &Path) -> Self {
         let path = data_dir.join(SETTINGS_FILE);
         let (persisted, held) = match crate::infra::fs::load_state::<Persisted>(&path) {
             Ok(persisted) => (persisted.unwrap_or_default(), None),
             Err(unusable) => {
                 tracing::error!(
-                    "background-tagging settings at {} cannot be used: {unusable}",
+                    "background-tagging settings at {} cannot be used: {unusable}; background tagging is off",
                     path.display()
                 );
                 let held = match unusable {
                     crate::infra::fs::Unusable::Held(reason) => Some(reason),
                     crate::infra::fs::Unusable::SetAside { .. } => None,
                 };
-                (Persisted::default(), held)
+                let off = Persisted {
+                    settings: BackgroundSettings {
+                        enabled: false,
+                        ..BackgroundSettings::default()
+                    },
+                    runs: Vec::new(),
+                };
+                (off, held)
             }
         };
 
@@ -339,11 +347,12 @@ impl BackgroundState {
     /// anything is written, so the stored schedule is always runnable.
     pub fn set_settings(&self, settings: BackgroundSettings) -> Result<(), String> {
         CronSchedule::parse(&settings.schedule).map_err(|error| error.to_string())?;
-        {
-            let mut inner = self.lock();
-            inner.settings = settings;
-        }
-        self.persist()
+        // Saved before it takes effect, as runs are, so a refused save
+        // changes nothing.
+        let mut inner = self.lock();
+        self.persist_values(&settings, &inner.runs)?;
+        inner.settings = settings;
+        Ok(())
     }
 
     /// Newest first.
@@ -530,14 +539,6 @@ impl BackgroundState {
         } else {
             schedule.next_after(current)
         }
-    }
-
-    fn persist(&self) -> Result<(), String> {
-        let (settings, runs) = {
-            let inner = self.lock();
-            (inner.settings.clone(), inner.runs.clone())
-        };
-        self.persist_values(&settings, &runs)
     }
 
     fn persist_values(
@@ -1011,12 +1012,21 @@ mod tests {
         assert_eq!(state.runs().len(), MAX_RUNS);
     }
 
+    /// Settings that cannot be used may have turned background tagging off.
+    /// Starting it anyway would sweep every library and write tags the
+    /// operator did not ask for, so it starts off.
     #[test]
-    fn a_corrupt_settings_file_falls_back_to_defaults_instead_of_panicking() {
+    fn a_corrupt_settings_file_falls_back_to_defaults_with_background_tagging_off() {
         let data = dir("corrupt");
         fs::write(data.join(SETTINGS_FILE), "{ not json").unwrap();
         let state = BackgroundState::init_in(&data);
-        assert_eq!(state.settings(), BackgroundSettings::default());
+        assert_eq!(
+            state.settings(),
+            BackgroundSettings {
+                enabled: false,
+                ..BackgroundSettings::default()
+            }
+        );
         assert!(state.runs().is_empty());
     }
 
@@ -1093,6 +1103,8 @@ mod tests {
 
         assert!(saved.is_err(), "{saved:?}");
         assert!(recorded.is_err(), "{recorded:?}");
+        // A refused save leaves background tagging off, as it started.
+        assert!(!state.settings().enabled);
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(names(&data), [SETTINGS_FILE]);
     }
