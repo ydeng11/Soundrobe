@@ -1,6 +1,6 @@
 //! Session auto-tag evidence and exact-file recovery.
 use super::{
-    mutations::{install_file_atomic, replace_file_atomic},
+    mutations::install_file_atomic,
     tracks::{read_album, read_track_metadata, try_read_extra_tags},
 };
 use crate::error::ApiError;
@@ -1573,11 +1573,13 @@ impl ReviewStore {
                         .with_file_name(format!(".soundrobe-restore-{}", uuid::Uuid::new_v4()));
                     let restored = (|| -> Result<(), ApiError> {
                         fs::copy(backup, &staging)?;
+                        restore_mode(&staging, file.original_mode)?;
                         fs::File::open(&staging)?.sync_all()?;
                         if fingerprint(&staging)? != file.before {
                             return Err(failure("Restore staging validation failed"));
                         }
-                        replace_file_atomic(&staging, &file.path)?;
+                        // Staging carries the recorded mode, not the current one.
+                        install_file_atomic(&staging, &file.path)?;
                         Ok(())
                     })();
                     if staging.exists() {
@@ -2754,6 +2756,38 @@ mod tests {
         drop(store);
 
         ReviewStore::new_in(state).unwrap().revert("run").unwrap();
+        assert_eq!(fs::read(&art).unwrap(), b"art before");
+        assert_eq!(
+            fs::metadata(&art).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Without recovery storage the revert runs in-session, and must restore
+    // the same recorded permissions.
+    #[cfg(unix)]
+    #[test]
+    fn session_revert_restores_the_recorded_mode_not_the_current_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let art = root.join("artist.jpg");
+        fs::write(&art, b"art before").unwrap();
+        fs::set_permissions(&art, fs::Permissions::from_mode(0o640)).unwrap();
+        let store = ReviewStore::default();
+        assert!(store.recovery.is_none());
+        let journal = store.begin("run", &root).unwrap();
+        journal
+            .mutate(&art, || {
+                fs::write(&art, b"art after")?;
+                fs::set_permissions(&art, fs::Permissions::from_mode(0o644))?;
+                Ok(())
+            })
+            .unwrap();
+        store.finish("run", "applied", json!({})).unwrap();
+
+        store.revert("run").unwrap();
         assert_eq!(fs::read(&art).unwrap(), b"art before");
         assert_eq!(
             fs::metadata(&art).unwrap().permissions().mode() & 0o777,

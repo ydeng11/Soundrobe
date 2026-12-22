@@ -60,8 +60,8 @@ describe("repository layout", () => {
       /pub\(crate\) fn replace_file_atomic\(source: &Path, destination: &Path\)/g,
     );
 
-    // Review recovery is a sibling command module and imports both helpers on
-    // every target. `install_file_atomic` has a Unix and a Windows
+    // Review recovery and covers are sibling command modules that call these
+    // helpers on every target. `install_file_atomic` has a Unix and a Windows
     // implementation, and `replace_file_atomic` is one definition shared by
     // both, so each must retain crate visibility and the shared one must not
     // be compiled for a single platform.
