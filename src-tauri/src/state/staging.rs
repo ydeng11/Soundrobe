@@ -709,19 +709,26 @@ pub struct StagingService {
 impl StagingService {
     pub fn new(config: StagingConfig, data_dir: &Path, tools: Tools) -> Self {
         let ledger_path = data_dir.join("staging.json");
-        let mut ledger = match std::fs::read(&ledger_path) {
-            Ok(bytes) => serde_json::from_slice::<Ledger>(&bytes).unwrap_or_else(|error| {
-                let aside = ledger_path.with_extension(format!("corrupt-{}", now()));
-                tracing::error!(%error, aside = %aside.display(), "staging ledger is unreadable and was set aside");
-                let _ = std::fs::rename(&ledger_path, aside);
-                Ledger::default()
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
-            Err(error) => {
-                tracing::error!(%error, "staging ledger could not be read");
-                Ledger::default()
+        let ledger = match std::fs::read(&ledger_path) {
+            Ok(bytes) => {
+                serde_json::from_slice::<Ledger>(&bytes).map_err(|error| error.to_string())
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
+            Err(error) => Err(error.to_string()),
         };
+        // The next save would replace a ledger that cannot be used, so it is
+        // moved aside where the operator can recover its items.
+        let mut ledger = ledger.unwrap_or_else(|error| {
+            match crate::infra::fs::set_aside(&ledger_path) {
+                Ok(aside) => {
+                    tracing::error!(%error, aside = %aside.display(), "staging ledger is unreadable and was set aside")
+                }
+                Err(set_aside) => {
+                    tracing::error!(%error, %set_aside, "staging ledger is unreadable and could not be set aside")
+                }
+            }
+            Ledger::default()
+        });
         // A restart interrupts preparing; the work dir holds the state, so the
         // item simply runs again.
         for (id, item) in ledger.items.iter_mut() {
@@ -805,11 +812,7 @@ impl StagingService {
     fn persist(&self, inner: &Inner) {
         let result = serde_json::to_vec_pretty(&inner.ledger)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                let temp = self.ledger_path.with_extension("json.tmp");
-                std::fs::write(&temp, bytes)?;
-                std::fs::rename(&temp, &self.ledger_path)
-            });
+            .and_then(|bytes| crate::infra::fs::replace_file(&self.ledger_path, &bytes, 0o666));
         if let Err(error) = result {
             tracing::error!(%error, path = %self.ledger_path.display(), "staging ledger could not be saved");
         }
@@ -4785,5 +4788,93 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
         single_image_entry(&rig.inbox().join("Dropped in the inbox"));
         pass(&service).await;
         assert_eq!(service.list().len(), 1);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A ledger kept elsewhere and linked into the data folder stays a link,
+    /// and the file it points to keeps its permissions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ledger_save_keeps_a_linked_ledger_and_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = rig();
+        let elsewhere = rig.dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let target = elsewhere.join("staging.json");
+        std::fs::write(&target, r#"{"items":{}}"#).unwrap();
+        set_mode(&target, 0o640);
+        let link = rig.data.join("staging.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let service = rig.service(tools());
+
+        single_image_entry(&rig.inbox().join("George Michael"));
+        pass(&service).await;
+
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let ledger: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        assert_eq!(ledger["items"].as_object().unwrap().len(), 1, "{ledger}");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o640
+        );
+        assert_eq!(names(&elsewhere), ["staging.json"]);
+        assert_eq!(names(&rig.data), ["staging.json"]);
+    }
+
+    /// A ledger save that fails leaves no temporary file in the data folder.
+    #[tokio::test]
+    async fn a_ledger_save_that_fails_leaves_no_temporary_file() {
+        let rig = rig();
+        let service = rig.service(tools());
+        std::fs::create_dir(rig.data.join("staging.json")).unwrap();
+
+        single_image_entry(&rig.inbox().join("George Michael"));
+        pass(&service).await;
+
+        assert_eq!(names(&rig.data), ["staging.json"]);
+    }
+
+    /// A ledger that cannot be read still records the operator's items. It
+    /// is moved aside rather than overwritten by the next save.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ledger_that_cannot_be_read_is_set_aside_not_overwritten() {
+        let rig = rig();
+        let ledger_path = rig.data.join("staging.json");
+        let original = serde_json::json!({"items": {"abc123abc123": {
+            "entry": "George Michael", "status": "Queued",
+            "updatedAt": "2026-12-08T00:00:00Z", "detail": null, "releases": []
+        }}})
+        .to_string();
+        std::fs::write(&ledger_path, &original).unwrap();
+        set_mode(&ledger_path, 0o000);
+        let service = rig.service(tools());
+
+        single_image_entry(&rig.inbox().join("Wham"));
+        pass(&service).await;
+
+        let aside: Vec<_> = names(&rig.data)
+            .into_iter()
+            .filter(|name| name.starts_with("staging.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{:?}", names(&rig.data));
+        let aside = rig.data.join(&aside[0]);
+        set_mode(&aside, 0o600);
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), original);
+        let ledger: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ledger_path).unwrap()).unwrap();
+        assert_eq!(ledger["items"].as_object().unwrap().len(), 1, "{ledger}");
     }
 }
