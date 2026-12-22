@@ -499,11 +499,10 @@ async fn http_rate_control_repair_other_http_failures_and_timeouts_remain_distin
         assert_eq!(observed,Some(status));assert_eq!(hint,None,"absent Retry-After may not become an invented cooldown");
         assert_eq!(reason,if status==429{"rate_limited"}else{"http_error"});
     }
-    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let url=reqwest::Url::parse(&format!("http://{}",listener.local_addr().unwrap())).unwrap();
-    let server=std::thread::spawn(move || {let(mut stream,_)=listener.accept().unwrap();crate::commands::auto_tag::tests::read_http_request(&mut stream);
-        std::thread::sleep(Duration::from_millis(300));let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");});
+    let (base,stop,server)=crate::commands::auto_tag::collection_tests::review_fixture_server(|_|{std::thread::sleep(Duration::from_millis(300));("200 OK".into(),String::new())});
+    let url=reqwest::Url::parse(&base).unwrap();
     let http=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(100)).build().unwrap();
-    assert_eq!(fetch(&http,&url).await.unwrap_err(),("timeout",None,None),"timeout is unavailable acquisition, not a catalog no-match or HTTP429");server.join().unwrap();
+    assert_eq!(fetch(&http,&url).await.unwrap_err(),("timeout",None,None),"timeout is unavailable acquisition, not a catalog no-match or HTTP429");drop(stop);server.join().unwrap();
 }
 
 
@@ -1132,7 +1131,9 @@ async fn version_competition_caps_detail_acquisition_and_reports_partial_failure
                 else{panic!("provider comparison must not call an assistant: {request}")};
             ("200 OK".into(),body.to_string())
         });
-        let http=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(80)).build().unwrap();
+        // Only the slow provider races a deadline; under load 80 ms can expire on any request.
+        let deadline=if case=="timeout"{Duration::from_millis(80)}else{Duration::from_secs(5)};
+        let http=reqwest::Client::builder().no_proxy().timeout(deadline).build().unwrap();
         let providers=ProviderState::at(http,&base,&base);let cache=CacheState::new_in(root.join("cache"));assert!(cache.initialize(None));
         let config=AutoTagConfig{discogs_enabled:Some(true),llm_api_key:Some("test-only".into()),llm_base_url:Some(format!("{base}/v1")),llm_provider:Some("openai".into()),llm_model:Some("configured/deepseek".into()),..Default::default()};
         let client=tag_correction_client(&config,1).unwrap();let services=AutoTagServices{providers:&providers,cache:&cache,queue:&queue,alias_file:&root.join("aliases.json")};

@@ -1221,10 +1221,17 @@ pub(super) fn review_fixture_server(
     let stopped = stop.clone();
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
-        while !stopped.load(Ordering::Acquire) {
+        loop {
+            // Read before accepting: a stop ends the loop only once every
+            // connection made before it has been accounted for.
+            let stopping = stopped.load(Ordering::Acquire);
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     stream.set_nonblocking(false).unwrap();
+                    if !review_fixture_request_arrives(&stream, &stopped) {
+                        requests.push(String::new());
+                        continue;
+                    }
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
@@ -1237,6 +1244,9 @@ pub(super) fn review_fixture_server(
                     requests.push(request);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stopping {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(5))
                 }
                 Err(error) => panic!("fixture accept: {error}"),
@@ -1245,6 +1255,31 @@ pub(super) fn review_fixture_server(
         requests
     });
     (base, ReviewFixtureStop(stop), server)
+}
+
+/// A client whose deadline expires between connect and write never sends a
+/// byte: it hangs up, or parks the connection in its pool until the test ends.
+#[cfg(unix)]
+fn review_fixture_request_arrives(stream: &std::net::TcpStream, stopped: &AtomicBool) -> bool {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .unwrap();
+    let silent_limit = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match stream.peek(&mut [0]) {
+            Ok(count) => return count > 0,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if stopped.load(Ordering::Acquire) {
+                    return false;
+                }
+                assert!(
+                    std::time::Instant::now() < silent_limit,
+                    "client connected but sent nothing for 5 s while the test still ran"
+                );
+            }
+            Err(error) => panic!("fixture read: {error}"),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1266,6 +1301,41 @@ fn review_fixture_stops_when_a_test_unwinds_without_sending_requests() {
     cleanup.store(true, Ordering::Release);
     waiter.join().unwrap();
     assert!(stopped, "fixture outlived its failed test");
+}
+
+#[cfg(unix)]
+#[test]
+fn review_fixture_counts_connections_abandoned_before_a_request() {
+    use std::io::{Read, Write};
+    let (base, stop, server) = review_fixture_server(|request| {
+        assert!(
+            request.starts_with("GET /after "),
+            "only a sent request is routed: {request:?}"
+        );
+        ("200 OK".into(), "{}".into())
+    });
+    let address = base.trim_start_matches("http://");
+    drop(std::net::TcpStream::connect(address).unwrap());
+    let parked = std::net::TcpStream::connect(address).unwrap();
+    // Loopback is in order, so once this connects the two above are acceptable.
+    let mut client = std::net::TcpStream::connect(address).unwrap();
+    write!(client, "GET /after HTTP/1.1\r\nHost: fixture\r\n\r\n").unwrap();
+    drop(stop);
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK"),
+        "a request sent before the stop is still answered: {response:?}"
+    );
+    assert_eq!(
+        server.join().unwrap(),
+        ["", "", "GET /after HTTP/1.1\r\nHost: fixture\r\n\r\n"],
+        "every connection reached the provider once; the abandoned ones carried no request"
+    );
+    drop(parked);
 }
 
 #[cfg(unix)]
