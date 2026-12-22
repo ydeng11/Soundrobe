@@ -289,40 +289,40 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct BackgroundState {
     path: PathBuf,
+    /// Why the file could not be read at startup. While set, nothing saves
+    /// over it, so the next start can read it again.
+    held: Option<String>,
     inner: Arc<Mutex<Inner>>,
 }
 
 impl BackgroundState {
     /// Load from `data_dir`, falling back to defaults on a missing or
-    /// unreadable file. A file that cannot be read or parsed is reported and
-    /// moved aside to `background-tagging.corrupt-<time>`, never replaced.
+    /// unusable file. One that does not parse is moved aside to
+    /// `background-tagging.corrupt-<time>`; one that cannot be read is left in
+    /// place and not saved over. Neither is ever replaced.
     pub fn init_in(data_dir: &Path) -> Self {
         let path = data_dir.join(SETTINGS_FILE);
-        let persisted = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str::<Persisted>(&text).map_err(|error| error.to_string()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Persisted::default()),
-            Err(error) => Err(error.to_string()),
-        };
-        let persisted = persisted.unwrap_or_else(|error| {
-            match crate::infra::fs::set_aside(&path) {
-                Ok(aside) => tracing::warn!(
-                    "ignoring unreadable background-tagging settings at {}: {error}; moved to {}",
-                    path.display(),
-                    aside.display()
-                ),
-                Err(set_aside) => tracing::error!(
-                    "ignoring unreadable background-tagging settings at {}: {error}; could not move it aside: {set_aside}",
+        let (persisted, held) = match crate::infra::fs::load_state::<Persisted>(&path) {
+            Ok(persisted) => (persisted.unwrap_or_default(), None),
+            Err(unusable) => {
+                tracing::error!(
+                    "background-tagging settings at {} cannot be used: {unusable}",
                     path.display()
-                ),
+                );
+                let held = match unusable {
+                    crate::infra::fs::Unusable::Held(reason) => Some(reason),
+                    crate::infra::fs::Unusable::SetAside { .. } => None,
+                };
+                (Persisted::default(), held)
             }
-            Persisted::default()
-        });
+        };
 
         let mut runs = persisted.runs;
         runs.truncate(MAX_RUNS);
 
         Self {
             path,
+            held,
             inner: Arc::new(Mutex::new(Inner {
                 settings: persisted.settings,
                 runs,
@@ -550,6 +550,12 @@ impl BackgroundState {
             runs: runs.to_vec(),
         })
         .map_err(|error| error.to_string())?;
+        if let Some(reason) = &self.held {
+            return Err(format!(
+                "background-tagging settings at {} could not be read when the server started ({reason}); they are left as they are and not saved over until it restarts",
+                self.path.display()
+            ));
+        }
         // Replaced in one step so a crash mid-write cannot truncate settings.
         crate::infra::fs::replace_file(&self.path, text.as_bytes(), 0o666)
             .map_err(|error| error.to_string())
@@ -1061,6 +1067,34 @@ mod tests {
             assert_eq!(aside.len(), 1, "{tag}: {:?}", names(&data));
             assert_eq!(fs::read(data.join(&aside[0])).unwrap(), original, "{tag}");
         }
+    }
+
+    /// A read that fails, as a network volume can at startup, says nothing
+    /// about the file. It stays where it is, so the next start reads it
+    /// again, and nothing saves over it while this process runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_left_in_place_and_never_saved_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = dir("held");
+        let path = data.join(SETTINGS_FILE);
+        let original = serde_json::to_string(&Persisted {
+            settings: every_five_minutes(),
+            ..Persisted::default()
+        })
+        .unwrap();
+        fs::write(&path, &original).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+
+        let state = BackgroundState::init_in(&data);
+        let saved = state.set_settings(BackgroundSettings::default());
+        let recorded = state.record_run_checked(RunTrigger::Manual, None);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(saved.is_err(), "{saved:?}");
+        assert!(recorded.is_err(), "{recorded:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(names(&data), [SETTINGS_FILE]);
     }
 
     /// The desktop app and a server can share one data folder. Saves from

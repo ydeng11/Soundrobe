@@ -88,6 +88,53 @@ pub(crate) fn replace_file_with(
     Ok(())
 }
 
+/// Why a state file that a service loads once at startup cannot be used.
+#[derive(Debug)]
+pub enum Unusable {
+    /// It did not parse, and was moved to `aside`.
+    SetAside { error: String, aside: PathBuf },
+    /// It could not be read, or could not be moved aside. It stays where it
+    /// is, and nothing may save over it until the process restarts.
+    Held(String),
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetAside { error, aside } => write!(f, "{error}; moved to {}", aside.display()),
+            Self::Held(reason) => {
+                write!(
+                    f,
+                    "{reason}; left in place and not saved over until restart"
+                )
+            }
+        }
+    }
+}
+
+/// Load a JSON state file that a service reads once at startup and saves for
+/// the rest of the process. A missing file is `Ok(None)`. One that does not
+/// parse, text that is not UTF-8 included, is set aside. One that cannot be
+/// read is held: a read can fail for a moment, as on a network volume, and
+/// the next start reads it again.
+pub fn load_state<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, Unusable> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Unusable::Held(error.to_string())),
+    };
+    let error = match serde_json::from_slice(&bytes) {
+        Ok(value) => return Ok(Some(value)),
+        Err(error) => error.to_string(),
+    };
+    match set_aside(path) {
+        Ok(aside) => Err(Unusable::SetAside { error, aside }),
+        Err(set_aside) => Err(Unusable::Held(format!(
+            "{error}; could not move it aside: {set_aside}"
+        ))),
+    }
+}
+
 /// Move a state file that cannot be parsed to `<stem>.corrupt-<UTC time>`
 /// beside it, so the next save does not overwrite what it holds. A link at
 /// `path` stays, and the file it leads to is moved, as [`replace_file`]
