@@ -1,6 +1,6 @@
 //! Session auto-tag evidence and exact-file recovery.
 use super::{
-    mutations::replace_file_atomic,
+    mutations::{install_file_atomic, replace_file_atomic},
     tracks::{read_album, read_track_metadata, try_read_extra_tags},
 };
 use crate::error::ApiError;
@@ -1416,7 +1416,8 @@ impl ReviewStore {
                                     return Err(failure("Restore staging validation failed"));
                                 }
                                 verify_reversal_file(file)?;
-                                replace_file_atomic(&staging, &file.path)?;
+                                // Staging carries the recorded mode, not the current one.
+                                install_file_atomic(&staging, &file.path)?;
                                 Ok(())
                             })();
                             if staging.exists() {
@@ -2701,6 +2702,63 @@ mod tests {
             .is_err());
         assert_eq!(fs::read(&file).unwrap(), b"later edit");
         assert!(reopened.get("run").unwrap().recovery_required);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // The restore must put back the permissions recorded before the run, even
+    // when the file's current permissions differ, such as artwork that a
+    // write replaced with a new default-mode file.
+    #[cfg(unix)]
+    #[test]
+    fn restart_recovery_restores_the_recorded_mode_not_the_current_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let track = root.join("01.bin");
+        let art = root.join("artist.jpg");
+        fs::write(&track, b"track before").unwrap();
+        fs::write(&art, b"art before").unwrap();
+        fs::set_permissions(&art, fs::Permissions::from_mode(0o640)).unwrap();
+        let state = root.join("state");
+        let store = ReviewStore::new_in(state.clone()).unwrap();
+        let journal = store.begin("run", &root).unwrap();
+        journal
+            .mutate(&track, || {
+                fs::write(&track, b"track after")?;
+                Ok(())
+            })
+            .unwrap();
+        journal
+            .mutate(&art, || {
+                fs::write(&art, b"art after")?;
+                fs::set_permissions(&art, fs::Permissions::from_mode(0o644))?;
+                Ok(())
+            })
+            .unwrap();
+        store.finish("run", "applied", json!({})).unwrap();
+        // The interruption after the first file leaves the artwork pending.
+        assert!(store.revert_with_limit("run", Some(1)).is_err());
+        let (_, value, _) = store
+            .recovery
+            .as_ref()
+            .unwrap()
+            .reversal_manifest("run")
+            .unwrap()
+            .unwrap();
+        let manifest: ReversalManifest = serde_json::from_value(value).unwrap();
+        let pending = manifest.files.iter().find(|file| file.path == art).unwrap();
+        assert_eq!(pending.phase, "pending");
+        assert_eq!(pending.original_mode.map(|mode| mode & 0o777), Some(0o640));
+        assert_eq!(fs::read(&art).unwrap(), b"art after");
+        drop(journal);
+        drop(store);
+
+        ReviewStore::new_in(state).unwrap().revert("run").unwrap();
+        assert_eq!(fs::read(&art).unwrap(), b"art before");
+        assert_eq!(
+            fs::metadata(&art).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

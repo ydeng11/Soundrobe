@@ -5480,15 +5480,21 @@ fn mpeg_payload(bytes: &[u8]) -> Option<&[u8]> {
     bytes.get(10_usize.checked_add(size)?..)
 }
 
-#[cfg(not(windows))]
 pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
-    // The replacement keeps the track's permissions, and its bytes reach the
-    // disk before a rename can make them the track. Permissions are best
+    // The replacement keeps the track's permissions. Permissions are best
     // effort: SMB and FAT volumes may refuse them, and that must not fail
     // the save.
+    #[cfg(not(windows))]
     if let Ok(existing) = std::fs::metadata(destination) {
         let _ = std::fs::set_permissions(source, existing.permissions());
     }
+    install_file_atomic(source, destination)
+}
+
+/// Rename `source` over `destination`, keeping `source`'s own permissions.
+#[cfg(not(windows))]
+pub(crate) fn install_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // The bytes reach the disk before a rename can make them the destination.
     File::open(source)?.sync_all()?;
     // Fast path: same-filesystem rename (atomic on Unix).
     match fs::rename(source, destination) {
@@ -5552,7 +5558,7 @@ fn sync_parent_directory(path: &Path) {
 }
 
 #[cfg(windows)]
-pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn install_file_atomic(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
