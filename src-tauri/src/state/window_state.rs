@@ -1,8 +1,8 @@
 //! `~/.soundrobe/window-state.json` persistence and off-screen recovery.
 //!
 //! Pure logic ported from `electron/main.ts`:
-//!   - persists `{ x, y, width, height, isMaximized }` to the same file in place
-//!     (no move, no schema change);
+//!   - persists `{ x, y, width, height, isMaximized }` to the same file
+//!     (no move, no schema change), replacing it in one step;
 //!   - on load, when BOTH `x` and `y` are saved, the position is checked
 //!     against every display work area minus a 100px inner margin; an off-screen
 //!     position is centered on the primary display, and an on-screen one is
@@ -144,13 +144,11 @@ impl WindowState {
     }
 
     /// Persist the state, creating the parent directory. Mirrors Electron's
-    /// best-effort write (`JSON.stringify(state, null, 2)`).
+    /// best-effort write (`JSON.stringify(state, null, 2)`), replacing the
+    /// file in one step so a load never finds it half-written.
     pub fn save(path: &Path, state: &WindowState) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let json = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
-        fs::write(path, json + "\n")
+        crate::infra::fs::replace_file(path, (json + "\n").as_bytes(), 0o666)
     }
 }
 
@@ -371,6 +369,45 @@ mod tests {
         WindowState::save(&nested, &s).unwrap();
         assert!(nested.exists());
         assert_eq!(WindowState::load(&nested), Some(s));
+    }
+
+    /// The window is saved on every move and resize. A load at any moment,
+    /// such as a start while the last save is still running, finds one of
+    /// the saved positions rather than an emptied file and the defaults.
+    #[test]
+    fn a_load_during_a_save_finds_a_saved_state() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let file = tempdir_state().join("window-state.json");
+        let at = |x| WindowState {
+            x: Some(x),
+            y: Some(40),
+            width: 1200,
+            height: 800,
+            is_maximized: false,
+        };
+        WindowState::save(&file, &at(0)).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (file, done) = (file.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut missed = 0;
+                while !done.load(Ordering::Relaxed) {
+                    if WindowState::load(&file).is_none() {
+                        missed += 1;
+                    }
+                }
+                missed
+            })
+        };
+        for x in 0..2000 {
+            WindowState::save(&file, &at(x)).unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+
+        assert_eq!(reader.join().unwrap(), 0, "loads that found no state");
+        assert_eq!(WindowState::load(&file), Some(at(1999)));
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
     }
 
     fn tempdir_state() -> PathBuf {
