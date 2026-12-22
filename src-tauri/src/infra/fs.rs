@@ -90,8 +90,15 @@ pub(crate) fn replace_file_with(
 
 /// Move a state file that cannot be read or parsed to `<stem>.corrupt-<UTC
 /// time>` beside it, so the next save does not overwrite what it holds.
-/// Returns where it went.
+/// Returns where it went. A folder at `path` is left where it is: a save
+/// cannot replace it.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    if fs::metadata(path)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{} is a folder", path.display()),
+        ));
+    }
     // No `:`, which Windows does not allow in a file name.
     let now = time::OffsetDateTime::now_utc();
     let stamp = format!(
@@ -129,4 +136,27 @@ fn follow_links(path: &Path) -> io::Result<PathBuf> {
         "too many symbolic links: {}",
         path.display()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder at a state file's path is the operator's, not a state file
+    /// that failed to load. It is not moved, and a save to that path fails.
+    #[test]
+    fn set_aside_leaves_a_folder_where_it_is() {
+        let dir =
+            std::env::temp_dir().join(format!("soundrobe-set-aside-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("staging.json");
+        std::fs::create_dir_all(path.join("kept")).unwrap();
+
+        let error = set_aside(&path).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+        assert!(path.join("kept").is_dir());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(replace_file(&path, b"{}", 0o666).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
