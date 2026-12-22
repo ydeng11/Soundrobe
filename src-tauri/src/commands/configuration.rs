@@ -62,16 +62,10 @@ fn set_config_and_sync_assistant(
     value: &Value,
 ) {
     state.set(key, value);
-    let live = state.raw();
-    let (assistant_key, live_value) = match key {
-        "llmApiKey" | "llmProvider" | "llmBaseUrl" => ("llmApiKey", live.llm_api_key),
-        "llmModel" => ("llmModel", live.llm_model),
-        _ => return,
-    };
-    assistant.update_config_value(
-        assistant_key,
-        &Value::String(live_value.unwrap_or_default()),
-    );
+    if key == "llmModel" {
+        let model = state.raw().llm_model.unwrap_or_default();
+        assistant.update_config_value(key, &Value::String(model));
+    }
 }
 
 /// Test an LLM connection by sending a minimal prompt to the specified
@@ -240,7 +234,6 @@ mod tests {
             crate::commands::assistant::resolve_credentials(
                 self.config.raw().llm_api_key.as_deref(),
                 None,
-                &snapshot.api_key,
                 &snapshot.model,
             )
             .0

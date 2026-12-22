@@ -793,7 +793,6 @@ export interface DesktopAPI {
   assistantGetBatches: () => Promise<AssistantActionBatch[]>;
   assistantInitRuntime: () => Promise<void>;
   assistantInitServices: (config: {
-    apiKey: string;
     model?: string;
     discogsToken?: string | null;
     lyricsHost?: string | null;

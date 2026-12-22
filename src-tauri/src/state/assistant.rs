@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AssistantServicesConfig {
-    pub api_key: String,
     pub model: Option<String>,
     pub discogs_token: Option<String>,
     pub lyrics_host: Option<String>,
@@ -20,7 +19,6 @@ pub struct AssistantServicesConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantServicesSnapshot {
-    pub api_key: String,
     pub model: String,
     pub discogs_token: Option<String>,
     pub lyrics_host: Option<String>,
@@ -287,11 +285,8 @@ impl AssistantServicesState {
         let Ok(mut state) = self.inner.lock() else {
             return false;
         };
-        // Electron retains the previous real key/model when an empty/redacted
-        // renderer value is supplied, while recreating services/credentials.
-        if !config.api_key.is_empty() {
-            state.api_key = config.api_key;
-        }
+        // Electron retains the previous model when an empty renderer value is
+        // supplied, while recreating services.
         if let Some(model) = config.model.filter(|model| !model.is_empty()) {
             state.model = model;
         }
@@ -318,7 +313,6 @@ impl AssistantServicesState {
             return false;
         };
         match key {
-            "llmApiKey" => state.api_key = value,
             "llmModel" => state.model = value,
             _ => return false,
         }
@@ -389,7 +383,6 @@ mod tests {
     fn initializes_credentials_paths_and_replaces_service_options() {
         let state = AssistantServicesState::default();
         assert!(state.initialize(AssistantServicesConfig {
-            api_key: "secret".to_string(),
             model: Some("model-a".to_string()),
             discogs_token: Some("discogs".to_string()),
             lyrics_host: Some("lyrics.example".to_string()),
@@ -398,7 +391,6 @@ mod tests {
         assert_eq!(
             state.snapshot().unwrap(),
             AssistantServicesSnapshot {
-                api_key: "secret".to_string(),
                 model: "model-a".to_string(),
                 discogs_token: Some("discogs".to_string()),
                 lyrics_host: Some("lyrics.example".to_string()),
@@ -407,14 +399,12 @@ mod tests {
             }
         );
         assert!(state.initialize(AssistantServicesConfig {
-            api_key: String::new(),
             model: Some(String::new()),
             discogs_token: None,
             lyrics_host: None,
             library_path: None,
         }));
         let snapshot = state.snapshot().unwrap();
-        assert_eq!(snapshot.api_key, "secret");
         assert_eq!(snapshot.model, "model-a");
         assert_eq!(snapshot.discogs_token, None);
         assert_eq!(snapshot.library_path, None);
@@ -424,17 +414,15 @@ mod tests {
     fn settings_updates_replace_only_the_changed_assistant_credential() {
         let state = AssistantServicesState::default();
         assert!(state.initialize(AssistantServicesConfig {
-            api_key: "old-key".into(),
             model: Some("old-model".into()),
             ..Default::default()
         }));
 
-        assert!(state.update_config_value("llmApiKey", &serde_json::json!("new-key")));
+        assert!(!state.update_config_value("llmApiKey", &serde_json::json!("new-key")));
         assert!(state.update_config_value("llmModel", &serde_json::json!("new-model")));
         assert!(!state.update_config_value("discogsToken", &serde_json::json!("ignored")));
 
         let snapshot = state.snapshot().unwrap();
-        assert_eq!(snapshot.api_key, "new-key");
         assert_eq!(snapshot.model, "new-model");
         assert!(snapshot.initialized);
     }
