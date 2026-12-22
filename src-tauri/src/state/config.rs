@@ -475,7 +475,12 @@ pub fn save_config_in(data_dir: &Path, camel_key: &str, value: &Value) -> std::i
 /// Replace config.yaml with `text` in one step, so a reader, a crash or a full
 /// disk leaves the old file or the new one, never part of either.
 fn write_config_file(path: &Path, text: &str) -> std::io::Result<()> {
-    replace_file(path, text.as_bytes(), |from, to| fs::rename(from, to))
+    replace_file(
+        path,
+        text.as_bytes(),
+        |file, permissions| file.set_permissions(permissions),
+        |from, to| fs::rename(from, to),
+    )
 }
 
 /// Write `contents` to a temporary file beside the file `path` leads to, flush
@@ -487,6 +492,7 @@ fn write_config_file(path: &Path, text: &str) -> std::io::Result<()> {
 fn replace_file(
     path: &Path,
     contents: &[u8],
+    set_permissions: impl FnOnce(&fs::File, fs::Permissions) -> std::io::Result<()>,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let target = follow_links(path)?;
@@ -520,7 +526,7 @@ fn replace_file(
     let written = (|| {
         file.write_all(contents)?;
         if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
+            set_permissions(&file, permissions)?;
         }
         file.sync_all()
     })();
@@ -2301,9 +2307,12 @@ mod tests {
         let (dir, _state) = llm_config(SAVED_KEY, EnvMap::new());
         let path = config_file_path_in(&dir);
 
-        let error = replace_file(&path, b"llm_model: new\n", |_, _| {
-            Err(std::io::Error::other("rename refused"))
-        })
+        let error = replace_file(
+            &path,
+            b"llm_model: new\n",
+            |file, permissions| file.set_permissions(permissions),
+            |_, _| Err(std::io::Error::other("rename refused")),
+        )
         .unwrap_err();
 
         assert_eq!(error.to_string(), "rename refused");
@@ -2448,5 +2457,50 @@ mod tests {
             "llm_model: new-model\n"
         );
         assert_eq!(mode(&target), 0o600);
+    }
+
+    /// On a volume that cannot sync a folder (SMB, FUSE), a save whose rename
+    /// went through is a saved setting: the app uses it at once, not only
+    /// after a restart.
+    #[cfg(unix)]
+    #[test]
+    fn a_renamed_save_counts_even_if_the_folder_cannot_be_synced() {
+        let (dir, state) = llm_config("debug: true\n", EnvMap::new());
+        // Without read permission the folder cannot be opened to sync it,
+        // though files in it can still be created and renamed.
+        set_mode(&dir, 0o300);
+
+        let result = state.try_set("llmModel", &json!("new-model"));
+        set_mode(&dir, 0o755);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(state.raw().llm_model.as_deref(), Some("new-model"));
+        let saved = load_from(
+            &fs::read_to_string(config_file_path_in(&dir)).unwrap(),
+            &EnvMap::new(),
+        );
+        assert_eq!(saved.llm_model.as_deref(), Some("new-model"));
+        assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// A volume that refuses permission changes (SMB, FAT) does not fail the
+    /// save. The file then keeps the owner-only mode it was created with.
+    #[test]
+    fn a_save_where_permissions_cannot_be_set_still_saves() {
+        let (dir, _state) = llm_config(SAVED_KEY, EnvMap::new());
+        let path = config_file_path_in(&dir);
+
+        replace_file(
+            &path,
+            b"llm_model: new\n",
+            |_, _| Err(std::io::Error::other("permissions refused")),
+            |from, to| fs::rename(from, to),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "llm_model: new\n");
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(file_names(&dir), ["config.yaml"]);
     }
 }
