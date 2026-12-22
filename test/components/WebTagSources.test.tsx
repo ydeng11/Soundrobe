@@ -159,6 +159,27 @@ describe("tag sources view", () => {
     ]);
   });
 
+  it("writes a new API key only after the endpoint it belongs to is saved", async () => {
+    // The service clears the saved key when the endpoint changes, so a key
+    // that lands before the endpoint write would be erased by it.
+    const log: string[] = [];
+    const api = fakeApi({ llmModel: "gpt-4o", llmBaseUrl: "https://old.example.org", llmApiKey: REDACTED });
+    api.setConfig.mockImplementation(async (key: string) => {
+      log.push(`start ${key}`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      log.push(`end ${key}`);
+    });
+    render(<TagSourcesSection api={api as unknown as Window["api"]} />);
+
+    await screen.findByLabelText("AI model");
+    fireEvent.change(screen.getByLabelText("AI base URL"), { target: { value: "https://new.example.org" } });
+    fireEvent.change(screen.getByLabelText("AI API key"), { target: { value: "sk-new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(log).toContain("end llmApiKey"));
+    expect(log.indexOf("start llmApiKey")).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
+  });
+
   it("exposes a load failure with a retry before credentials can be changed", async () => {
     const api = fakeApi({ llmModel: "gpt-4o" });
     api.getConfig.mockRejectedValueOnce(new Error("config unavailable"));

@@ -497,6 +497,41 @@ describe("SettingsModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("writes a new API key only after the endpoint it belongs to is saved", async () => {
+    // The service clears the saved key when the endpoint changes, so a key
+    // that lands before the endpoint write would be erased by it.
+    const log: string[] = [];
+    const setConfig = vi.fn(async (key: string) => {
+      log.push(`start ${key}`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      log.push(`end ${key}`);
+    });
+    window.api = {
+      getConfig: vi.fn().mockResolvedValue({
+        llmModel: "model",
+        llmProvider: "openrouter",
+        llmApiKey: "****b7",
+        llmApiKeyConfigured: true,
+      }),
+      setConfig,
+      setDebugMode: vi.fn().mockResolvedValue(undefined),
+      subscribeDebugLogs: vi.fn().mockResolvedValue(undefined),
+    } as any;
+
+    render(<SettingsModal open={true} onClose={() => {}} />);
+    await screen.findByDisplayValue("****b7");
+    fireEvent.change(screen.getByDisplayValue("OpenRouter"), { target: { value: "claude" } });
+    fireEvent.change(screen.getByPlaceholderText("sk-… (leave blank to keep current)"), {
+      target: { value: "sk-ant-new" },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() => expect(log).toContain("end llmApiKey"));
+    const keyStart = log.indexOf("start llmApiKey");
+    expect(keyStart).toBeGreaterThan(log.indexOf("end llmProvider"));
+    expect(keyStart).toBeGreaterThan(log.indexOf("end llmBaseUrl"));
+  });
+
   it("passes empty key to testLlmConnection when displayed key is masked", async () => {
     const testLlmConnection = vi
       .fn()

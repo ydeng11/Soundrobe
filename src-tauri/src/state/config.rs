@@ -1423,4 +1423,112 @@ mod tests {
         state.try_set("llmModel", &json!("say \"hi\" now")).unwrap();
         assert_eq!(state.raw().llm_model.as_deref(), Some("say \"hi\" now"));
     }
+
+    // Settings clients never see the saved LLM key, so a settings write must
+    // not be able to have the key sent to an address the client chose.
+    fn llm_key_saved_for(base_url: &str) -> (PathBuf, ConfigState) {
+        let dir = cfg_home();
+        let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+        state.try_set("llmBaseUrl", &json!(base_url)).unwrap();
+        state.try_set("llmApiKey", &json!("sk-saved")).unwrap();
+        (dir, state)
+    }
+
+    fn assert_no_saved_llm_key(dir: &Path, state: &ConfigState) {
+        assert_eq!(state.raw().llm_api_key, None);
+        assert_eq!(state.redacted()["llmApiKeyConfigured"], json!(false));
+        let reloaded = ConfigState::init_in_with_env(dir.to_path_buf(), Arc::new(EnvMap::new()));
+        assert_eq!(reloaded.raw().llm_api_key, None);
+    }
+
+    #[test]
+    fn changing_the_llm_base_url_clears_the_saved_key() {
+        let (dir, state) = llm_key_saved_for("https://saved.test/v1");
+
+        state
+            .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
+            .unwrap();
+
+        assert_eq!(
+            state.raw().llm_base_url.as_deref(),
+            Some("https://elsewhere.test/v1")
+        );
+        assert_no_saved_llm_key(&dir, &state);
+    }
+
+    #[test]
+    fn changing_the_llm_provider_clears_the_saved_key_when_it_picks_the_address() {
+        // With no base URL, the provider decides which host receives the key.
+        let dir = cfg_home();
+        let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+        state.try_set("llmProvider", &json!("openai")).unwrap();
+        state.try_set("llmApiKey", &json!("sk-saved")).unwrap();
+
+        state.try_set("llmProvider", &json!("claude")).unwrap();
+
+        assert_no_saved_llm_key(&dir, &state);
+    }
+
+    #[test]
+    fn saving_an_llm_endpoint_that_resolves_to_the_same_address_keeps_the_key() {
+        // Every settings save rewrites both endpoint fields, changed or not.
+        let (_dir, state) = llm_key_saved_for("https://saved.test/v1");
+        for same in ["https://saved.test/v1", "https://saved.test/v1/"] {
+            state.try_set("llmBaseUrl", &json!(same)).unwrap();
+        }
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+
+        // Naming OpenRouter sends the key where the unset default already did.
+        let state = ConfigState::init_in_with_env(cfg_home(), Arc::new(EnvMap::new()));
+        state.try_set("llmApiKey", &json!("sk-saved")).unwrap();
+        state.try_set("llmProvider", &json!("openrouter")).unwrap();
+        state.try_set("llmBaseUrl", &Value::Null).unwrap();
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-saved"));
+    }
+
+    #[test]
+    fn a_key_entered_after_the_llm_endpoint_change_is_kept() {
+        let (_dir, state) = llm_key_saved_for("https://saved.test/v1");
+        state
+            .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
+            .unwrap();
+
+        state.try_set("llmApiKey", &json!("sk-new")).unwrap();
+        state
+            .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
+            .unwrap();
+
+        assert_eq!(state.raw().llm_api_key.as_deref(), Some("sk-new"));
+    }
+
+    #[test]
+    fn an_llm_endpoint_change_is_refused_while_the_key_comes_from_the_environment() {
+        // Settings cannot clear an environment key, so moving the endpoint
+        // would send that key to the new address.
+        let dir = cfg_home();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            config_file_path_in(&dir),
+            "llm_base_url: \"https://saved.test/v1\"\n",
+        )
+        .unwrap();
+        let env = EnvMap::new().set("LLM_API_KEY", "env-key");
+        let state = ConfigState::init_in_with_env(dir.clone(), Arc::new(env));
+
+        let error = state
+            .try_set("llmBaseUrl", &json!("https://elsewhere.test/v1"))
+            .unwrap_err();
+
+        assert!(matches!(error, ConfigSetError::InvalidValue(_)), "{error}");
+        assert_eq!(
+            state.raw().llm_base_url.as_deref(),
+            Some("https://saved.test/v1")
+        );
+        let yaml = fs::read_to_string(config_file_path_in(&dir)).unwrap();
+        assert!(!yaml.contains("elsewhere"), "{yaml}");
+        // Saving the unchanged endpoint, as every settings save does, still works.
+        state
+            .try_set("llmBaseUrl", &json!("https://saved.test/v1"))
+            .unwrap();
+    }
 }

@@ -55,16 +55,26 @@ pub fn config_set(
     key: String,
     value: Value,
 ) {
-    state.set(&key, &value);
+    set_config_and_sync_assistant(&state, &assistant, &key, &value);
+}
+
+#[cfg(feature = "desktop")]
+fn set_config_and_sync_assistant(
+    state: &ConfigState,
+    assistant: &AssistantServicesState,
+    key: &str,
+    value: &Value,
+) {
+    state.set(key, value);
     let live = state.raw();
-    let assistant_value = match key.as_str() {
+    let assistant_value = match key {
         "llmApiKey" => Some(Value::String(live.llm_api_key.unwrap_or_default())),
         "llmModel" => Some(Value::String(live.llm_model.unwrap_or_default())),
         "llmProvider" | "llmBaseUrl" => Some(value.clone()),
         _ => None,
     };
     if let Some(value) = assistant_value {
-        assistant.update_config_value(&key, &value);
+        assistant.update_config_value(key, &value);
     }
 }
 
@@ -207,5 +217,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().starts_with("LLM test failed"), "{error}");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_assistant_cannot_send_the_saved_key_to_a_new_endpoint() {
+        // The assistant falls back to its own copy of the saved key, so
+        // clearing only the stored key would still send it to the new address.
+        use crate::commands::assistant::resolve_credentials;
+        let dir = std::env::temp_dir().join(format!("soundrobe-llm-test-{}", uuid::Uuid::new_v4()));
+        let config = ConfigState::init_in_with_env(dir, Arc::new(EnvMap::new()));
+        let assistant = AssistantServicesState::default();
+        let set = |key: &str, value: Value| {
+            set_config_and_sync_assistant(&config, &assistant, key, &value)
+        };
+        let assistant_key = || {
+            let snapshot = assistant.snapshot().unwrap();
+            resolve_credentials(
+                config.raw().llm_api_key.as_deref(),
+                None,
+                &snapshot.api_key,
+                &snapshot.model,
+            )
+            .0
+        };
+        set("llmBaseUrl", json!("https://saved.test/v1"));
+        set("llmApiKey", json!("sk-saved"));
+        assert_eq!(assistant_key().as_deref(), Some("sk-saved"));
+
+        set("llmBaseUrl", json!("https://elsewhere.test/v1"));
+
+        assert_eq!(assistant_key(), None);
     }
 }
