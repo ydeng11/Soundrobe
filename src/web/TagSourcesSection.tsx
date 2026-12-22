@@ -102,6 +102,10 @@ export function buildTagSourceWrites(
   return writes;
 }
 
+function isEndpointKey(key: string): boolean {
+  return key === "llmProvider" || key === "llmBaseUrl";
+}
+
 /**
  * The key to present to a connection test. A redacted key becomes an empty
  * string so the service resolves the stored credential itself.
@@ -168,10 +172,15 @@ export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSource
   };
 
   const loaded = savedSettings !== null;
-  const writes = buildTagSourceWrites(settings).filter(([key]) =>
+  const allWrites = buildTagSourceWrites(settings);
+  const changed = allWrites.filter(([key]) =>
     settings[key as keyof TagSourceSettings] !== savedSettings?.[key as keyof TagSourceSettings],
   );
-  const dirty = loaded && writes.length > 0;
+  const dirty = loaded && changed.length > 0;
+  const savesKey = changed.some(([key]) => key === "llmApiKey");
+  const writes = allWrites.filter(
+    (write) => changed.includes(write) || (savesKey && isEndpointKey(write[0])),
+  );
 
   React.useEffect(() => {
     onDirtyChange?.(dirty);
@@ -191,7 +200,7 @@ export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSource
         setSavedSettings((current) => current && { ...current, [field]: settings[field] });
       }
       let keyCleared = false;
-      if (writes.some(([key]) => key === "llmProvider" || key === "llmBaseUrl")) {
+      if (changed.some(([key]) => isEndpointKey(key))) {
         const llmApiKey = settingString(((await api.getConfig()) as Record<string, unknown>).llmApiKey);
         setSettings((current) => ({ ...current, llmApiKey }));
         setSavedSettings((current) => current && { ...current, llmApiKey });
