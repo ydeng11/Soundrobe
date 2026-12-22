@@ -59,7 +59,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 base64 = "0.22"
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
-reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "rustls"] }
 chardetng = "0.1"
 encoding_rs = "0.8"
 uuid = { version = "1", features = ["v4"] }
