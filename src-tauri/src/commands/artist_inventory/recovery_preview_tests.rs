@@ -161,6 +161,8 @@ fn recovery_preview_rejects_unsafe_and_invalid_references_without_inventing_cata
 }
 
 #[test]
+// Accessor on Lofty's Tag removes by item key, not Vorbis field name (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn recovery_preview_preserves_embedded_positions_versions_ids_and_ordered_credits() {
     use lofty::{
         config::WriteOptions,

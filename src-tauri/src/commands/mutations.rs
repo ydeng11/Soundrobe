@@ -1795,6 +1795,8 @@ fn is_reserved_extra_key(key: &str) -> bool {
         )
 }
 
+// Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn apply_id3_extra_tags(tag: &mut Id3v2Tag, updates: &[ExtraTagUpdate]) {
     let stored_lists: Vec<(&str, String)> = PLURAL_TAGS
         .iter()
@@ -2015,7 +2017,7 @@ fn id3_extra_description(key: &str) -> String {
     .to_string()
 }
 
-fn apply_vorbis_extra_tags(tag: &mut lofty::ogg::VorbisComments, updates: &[ExtraTagUpdate]) {
+fn apply_vorbis_extra_tags(tag: &mut lofty::ogg::tag::VorbisComments, updates: &[ExtraTagUpdate]) {
     let keys = tag
         .items()
         .map(|(key, _)| key.to_string())
@@ -2023,7 +2025,7 @@ fn apply_vorbis_extra_tags(tag: &mut lofty::ogg::VorbisComments, updates: &[Extr
     for key in keys {
         let upper = key.to_ascii_uppercase();
         if !is_reserved_extra_key(&upper) || upper == "ARTISTS" {
-            drop(tag.remove(&key));
+            remove_vorbis_field(tag, &key);
         }
     }
     for update in normalized_extra_tags(updates) {
@@ -2087,7 +2089,7 @@ fn try_flac_canonical_prefix_update(
 
 fn try_flac_prefix_update<F>(path: &Path, apply: F) -> Result<Option<ExtraTagWriteReport>, ApiError>
 where
-    F: FnOnce(&mut lofty::ogg::VorbisComments),
+    F: FnOnce(&mut lofty::ogg::tag::VorbisComments),
 {
     let Some(layout) = read_flac_prefix_layout(path)? else {
         return Ok(None);
@@ -2579,7 +2581,7 @@ fn restore_ogg_comments_lofty_drops(
     };
     let Some(original_packet) = Packets::read_count(&mut Cursor::new(original), header_packets)
         .ok()
-        .and_then(|packets| packets.get(1).map(<[u8]>::to_vec))
+        .and_then(|(packets, _)| packets.get(1).map(<[u8]>::to_vec))
     else {
         return Ok(());
     };
@@ -2593,7 +2595,15 @@ fn restore_ogg_comments_lofty_drops(
     let mut cursor = Cursor::new(candidate.as_slice());
     let serial = PageHeader::read(&mut cursor).map_err(pager)?.stream_serial;
     cursor.set_position(0);
-    let mut packets = Packets::read_count(&mut cursor, header_packets).map_err(pager)?;
+    let (mut packets, remainder) =
+        Packets::read_count(&mut cursor, header_packets).map_err(pager)?;
+    // Lofty ends the header packets on a page boundary. Audio segments left in
+    // that page would be dropped by the repagination below, so refuse instead.
+    if remainder.is_some() {
+        return Err(ApiError::MediaSafety(
+            "written OGG header packets do not end a page".to_string(),
+        ));
+    }
     let written = packets.get(1).unwrap_or_default();
     let written_signature = signature(written).ok_or_else(|| {
         ApiError::MediaSafety("written OGG comment header is unreadable".to_string())
@@ -2632,7 +2642,7 @@ fn synchsafe_u32(bytes: &[u8]) -> Option<u32> {
     Some((u32::from(a) << 21) | (u32::from(b) << 14) | (u32::from(c) << 7) | u32::from(d))
 }
 
-fn read_flac_prefix_comments(prefix: &[u8]) -> Option<lofty::ogg::VorbisComments> {
+fn read_flac_prefix_comments(prefix: &[u8]) -> Option<lofty::ogg::tag::VorbisComments> {
     let mut cursor = Cursor::new(prefix);
     FlacFile::read_from(&mut cursor, vorbis_writer_parse_options())
         .ok()
@@ -2663,7 +2673,9 @@ pub(crate) fn diagnostic_flac_primary_comments(path: &Path) -> Option<Vec<(Strin
     )
 }
 
-fn encode_flac_vorbis_comments(comments: &lofty::ogg::VorbisComments) -> Result<Vec<u8>, ApiError> {
+fn encode_flac_vorbis_comments(
+    comments: &lofty::ogg::tag::VorbisComments,
+) -> Result<Vec<u8>, ApiError> {
     let vendor = comments.vendor().as_bytes();
     let vendor_len = u32::try_from(vendor.len())
         .map_err(|_| ApiError::MediaSafety("FLAC Vorbis vendor string is too large".to_string()))?;
@@ -2741,7 +2753,7 @@ fn rebuild_flac_prefix(layout: &FlacPrefixLayout, comments: &[u8]) -> Option<Vec
 }
 
 fn vorbis_comments_match(
-    comments: &lofty::ogg::VorbisComments,
+    comments: &lofty::ogg::tag::VorbisComments,
     expected_vendor: &str,
     expected_items: &[(String, String)],
 ) -> bool {
@@ -2850,7 +2862,14 @@ fn write_id3_tag_atomic(
     };
     let temporary = sibling_temp_path(path);
     let result = (|| {
-        write_loaded_file_data(&original, &temporary)?;
+        if wav {
+            // `tag` replaces the old ID3 chunk whole.
+            let mut staging = File::create(&temporary)?;
+            write_wav_without(&original, &mut staging, wav_chunk_is_id3)?;
+            staging.sync_all()?;
+        } else {
+            write_loaded_file_data(&original, &temporary)?;
+        }
         tag.save_to_path(&temporary, id3_write_options(use_id3v23))?;
         let candidate = fs::read(&temporary)?;
         let payload_equal = if wav {
@@ -2954,7 +2973,7 @@ fn rewrite_flac_atomic(
 /// sibling.
 fn write_ogg_comments_atomic(
     path: &Path,
-    edit: impl FnOnce(&mut lofty::ogg::VorbisComments) -> Result<(), ApiError>,
+    edit: impl FnOnce(&mut lofty::ogg::tag::VorbisComments) -> Result<(), ApiError>,
 ) -> Result<TrackWriteOutcome, ApiError> {
     let extension = path
         .extension()
@@ -2976,12 +2995,12 @@ fn write_ogg_comments_atomic(
             let mut parsed =
                 OpusFile::read_from(&mut file, vorbis_writer_parse_options())?;
             edit(parsed.vorbis_comments_mut())?;
-            parsed.save_to_path(&temporary, WriteOptions::new())?;
+            parsed.save_to_path(&temporary, ogg_write_options())?;
         } else {
             let mut parsed =
                 VorbisFile::read_from(&mut file, vorbis_writer_parse_options())?;
             edit(parsed.vorbis_comments_mut())?;
-            parsed.save_to_path(&temporary, WriteOptions::new())?;
+            parsed.save_to_path(&temporary, ogg_write_options())?;
         }
         restore_ogg_comments_lofty_drops(&original, &temporary, header_packets)?;
         let candidate = fs::read(&temporary)?;
@@ -3255,10 +3274,14 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
         // Strip the garbled LIST INFO chunk and trailing null-byte padding
         // before saving, so the ID3v2 values are authoritative after write
         // (no stale INAM/IART/IPRD) and subsequent reads don't emit
-        // "invalid FourCC" warnings from Lofty's IFF chunk parser.
+        // "invalid FourCC" warnings from Lofty's IFF chunk parser. `tag`
+        // replaces the old ID3 chunk whole, so strip that too.
         let mut staging = File::create(&temporary)
             .map_err(|e| ApiError::Io(std::io::Error::other(format!("create WAV staging: {e}"))))?;
-        write_wav_without_list_info(&original_bytes, &mut staging)
+        let omit = |chunk: &WavChunk| {
+            wav_chunk_is_list_info(&original_bytes, chunk) || wav_chunk_is_id3(chunk)
+        };
+        write_wav_without(&original_bytes, &mut staging, omit)
             .map_err(|e| ApiError::Io(std::io::Error::other(format!("write WAV staging: {e}"))))?;
         drop(staging);
         tag.save_to_path(&temporary, id3_write_options(use_id3v23))?;
@@ -3365,11 +3388,11 @@ pub fn write_ogg_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
         if extension == "opus" {
             let mut parsed = OpusFile::read_from(&mut file, options)?;
             apply_vorbis_patch(parsed.vorbis_comments_mut(), patch);
-            parsed.save_to_path(&temporary, WriteOptions::new())?;
+            parsed.save_to_path(&temporary, ogg_write_options())?;
         } else {
             let mut parsed = VorbisFile::read_from(&mut file, options)?;
             apply_vorbis_patch(parsed.vorbis_comments_mut(), patch);
-            parsed.save_to_path(&temporary, WriteOptions::new())?;
+            parsed.save_to_path(&temporary, ogg_write_options())?;
         }
         restore_ogg_comments_lofty_drops(&original_bytes, &temporary, header_packets)?;
         let candidate_bytes = fs::read(&temporary)?;
@@ -3649,7 +3672,7 @@ fn preserve_unchanged_user_text(original: &[u8], candidate: &[u8]) -> Option<Vec
     fn user_text(frame: &[u8], version: u8) -> Option<(String, String)> {
         use lofty::id3::v2::{ExtendedTextFrame, FrameFlags, Id3v2Version};
         let version = if version == 3 { Id3v2Version::V3 } else { Id3v2Version::V4 };
-        let parsed = ExtendedTextFrame::parse(&mut Cursor::new(&frame[10..]), FrameFlags::default(), version).ok()??;
+        let parsed = ExtendedTextFrame::parse(&mut Cursor::new(&frame[10..]), lofty::config::ParsingMode::Strict, FrameFlags::default(), version).ok()??;
         Some((parsed.description.into_owned(), parsed.content.into_owned()))
     }
     if original.get(3) != candidate.get(3) { return None; }
@@ -3700,7 +3723,7 @@ fn preserve_unchanged_user_text(original: &[u8], candidate: &[u8]) -> Option<Vec
 /// blocks. Saving a bare `VorbisComments` would drop every embedded picture.
 fn rewrite_flac_comments_at(
     path: &Path,
-    edit: impl FnOnce(&mut lofty::ogg::VorbisComments),
+    edit: impl FnOnce(&mut lofty::ogg::tag::VorbisComments),
 ) -> Result<(), ApiError> {
     rewrite_flac_at(path, |_, comments| {
         edit(comments);
@@ -3713,7 +3736,7 @@ fn rewrite_flac_comments_at(
 /// comment and PICTURE block. Comments Lofty cannot hold are put back.
 fn rewrite_flac_at(
     path: &Path,
-    edit: impl FnOnce(&mut FlacFile, &mut lofty::ogg::VorbisComments) -> Result<(), ApiError>,
+    edit: impl FnOnce(&mut FlacFile, &mut lofty::ogg::tag::VorbisComments) -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     let original = fs::read(path)?;
     let mut flac = read_flac(path)?;
@@ -3760,6 +3783,13 @@ fn should_use_id3v23(tag: &Id3v2Tag, patch: &TrackPatch) -> bool {
 fn tag_has_lyrics(tag: &Id3v2Tag) -> bool {
     tag.into_iter()
         .any(|frame| matches!(frame.id_str(), "USLT" | "SYLT"))
+}
+
+/// Lofty pads an OGG comment packet with zeros up to a page boundary unless
+/// told not to. Every save here rewrites the whole file, so the padding would
+/// only grow each saved OGG and Opus file by kilobytes.
+fn ogg_write_options() -> WriteOptions {
+    WriteOptions::new().preferred_padding(0)
 }
 
 fn id3_write_options(use_id3v23: bool) -> WriteOptions {
@@ -4150,6 +4180,8 @@ fn apply_mp4_freeform_list(tag: &mut Ilst, name: &str, patch: &Patch<StringList>
     }
 }
 
+// Accessor on an Ilst removes MP4 atoms, not Vorbis fields (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn apply_mp4_number_pair(tag: &mut Ilst, patch: &TrackPatch) {
     match patch.track_number {
         Patch::Omitted => {}
@@ -4177,24 +4209,44 @@ fn apply_mp4_plural(tag: &mut Ilst, row: &PluralTag, patch: &TrackPatch) {
     apply_mp4_freeform_list(tag, row.itunes_freeform, (row.patch)(patch));
 }
 
-fn apply_vorbis_plural(tag: &mut lofty::ogg::VorbisComments, row: &PluralTag, patch: &TrackPatch) {
+/// Remove every comment stored under `key`, in any letter case. Vorbis field
+/// names are case-insensitive and other taggers store them in any case
+/// (ffmpeg writes `genre=`), but Lofty's `VorbisComments::remove` matches the
+/// stored key exactly.
+#[allow(clippy::disallowed_methods)]
+fn remove_vorbis_field(tag: &mut lofty::ogg::tag::VorbisComments, key: &str) {
+    let stored = tag
+        .items()
+        .filter(|(stored, _)| stored.eq_ignore_ascii_case(key))
+        .map(|(stored, _)| stored.to_string())
+        .collect::<Vec<_>>();
+    for stored in stored {
+        drop(tag.remove(&stored));
+    }
+}
+
+fn apply_vorbis_plural(
+    tag: &mut lofty::ogg::tag::VorbisComments,
+    row: &PluralTag,
+    patch: &TrackPatch,
+) {
     let list = (row.patch)(patch);
     if !list.is_omitted() {
         for key in row.comment_aliases {
-            drop(tag.remove(key));
+            remove_vorbis_field(tag, key);
         }
     }
     apply_vorbis_list(tag, row.vorbis, list);
 }
 
-fn apply_vorbis_album_artists(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) {
+fn apply_vorbis_album_artists(tag: &mut lofty::ogg::tag::VorbisComments, patch: &TrackPatch) {
     let row = &plural_tags::ALBUM_ARTISTS;
     let list = (row.patch)(patch);
     if list.is_omitted() && patch.album_artist.is_omitted() {
         return;
     }
     for key in std::iter::once(row.vorbis).chain(row.comment_aliases.iter().copied()) {
-        drop(tag.remove(key));
+        remove_vorbis_field(tag, key);
     }
     if !list.is_omitted() {
         apply_vorbis_list(tag, row.vorbis, list);
@@ -4203,7 +4255,7 @@ fn apply_vorbis_album_artists(tag: &mut lofty::ogg::VorbisComments, patch: &Trac
     }
 }
 
-fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) {
+fn apply_vorbis_patch(tag: &mut lofty::ogg::tag::VorbisComments, patch: &TrackPatch) {
     apply_vorbis_string(tag, "TITLE", &patch.title);
     apply_vorbis_string(tag, "ARTIST", &patch.artist);
     apply_vorbis_plural(tag, &plural_tags::ARTISTS, patch);
@@ -4215,12 +4267,12 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     match &patch.album_artist {
         Patch::Omitted => {}
         Patch::Null => {
-            let _ = tag.remove("ALBUMARTIST");
-            let _ = tag.remove("ALBUM ARTIST");
+            remove_vorbis_field(tag, "ALBUMARTIST");
+            remove_vorbis_field(tag, "ALBUM ARTIST");
         }
         Patch::Value(value) => {
-            let _ = tag.remove("ALBUMARTIST");
-            let _ = tag.remove("ALBUM ARTIST");
+            remove_vorbis_field(tag, "ALBUMARTIST");
+            remove_vorbis_field(tag, "ALBUM ARTIST");
             tag.insert("ALBUMARTIST".to_string(), value.clone());
         }
     }
@@ -4247,12 +4299,12 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::VorbisComments, patch: &TrackPatch) 
     apply_vorbis_provider(tag, "DISCOGS_RELEASE_ID", &patch.discogs_release_id);
 }
 
-fn apply_vorbis_genre(tag: &mut lofty::ogg::VorbisComments, patch: &Patch<String>) {
+fn apply_vorbis_genre(tag: &mut lofty::ogg::tag::VorbisComments, patch: &Patch<String>) {
     match patch {
         Patch::Omitted => {}
-        Patch::Null => drop(tag.remove("GENRE")),
+        Patch::Null => remove_vorbis_field(tag, "GENRE"),
         Patch::Value(value) => {
-            drop(tag.remove("GENRE"));
+            remove_vorbis_field(tag, "GENRE");
             for genre in split_list(value) {
                 tag.push("GENRE".to_string(), genre);
             }
@@ -4260,15 +4312,19 @@ fn apply_vorbis_genre(tag: &mut lofty::ogg::VorbisComments, patch: &Patch<String
     }
 }
 
-fn apply_vorbis_string(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Patch<String>) {
+fn apply_vorbis_string(
+    tag: &mut lofty::ogg::tag::VorbisComments,
+    key: &str,
+    patch: &Patch<String>,
+) {
     match patch {
         Patch::Omitted => {}
-        Patch::Null => drop(tag.remove(key)),
+        Patch::Null => remove_vorbis_field(tag, key),
         Patch::Value(value) => tag.insert(key.to_string(), value.clone()),
     }
 }
 
-fn apply_vorbis_lyrics(tag: &mut lofty::ogg::VorbisComments, patch: &Patch<LyricsDocument>) {
+fn apply_vorbis_lyrics(tag: &mut lofty::ogg::tag::VorbisComments, patch: &Patch<LyricsDocument>) {
     if matches!(patch, Patch::Omitted) {
         return;
     }
@@ -4278,7 +4334,7 @@ fn apply_vorbis_lyrics(tag: &mut lofty::ogg::VorbisComments, patch: &Patch<Lyric
         .map(|(key, _)| key.to_string())
         .collect::<Vec<_>>();
     for alias in aliases {
-        drop(tag.remove(&alias));
+        remove_vorbis_field(tag, &alias);
     }
     if let Patch::Value(document) = patch {
         let preferred = document
@@ -4293,12 +4349,16 @@ fn apply_vorbis_lyrics(tag: &mut lofty::ogg::VorbisComments, patch: &Patch<Lyric
     }
 }
 
-fn apply_vorbis_list(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Patch<StringList>) {
+fn apply_vorbis_list(
+    tag: &mut lofty::ogg::tag::VorbisComments,
+    key: &str,
+    patch: &Patch<StringList>,
+) {
     match patch {
         Patch::Omitted => {}
-        Patch::Null => drop(tag.remove(key)),
+        Patch::Null => remove_vorbis_field(tag, key),
         Patch::Value(values) => {
-            drop(tag.remove(key));
+            remove_vorbis_field(tag, key);
             for value in values.normalized() {
                 tag.push(key.to_string(), value);
             }
@@ -4311,7 +4371,7 @@ fn apply_vorbis_list(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Pa
 /// does, so the half the edit leaves alone survives. A total already stored
 /// on its own wins over the one inside the pair.
 fn split_vorbis_number_pair(
-    tag: &mut lofty::ogg::VorbisComments,
+    tag: &mut lofty::ogg::tag::VorbisComments,
     number_key: &str,
     total_key: &str,
     patches: [&Patch<u32>; 2],
@@ -4334,16 +4394,16 @@ fn split_vorbis_number_pair(
     }
 }
 
-fn apply_vorbis_number(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Patch<u32>) {
+fn apply_vorbis_number(tag: &mut lofty::ogg::tag::VorbisComments, key: &str, patch: &Patch<u32>) {
     match patch {
         Patch::Omitted => {}
-        Patch::Null => drop(tag.remove(key)),
+        Patch::Null => remove_vorbis_field(tag, key),
         Patch::Value(value) => tag.insert(key.to_string(), value.to_string()),
     }
 }
 
 fn apply_vorbis_provider(
-    tag: &mut lofty::ogg::VorbisComments,
+    tag: &mut lofty::ogg::tag::VorbisComments,
     canonical_key: &str,
     patch: &Patch<String>,
 ) {
@@ -4357,7 +4417,7 @@ fn apply_vorbis_provider(
         .map(|(key, _)| key.to_string())
         .collect::<Vec<_>>();
     for alias in aliases {
-        drop(tag.remove(&alias));
+        remove_vorbis_field(tag, &alias);
     }
     if let Patch::Value(value) = patch {
         if !value.is_empty() {
@@ -4385,16 +4445,18 @@ fn normalize_provider_key(key: &str) -> String {
         .map_or(normalized.clone(), |suffix| format!("MUSICBRAINZ{suffix}"))
 }
 
-fn apply_vorbis_bool(tag: &mut lofty::ogg::VorbisComments, key: &str, patch: &Patch<bool>) {
+fn apply_vorbis_bool(tag: &mut lofty::ogg::tag::VorbisComments, key: &str, patch: &Patch<bool>) {
     match patch {
         Patch::Omitted => {}
-        Patch::Null => drop(tag.remove(key)),
+        Patch::Null => remove_vorbis_field(tag, key),
         Patch::Value(value) => {
             tag.insert(key.to_string(), if *value { "1" } else { "0" }.to_string())
         }
     }
 }
 
+// Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Result<(), ApiError> {
     match &patch.title {
         Patch::Omitted => {}
@@ -5080,21 +5142,30 @@ fn wav_payloads_match<R: Read + Seek>(
 #[cfg(all(test, feature = "desktop"))]
 fn strip_wav_list_chunk(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
-    if write_wav_without_list_info(bytes, &mut out).is_err() {
+    if write_wav_without(bytes, &mut out, |chunk| {
+        wav_chunk_is_list_info(bytes, chunk)
+    })
+    .is_err()
+    {
         return bytes.to_vec();
     }
     out
 }
 
-/// Write a valid RIFF/WAVE source while omitting only LIST/INFO metadata.
-/// Source chunks are borrowed and emitted directly, avoiding a file-sized
-/// cleaned buffer alongside the already owned source.
-fn write_wav_without_list_info<W: Write>(bytes: &[u8], writer: &mut W) -> std::io::Result<()> {
+/// Write a valid RIFF/WAVE source without the chunks `omit` picks. Source
+/// chunks are borrowed and emitted directly, avoiding a file-sized cleaned
+/// buffer alongside the already owned source.
+fn write_wav_without<W: Write>(
+    bytes: &[u8],
+    writer: &mut W,
+    omit: impl Fn(&WavChunk) -> bool,
+) -> std::io::Result<()> {
     let chunks = wav_chunks(bytes)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid WAV"))?;
+    let kept = |chunk: &&WavChunk| !omit(chunk);
     let kept_len = chunks
         .iter()
-        .filter(|chunk| !wav_chunk_is_list_info(bytes, chunk))
+        .filter(kept)
         .try_fold(12_usize, |len, chunk| {
             len.checked_add(chunk.end - chunk.start)
         })
@@ -5106,13 +5177,17 @@ fn write_wav_without_list_info<W: Write>(bytes: &[u8], writer: &mut W) -> std::i
     let mut header: [u8; 12] = bytes[..12].try_into().unwrap();
     header[4..8].copy_from_slice(&riff_len.to_le_bytes());
     writer.write_all(&header)?;
-    for chunk in chunks
-        .iter()
-        .filter(|chunk| !wav_chunk_is_list_info(bytes, chunk))
-    {
+    for chunk in chunks.iter().filter(kept) {
         writer.write_all(&bytes[chunk.start..chunk.end])?;
     }
     Ok(())
+}
+
+/// An old ID3 chunk left in a WAV that Lofty then saves a tag into: Lofty 0.26
+/// rewrites a roomy one in place and leaves its stale bytes in a JUNK chunk,
+/// where without it Lofty appends the tag after the audio.
+fn wav_chunk_is_id3(chunk: &WavChunk) -> bool {
+    chunk.id.eq_ignore_ascii_case(b"id3 ")
 }
 
 fn wav_chunk_is_list_info(bytes: &[u8], chunk: &WavChunk) -> bool {
@@ -6322,7 +6397,7 @@ mod tests {
 
         // Step 1: Seed the file with ALBUM ARTIST (with space) = "old"
         {
-            let mut comments = lofty::ogg::VorbisComments::new();
+            let mut comments = lofty::ogg::tag::VorbisComments::new();
             comments.push("ALBUM ARTIST".to_string(), "old".to_string());
             comments.save_to_path(&path, WriteOptions::new()).unwrap();
         }
@@ -7229,7 +7304,10 @@ mod tests {
         let original = fs::read(media_fixture("synthetic-list-id3.wav")).unwrap();
         let original_ranges = wav_data_ranges(&original).unwrap();
         let mut cleaned = Vec::new();
-        write_wav_without_list_info(&original, &mut cleaned).unwrap();
+        write_wav_without(&original, &mut cleaned, |chunk| {
+            wav_chunk_is_list_info(&original, chunk)
+        })
+        .unwrap();
 
         assert!(cleaned.len() < original.len());
         assert!(!cleaned.windows(4).any(|bytes| bytes == b"INFO"));
@@ -7238,6 +7316,80 @@ mod tests {
         assert_eq!(cleaned_ranges.len(), original_ranges.len());
         for (before, after) in original_ranges.iter().zip(&cleaned_ranges) {
             assert_eq!(&original[before.clone()], &cleaned[after.clone()]);
+        }
+    }
+
+    /// Intent: a WAV save writes the tag after the audio, as it always has.
+    /// Lofty 0.26 would instead rewrite a tag that sits before the audio in
+    /// place whenever the new tag fits, and relabel the rest of the old one
+    /// `JUNK` without clearing it, so the end of a long comment the user
+    /// cleared (or of lyrics or a cover) would stay readable in the file.
+    #[test]
+    fn wav_saves_put_the_tag_after_the_audio_and_keep_no_old_tag_bytes() {
+        // Past the new tag and its padding, where only that leftover reaches.
+        let cleared = "end of the cleared comment";
+        let comment = format!("{}{cleared}", "a".repeat(3000));
+        for writer in ["track", "extra tags"] {
+            let (root, path) = copy_to_temp(&media_fixture("minimal.wav"), "track.wav");
+            let wav = fs::read(&path).unwrap();
+            let mut old = Id3v2Tag::new();
+            old.set_title("Old title".to_string());
+            old.set_comment(comment.clone());
+            let mut id3 = Vec::new();
+            old.dump_to(&mut id3, WriteOptions::new()).unwrap();
+            let data_at = wav_chunks(&wav)
+                .unwrap()
+                .iter()
+                .find(|chunk| chunk.id == *b"data")
+                .unwrap()
+                .start;
+            let mut seeded = wav[..data_at].to_vec();
+            seeded.extend_from_slice(b"ID3 ");
+            seeded.extend_from_slice(&(id3.len() as u32).to_le_bytes());
+            seeded.extend_from_slice(&id3);
+            if id3.len() % 2 == 1 {
+                seeded.push(0);
+            }
+            seeded.extend_from_slice(&wav[data_at..]);
+            let riff = (seeded.len() - 8) as u32;
+            seeded[4..8].copy_from_slice(&riff.to_le_bytes());
+            fs::write(&path, &seeded).unwrap();
+            assert_eq!(
+                read_track_metadata(&path).unwrap().comment.as_deref(),
+                Some(comment.as_str()),
+                "{writer}"
+            );
+
+            let outcome = if writer == "track" {
+                let patch: TrackPatch = serde_json::from_value(
+                    serde_json::json!({"title": "New title", "comment": null}),
+                )
+                .unwrap();
+                write_wav_atomic(&path, &patch).unwrap()
+            } else {
+                let mood = ExtraTagUpdate {
+                    key: "MOOD".to_string(),
+                    value: "Bright".to_string(),
+                };
+                write_extra_tags_dispatch(&path, &[mood]).unwrap().outcome
+            };
+            assert_eq!(outcome, TrackWriteOutcome::Replaced, "{writer}");
+            let bytes = fs::read(&path).unwrap();
+            assert!(
+                !bytes
+                    .windows(cleared.len())
+                    .any(|window| window == cleared.as_bytes()),
+                "{writer}: old tag bytes are left in the file"
+            );
+            let chunks = wav_chunks(&bytes).unwrap();
+            let ids = chunks.iter().map(|chunk| chunk.id).collect::<Vec<_>>();
+            assert_eq!(ids, [*b"fmt ", *b"data", *b"ID3 "], "{writer}");
+            assert_eq!(
+                read_track_metadata(&path).unwrap().comment,
+                None,
+                "{writer}"
+            );
+            fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -8683,7 +8835,9 @@ mod tests {
         let mut cursor = Cursor::new(bytes.as_slice());
         let serial = PageHeader::read(&mut cursor).unwrap().stream_serial;
         cursor.set_position(0);
-        let mut packets = Packets::read_count(&mut cursor, if vorbis { 3 } else { 2 }).unwrap();
+        let (mut packets, remainder) =
+            Packets::read_count(&mut cursor, if vorbis { 3 } else { 2 }).unwrap();
+        assert!(remainder.is_none(), "fixture header packets end a page");
         let packet = packets.get(1).unwrap();
         let signature = if vorbis { 7 } else { 8 };
         let framing = usize::from(vorbis);
@@ -8827,8 +8981,8 @@ mod tests {
             (writer_fixture("opus.opus"), "numbers.opus"),
         ] {
             let (root, path) = copy_to_temp(&fixture, name);
-            let seed = |comments: &mut lofty::ogg::VorbisComments| {
-                comments.remove("DISCTOTAL").for_each(drop);
+            let seed = |comments: &mut lofty::ogg::tag::VorbisComments| {
+                remove_vorbis_field(comments, "DISCTOTAL");
                 comments.insert("TRACKNUMBER".into(), "03".into());
                 comments.insert("DISCNUMBER".into(), "1/2".into());
             };
@@ -8916,9 +9070,9 @@ mod tests {
         ] {
             for (patch, expected_stored, expected_read) in &cases {
                 let (root, path) = copy_to_temp(&fixture, name);
-                let seed = |comments: &mut lofty::ogg::VorbisComments| {
+                let seed = |comments: &mut lofty::ogg::tag::VorbisComments| {
                     for key in ["TRACKTOTAL", "DISCTOTAL", "TOTALTRACKS", "TOTALDISCS"] {
-                        comments.remove(key).for_each(drop);
+                        remove_vorbis_field(comments, key);
                     }
                     comments.insert("TRACKNUMBER".into(), "3/12".into());
                     comments.insert("DISCNUMBER".into(), "1/2".into());
@@ -10427,6 +10581,8 @@ mod tests {
     /// frames in their own frames, and a deleted text-frame row must delete
     /// that frame.
     #[test]
+    // Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn more_tags_round_trip_is_lossless_for_comments_urls_and_deleted_frames() {
         use lofty::id3::v2::{CommentFrame, ExtendedUrlFrame, UrlLinkFrame};
         let (root, path) = copy_fixture();
@@ -10502,6 +10658,8 @@ mod tests {
     /// comments stay out of More tags; a user's described comment shows,
     /// survives an unrelated save, and can be edited or deleted.
     #[test]
+    // Accessor on an Id3v2Tag removes ID3 frames, not Vorbis fields (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn more_tags_show_and_keep_a_user_described_comment() {
         use lofty::id3::v2::CommentFrame;
         let (root, path) = copy_fixture();
@@ -11073,7 +11231,7 @@ mod tests {
                     .unwrap();
             drop(file);
             let comments = flac.vorbis_comments_mut().unwrap();
-            drop(comments.remove("GENRE"));
+            remove_vorbis_field(comments, "GENRE");
             comments.push("GENRE".to_string(), legacy.to_string());
             flac.save_to_path(&path, WriteOptions::new()).unwrap();
             assert_eq!(read_track_metadata(&path).unwrap().genre.as_deref(), Some(legacy));
@@ -11100,6 +11258,134 @@ mod tests {
             Some("Pop; Rock")
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn stored_vorbis_comments(path: &Path) -> lofty::ogg::tag::VorbisComments {
+        let mut file = File::open(path).unwrap();
+        let options = ParseOptions::new().read_properties(false);
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("flac") => FlacFile::read_from(&mut file, options)
+                .unwrap()
+                .vorbis_comments()
+                .cloned()
+                .unwrap_or_default(),
+            Some("opus") => OpusFile::read_from(&mut file, options)
+                .unwrap()
+                .vorbis_comments()
+                .clone(),
+            _ => VorbisFile::read_from(&mut file, options)
+                .unwrap()
+                .vorbis_comments()
+                .clone(),
+        }
+    }
+
+    /// Vorbis field names are case-insensitive, and other taggers store them
+    /// in any case (ffmpeg writes `genre=`). A replace or a clear must reach
+    /// the field in whatever case it is stored, or the old value survives
+    /// beside the new one and readers show both.
+    #[test]
+    fn vorbis_replace_and_clear_reach_fields_stored_in_any_case() {
+        let seed = |comments: &mut lofty::ogg::tag::VorbisComments| {
+            for (key, value) in [
+                ("genre", "Electronic"),
+                ("Comment", "old note"),
+                ("albumartist", "Old Album Artist"),
+                ("Album Artist", "Old Album Artist"),
+                ("artists", "Old Artist"),
+                ("remixer", "Old Remixer"),
+                ("tracktotal", "9"),
+                ("compilation", "1"),
+            ] {
+                comments.push(key.to_string(), value.to_string());
+            }
+        };
+        let patch: TrackPatch = serde_json::from_value(serde_json::json!({
+            "genre": "Pop; Rock",
+            "comment": null,
+            "albumArtist": "New Album Artist",
+            "artists": ["New Artist"],
+            "remixers": ["New Remixer"],
+            "trackTotal": null,
+            "compilation": null
+        }))
+        .unwrap();
+        for name in ["track.flac", "vorbis.ogg", "opus.opus"] {
+            let (root, path) = if name.ends_with(".flac") {
+                let (root, path) = copy_flac_fixture();
+                let mut flac = read_flac(&path).unwrap();
+                seed(flac.vorbis_comments_mut().unwrap());
+                flac.save_to_path(&path, WriteOptions::new()).unwrap();
+                (root, path)
+            } else {
+                let (root, path) = copy_ogg_fixture(name);
+                write_ogg_comments_atomic(&path, |comments| {
+                    seed(comments);
+                    Ok(())
+                })
+                .unwrap();
+                (root, path)
+            };
+            write_track_dispatch(&path, &patch).unwrap();
+
+            let comments = stored_vorbis_comments(&path);
+            let values = |key: &str| comments.get_all(key).map(str::to_owned).collect::<Vec<_>>();
+            let none: [&str; 0] = [];
+            assert_eq!(values("GENRE"), ["Pop", "Rock"], "{name}");
+            assert_eq!(values("COMMENT"), none, "{name}");
+            assert_eq!(values("ALBUMARTIST"), ["New Album Artist"], "{name}");
+            assert_eq!(values("ALBUM ARTIST"), none, "{name}");
+            assert_eq!(values("ARTISTS"), ["New Artist"], "{name}");
+            assert_eq!(values("REMIXER"), ["New Remixer"], "{name}");
+            assert_eq!(values("TRACKTOTAL"), none, "{name}");
+            assert_eq!(values("COMPILATION"), none, "{name}");
+            assert_eq!(
+                read_track_metadata(&path).unwrap().genre.as_deref(),
+                Some("Pop; Rock"),
+                "{name}"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Lofty pads the OGG comment packet with zeros up to a page boundary
+    /// (about 8 KB) unless told not to. Every save here rewrites the whole
+    /// file anyway, so the padding saves nothing, while each saved OGG or
+    /// Opus file would grow by kilobytes of zeros. The comment packet ends
+    /// where its comments, and the Vorbis framing bit, end.
+    #[test]
+    fn ogg_writes_leave_no_padding_after_the_comments() {
+        for (name, header_packets, signature, framing) in
+            [("vorbis.ogg", 3, 7, 1), ("opus.opus", 2, 8, 0)]
+        {
+            let (root, path) = copy_ogg_fixture(name);
+            let unpadded = |step: &str| {
+                let bytes = fs::read(&path).unwrap();
+                let (packets, _) = ogg_pager::Packets::read_count(
+                    &mut Cursor::new(bytes.as_slice()),
+                    header_packets,
+                )
+                .unwrap();
+                let packet = packets.get(1).unwrap();
+                let comments = parse_raw_vorbis_comments(&packet[signature..]).unwrap();
+                assert_eq!(
+                    packet.len(),
+                    signature + comments.items_end + framing,
+                    "{name} {step}"
+                );
+            };
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Changed"})).unwrap();
+            write_track_dispatch(&path, &patch).unwrap();
+            unpadded("track write");
+            write_ogg_comments_atomic(&path, |comments| {
+                comments.insert("MOOD".to_string(), "Calm".to_string());
+                Ok(())
+            })
+            .unwrap();
+            unpadded("comment write");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

@@ -395,7 +395,10 @@ fn unreadable_track(path: &Path, size_bytes: u64, title: String) -> TrackData {
     }
 }
 
-fn read_album_track(path: &Path, size_bytes: u64) -> lofty::error::Result<TrackData> {
+fn read_album_track(
+    path: &Path,
+    size_bytes: u64,
+) -> Result<TrackData, lofty::error::FileParseError> {
     use lofty::config::ParseOptions;
     use lofty::file::FileType;
     use lofty::probe::Probe;

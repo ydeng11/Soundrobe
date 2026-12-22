@@ -1116,13 +1116,11 @@ pub(crate) mod files {
         }
     }
     impl lofty::io::Truncate for File {
-        type Error = io::Error;
         fn truncate(&mut self, len: u64) -> io::Result<()> {
             self.set_len(len)
         }
     }
     impl lofty::io::Length for File {
-        type Error = io::Error;
         fn len(&self) -> io::Result<u64> {
             Ok(self.metadata()?.len())
         }
