@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use crate::infra::openrouter::LlmEndpoint;
 use crate::infra::tag_catalog::canonicalize_clear_tags;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -471,19 +472,89 @@ pub fn save_config_in(data_dir: &Path, camel_key: &str, value: &Value) -> std::i
     )
 }
 
+/// Replace config.yaml with `text` in one step, so a reader, a crash or a full
+/// disk leaves the old file or the new one, never part of either.
 fn write_config_file(path: &Path, text: &str) -> std::io::Result<()> {
     replace_file(path, text.as_bytes(), |from, to| fs::rename(from, to))
 }
 
+/// Write `contents` to a temporary file beside the file `path` leads to, flush
+/// it, and `rename` it over that file. A symlink at `path` stays a link and
+/// its target is replaced. The target keeps its permission bits; a new file
+/// is readable by its owner alone, since config.yaml holds API keys. An error
+/// before the rename leaves the old file untouched and removes the temporary
+/// file.
 fn replace_file(
     path: &Path,
     contents: &[u8],
-    _rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let target = follow_links(path)?;
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("not a file path: {}", target.display()),
+        ));
+    };
+    fs::create_dir_all(dir)?;
+    let permissions = match fs::metadata(&target) {
+        // A rename needs write permission on the folder only. Refuse a file
+        // that cannot be written, as writing it in place did.
+        Ok(metadata) => fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map(|_| Some(metadata.permissions()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let temp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
+    let written = (|| {
+        file.write_all(contents)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written.and_then(|()| rename(&temp, &target)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
     }
-    fs::write(path, contents)
+    // Make the rename itself survive a crash.
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// The file `path` names once every symbolic link is followed. It may not
+/// exist yet.
+fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // Linux's limit on links followed in one lookup.
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = fs::read_link(&path)?;
+                path.pop();
+                path.push(link);
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "too many symbolic links: {}",
+        path.display()
+    )))
 }
 
 fn mask(s: &Option<String>) -> Value {
