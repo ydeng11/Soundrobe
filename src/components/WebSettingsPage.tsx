@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { llmEndpointSetting } from "../shared/llm-endpoint";
 
 type WebSettingsState = {
   llmApiKey: string;
@@ -193,16 +194,14 @@ export function WebSettingsPage({
     setError(null);
     setSaveMessage(null);
     try {
-      const endpointSaved = Promise.all([
-        window.api.setConfig("llmProvider", settings.llmProvider || null),
-        window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null),
-      ]).then(() => undefined);
-      const writes: Promise<void>[] = [endpointSaved];
+      const writes: Promise<void>[] = [
+        window.api.setConfig(
+          "llmEndpoint",
+          llmEndpointSetting(settings.llmProvider, settings.llmBaseUrl, settings.llmApiKey),
+        ),
+      ];
       // Redacted values are renderer-safe placeholders. Never send them back
       // to the service, and never send an empty value that would clear a key.
-      if (settings.llmApiKey && !settings.llmApiKey.startsWith("****")) {
-        writes.push(endpointSaved.then(() => window.api.setConfig("llmApiKey", settings.llmApiKey)));
-      }
       for (const [key, value] of [
         ["discogsToken", settings.discogsToken],
         ["acoustidApiKey", settings.acoustidApiKey],

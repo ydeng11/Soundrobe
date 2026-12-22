@@ -15,6 +15,7 @@
  */
 
 import React from "react";
+import { llmEndpointSetting, type LlmEndpointSetting } from "../shared/llm-endpoint";
 
 export interface ProviderDefinition {
   label: string;
@@ -93,17 +94,20 @@ export function buildTagSourceWrites(
     }
   }
   writes.push(["acoustidEnabled", settings.acoustidEnabled]);
-  writes.push(["llmProvider", settings.llmProvider || null]);
   writes.push(["llmModel", settings.llmModel || null]);
-  writes.push(["llmBaseUrl", settings.llmBaseUrl || null]);
-  if (settings.llmApiKey && !isRedacted(settings.llmApiKey)) {
-    writes.push(["llmApiKey", settings.llmApiKey]);
-  }
+  writes.push([
+    "llmEndpoint",
+    llmEndpointSetting(settings.llmProvider, settings.llmBaseUrl, settings.llmApiKey),
+  ]);
   return writes;
 }
 
-function isEndpointKey(key: string): boolean {
-  return key === "llmProvider" || key === "llmBaseUrl";
+/** The settings fields a write saves; it has a change when any of them differs. */
+function writtenFields([key, value]: [string, unknown]): Array<keyof TagSourceSettings> {
+  if (key !== "llmEndpoint") return [key as keyof TagSourceSettings];
+  return "apiKey" in (value as LlmEndpointSetting)
+    ? ["llmProvider", "llmBaseUrl", "llmApiKey"]
+    : ["llmProvider", "llmBaseUrl"];
 }
 
 /**
@@ -172,15 +176,10 @@ export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSource
   };
 
   const loaded = savedSettings !== null;
-  const allWrites = buildTagSourceWrites(settings);
-  const changed = allWrites.filter(([key]) =>
-    settings[key as keyof TagSourceSettings] !== savedSettings?.[key as keyof TagSourceSettings],
+  const writes = buildTagSourceWrites(settings).filter((write) =>
+    writtenFields(write).some((field) => settings[field] !== savedSettings?.[field]),
   );
-  const dirty = loaded && changed.length > 0;
-  const savesKey = changed.some(([key]) => key === "llmApiKey");
-  const writes = allWrites.filter(
-    (write) => changed.includes(write) || (savesKey && isEndpointKey(write[0])),
-  );
+  const dirty = loaded && writes.length > 0;
 
   React.useEffect(() => {
     onDirtyChange?.(dirty);
@@ -194,13 +193,13 @@ export function TagSourcesSection({ api = window.api, onDirtyChange }: TagSource
     setError(null);
     setMessage(null);
     try {
-      for (const [key, value] of writes) {
-        await api.setConfig(key, value);
-        const field = key as keyof TagSourceSettings;
-        setSavedSettings((current) => current && { ...current, [field]: settings[field] });
+      for (const write of writes) {
+        await api.setConfig(...write);
+        const saved = Object.fromEntries(writtenFields(write).map((field) => [field, settings[field]]));
+        setSavedSettings((current) => current && { ...current, ...saved });
       }
       let keyCleared = false;
-      if (changed.some(([key]) => isEndpointKey(key))) {
+      if (writes.some(([key]) => key === "llmEndpoint")) {
         const llmApiKey = settingString(((await api.getConfig()) as Record<string, unknown>).llmApiKey);
         setSettings((current) => ({ ...current, llmApiKey }));
         setSavedSettings((current) => current && { ...current, llmApiKey });

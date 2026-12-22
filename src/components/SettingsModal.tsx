@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import type { TagSuggestion } from "../shared/desktop-api";
+import { llmEndpointSetting } from "../shared/llm-endpoint";
 
 const TABS = ["providers", "metadata", "advanced"] as const;
 type TabId = (typeof TABS)[number];
@@ -152,19 +153,15 @@ export function SettingsModal({
     setSaveError(null);
 
     try {
-      const endpointSaved = Promise.all([
-        window.api.setConfig("llmProvider", settings.llmProvider || null),
-        window.api.setConfig("llmBaseUrl", settings.llmBaseUrl || null),
-      ]).then(() => undefined);
-      const promises: Promise<void>[] = [endpointSaved];
+      const promises: Promise<void>[] = [
+        window.api.setConfig(
+          "llmEndpoint",
+          llmEndpointSetting(settings.llmProvider, settings.llmBaseUrl, settings.llmApiKey),
+        ),
+      ];
       // Secret fields: only save when the value is a real (non-masked) key.
       // The renderer displays a redacted placeholder like "****b7" loaded
       // from getConfig — saving that would overwrite the real key.
-      if (settings.llmApiKey && !settings.llmApiKey.startsWith("****")) {
-        promises.push(
-          endpointSaved.then(() => window.api.setConfig("llmApiKey", settings.llmApiKey)),
-        );
-      }
       if (settings.discogsToken && !settings.discogsToken.startsWith("****")) {
         promises.push(
           window.api.setConfig("discogsToken", settings.discogsToken),
