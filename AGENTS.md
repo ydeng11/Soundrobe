@@ -141,7 +141,7 @@ user-visible changes between releases.
 
 ## Configuration, persistence, and logs
 
-The root `.env.local` is ignored by Git and loaded by `just` for local commands. Use it for development-only process environment variables such as `LLM_API_KEY` and `LLM_MODEL`; never commit it, print its values, or expose them through renderer responses. User-editable application settings are stored in `~/.soundrobe/config.yaml`, with process environment precedence handled by the Rust config state. On startup, the app migrates the legacy `~/.auto-tagger` directory into `.soundrobe` before reading configuration.
+The root `.env.local` is ignored by Git and loaded by `just` for local commands. Use it for development-only process environment variables such as `LLM_API_KEY` and `LLM_MODEL`; never commit it, print its values, or expose them through renderer responses. User-editable application settings are stored in `~/.soundrobe/config.yaml`, with process environment precedence handled by the Rust config state. An AI key is bound to the endpoint it was supplied for: `LLM_API_KEY` from the environment is sent only to the endpoint `LLM_PROVIDER` / `LLM_BASE_URL` name (OpenRouter when both are unset), and a key saved in Settings is bound to the base URL saved with it (`llm_api_key_base_url`) and is sent nowhere else. On startup, the app migrates the legacy `~/.auto-tagger` directory into `.soundrobe` before reading configuration.
 
 Use existing user data in place; do not reset or migrate formats silently:
 
