@@ -21,8 +21,8 @@ React/TypeScript renderer.
 
 Prerequisites:
 
-- Node.js 22 and npm
-- A stable Rust toolchain (Rust 1.85 or newer)
+- Node.js 22 (22.23.4 or newer), 24 (24.22.1 or newer) or 26 (26.12.1 or newer), and npm
+- A stable Rust toolchain (Rust 1.94 or newer)
 - Tauri 2 platform dependencies for your operating system
 - `just`
 

@@ -5,8 +5,8 @@ description = "Audio metadata editor with desktop and headless web runtimes"
 authors = ["Soundrobe Contributors"]
 license = "MIT"
 homepage = "https://github.com/ydeng11/Soundrobe"
-# Lofty 0.24 (the mandated Rust tag-I/O crate) requires Rust 1.85.
-rust-version = "1.89"
+# Tauri 2.13's dialog and fs plugins require Rust 1.94.
+rust-version = "1.94"
 edition = "2021"
 
 [lib]
@@ -29,10 +29,10 @@ path = "src/bin/soundrobe-inventory.rs"
 required-features = ["server"]
 
 [build-dependencies]
-tauri-build = { version = "2.6", features = [], optional = true }
+tauri-build = { version = "2.8", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2.11", features = [], optional = true }
+tauri = { version = "2.13", features = [], optional = true }
 tauri-plugin-dialog = { version = "2.7", optional = true }
 tauri-plugin-clipboard-manager = { version = "2.3", optional = true }
 tauri-plugin-updater = { version = "2.10.1", optional = true }
@@ -75,8 +75,8 @@ tokio-util = { version = "0.7", optional = true }
 futures-util = { version = "0.3", optional = true }
 url = { version = "2", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
-tauri-plugin-wdio = { version = "1", optional = true }
-tauri-plugin-wdio-webdriver = { version = "1", optional = true }
+tauri-plugin-wdio = { version = "2", optional = true }
+tauri-plugin-wdio-webdriver = { version = "2", optional = true }
 html-escape = "0.2"
 dom_query = { version = "0.27", default-features = false }
 jsonschema = { version = "0.33", default-features = false }
