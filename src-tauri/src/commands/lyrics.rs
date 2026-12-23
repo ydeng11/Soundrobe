@@ -837,12 +837,14 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
         return Err("malformed UTF-16 byte length".to_string());
     }
     let units = bytes
-        .chunks_exact(2)
-        .map(|chunk| {
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| {
             if little_endian {
-                u16::from_le_bytes([chunk[0], chunk[1]])
+                u16::from_le_bytes(pair)
             } else {
-                u16::from_be_bytes([chunk[0], chunk[1]])
+                u16::from_be_bytes(pair)
             }
         })
         .collect::<Vec<_>>();
@@ -854,12 +856,14 @@ fn decode_utf32(bytes: &[u8], little_endian: bool) -> Result<String, String> {
         return Err("malformed UTF-32 byte length".to_string());
     }
     bytes
-        .chunks_exact(4)
-        .map(|chunk| {
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| {
             let value = if little_endian {
-                u32::from_le_bytes(chunk.try_into().unwrap())
+                u32::from_le_bytes(chunk)
             } else {
-                u32::from_be_bytes(chunk.try_into().unwrap())
+                u32::from_be_bytes(chunk)
             };
             char::from_u32(value).ok_or_else(|| "malformed UTF-32 scalar value".to_string())
         })
@@ -872,11 +876,15 @@ fn looks_like_utf32(bytes: &[u8]) -> Option<bool> {
     }
     let chunks = bytes.len() / 4;
     let little_score = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|chunk| chunk[2] == 0 && chunk[3] == 0)
         .count();
     let big_score = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|chunk| chunk[0] == 0 && chunk[1] == 0)
         .count();
     let threshold = (chunks * 3).div_ceil(4);

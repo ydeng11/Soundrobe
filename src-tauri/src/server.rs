@@ -8756,6 +8756,13 @@ mod tests {
                 while !flag.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // On macOS the accepted stream inherits the
+                            // listener's non-blocking mode, so a read can run
+                            // before the client has written its request.
+                            stream.set_nonblocking(false).unwrap();
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(5)))
+                                .unwrap();
                             let mut buffer = [0; 8192];
                             let size = stream.read(&mut buffer).unwrap_or(0);
                             let request = String::from_utf8_lossy(&buffer[..size]).into_owned();
@@ -8873,6 +8880,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_stub_answers_a_request_sent_after_it_accepts_the_connection() {
+        // A client connects before it writes its request. If the stub reads
+        // the request too early it answers an empty one with `not_found`, and
+        // the smoke reports a provider outage instead of an answer.
+        use std::io::{Read, Write};
+        let stub = StubProvider::start();
+        let mut client = std::net::TcpStream::connect(stub.base.trim_start_matches("http://"))
+            .expect("stub accepts connections");
+        // Well past the stub's 5 ms accept poll, so the request arrives after
+        // the connection was accepted.
+        std::thread::sleep(Duration::from_millis(200));
+        client
+            .write_all(b"GET /discogs/releases/36441795 HTTP/1.1\r\nHost: stub\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        let read = client.read_to_string(&mut response);
+        assert!(
+            read.is_ok() && response.contains("\"id\": 36441795"),
+            "the stub did not answer the request it was sent: {read:?} {response}"
+        );
+    }
+
+    /// Write a silent mono FLAC lasting `seconds`.
+    fn silent_flac(path: &Path, seconds: f64) {
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=mono",
+                "-t",
+                &format!("{seconds:.6}"),
+            ])
+            .arg(path)
+            .status()
+            .expect("ffmpeg available for synthetic media");
+        assert!(generated.success(), "ffmpeg failed for {}", path.display());
+    }
+
     /// Write one silent FLAC per reviewed fixture track, tagged exactly as the
     /// reviewed album is, and return the album folder. The media is generated so
     /// the smoke never touches real music; the metadata comes from
@@ -8889,24 +8941,7 @@ mod tests {
                 .expect("fixture tracks carry filenames");
             let duration = track.length.expect("fixture tracks carry lengths");
             let path = album.join(format!("{stem}.flac"));
-            let generated = std::process::Command::new("ffmpeg")
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-nostdin",
-                    "-y",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "anullsrc=r=44100:cl=mono",
-                    "-t",
-                    &format!("{duration:.6}"),
-                ])
-                .arg(&path)
-                .status()
-                .expect("ffmpeg available for synthetic media");
-            assert!(generated.success(), "ffmpeg failed for {}", path.display());
+            silent_flac(&path, duration);
 
             let mut patch = TrackPatch::default();
             if let Some(title) = track.title.clone() {
@@ -9008,10 +9043,12 @@ mod tests {
 
         // A release the resolver cannot place at all. It has to come back as an
         // outcome with a reason: a run that reports only successes cannot be
-        // acted on.
+        // acted on. Its file is real media: auto-tag still writes folder
+        // conventions to a release no provider has, and the writer rightly
+        // refuses a corrupt FLAC, which is a different failure.
         let unmatched = root.join("Eminem/2019 - Not In Any Provider");
         fs::create_dir_all(&unmatched).unwrap();
-        fs::write(unmatched.join("01 Untitled.flac"), b"this is not a flac").unwrap();
+        silent_flac(&unmatched.join("01 Untitled.flac"), 1.0);
 
         // A release that vanished between the survey and the run. It is the one
         // outcome a retry must *not* pick up: there is nothing left to tag.
@@ -9046,7 +9083,13 @@ mod tests {
         assert_eq!(tagged.authority.as_deref(), Some("discogs"));
 
         let reviewed = item(&unmatched);
-        assert_eq!(reviewed.status, ReleaseHealth::NeedsReview);
+        assert_eq!(reviewed.status, ReleaseHealth::NeedsReview, "{reviewed:?}");
+        assert_ne!(
+            reviewed.reason.as_deref(),
+            Some("provider_unavailable"),
+            "the stub answers every request, so this release needs review for its match, \
+             not for an outage: {reviewed:?}"
+        );
         assert!(
             reviewed
                 .reason

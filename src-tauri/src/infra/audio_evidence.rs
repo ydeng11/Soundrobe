@@ -1207,8 +1207,10 @@ impl Pcm {
         }
         if format == "f32le"
             && bytes
-                .chunks_exact(4)
-                .any(|b| !f32::from_le_bytes(b.try_into().unwrap()).is_finite())
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|&b| !f32::from_le_bytes(b).is_finite())
         {
             return Err("nonfinite native PCM".into());
         }
@@ -1234,8 +1236,10 @@ impl Pcm {
         let bytes = &self.bytes[frame * self.frame_bytes..(frame + 1) * self.frame_bytes];
         if self.format == "f32le" {
             bytes
-                .chunks_exact(4)
-                .all(|b| f32::from_le_bytes(b.try_into().unwrap()) == 0.0)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&b| f32::from_le_bytes(b) == 0.0)
         } else {
             bytes.iter().all(|b| *b == 0)
         }

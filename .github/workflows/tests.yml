@@ -12,9 +12,14 @@ permissions:
 jobs:
   unit:
     name: Unit, type, and build checks
-    runs-on: ubuntu-22.04
+    # `npm test` runs the desktop Rust suite too, so this job uses the Rust
+    # job's runner and packages (flac 1.4, fpcalc).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The evaluation replay tests read provider sources at pinned commits.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -22,7 +27,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg flac
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg flac libchromaprint-tools
       - name: Install app dependencies
         run: npm ci
       - name: Run unit and type tests

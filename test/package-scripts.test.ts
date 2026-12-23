@@ -20,11 +20,11 @@ interface WorkflowStep {
   uses?: string;
   run?: string;
   env?: Record<string, string>;
-  with?: Record<string, string | boolean>;
+  with?: Record<string, string | number | boolean>;
 }
 
 interface ReleaseWorkflow {
-  jobs: Record<string, { if?: string; steps: WorkflowStep[] }>;
+  jobs: Record<string, { if?: string; "runs-on"?: string; steps: WorkflowStep[] }>;
 }
 
 function namedStep(workflow: ReleaseWorkflow, job: string, name: string): WorkflowStep {
@@ -208,6 +208,18 @@ describe("package scripts", () => {
     expect(scripts["test:native-node"]).toBeUndefined();
   });
 
+  it("checks out the history that the evaluation tests read", () => {
+    // test_paired_cli.cjs compares provider sources at two pinned commits, which
+    // a depth-1 checkout does not contain.
+    const workflow: ReleaseWorkflow = parse(
+      readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8"),
+    );
+    const checkout = workflow.jobs.unit.steps.find((step) =>
+      step.uses?.startsWith("actions/checkout@"),
+    );
+    expect(checkout?.with?.["fetch-depth"], "unit checkout depth").toBe(0);
+  });
+
   it("gates the headless server runtime, not only the desktop feature", () => {
     // The server runtime is behind a mutually exclusive feature, so the desktop
     // gate never compiles it: 466 tests lived outside every check. A guardrail
@@ -251,6 +263,16 @@ describe("package scripts", () => {
       expect(dependencies.run, `${job} media encoder`).toMatch(/\bffmpeg\b/);
       expect(dependencies.run, `${job} independent FLAC decoder`).toMatch(/\bflac\b/);
     }
+    // `npm test` in the unit job runs the desktop Rust suite too, so it needs
+    // the Rust job's runner and tools: 22.04's flac 1.3 passes a FLAC with
+    // trailing junk that the staging checks must reject, and the
+    // version-competition test needs fpcalc. Kept by hand, the two drifted.
+    expect(workflowJobs.jobs.unit["runs-on"], "unit runner").toBe(
+      workflowJobs.jobs["rust-tests"]["runs-on"],
+    );
+    expect(namedStep(workflowJobs, "unit", "Install Linux dependencies").run).toBe(
+      namedStep(workflowJobs, "rust-tests", "Install Linux dependencies").run,
+    );
   });
 
   it("loads the local dotenv file for the credentialed OpenRouter release gate", () => {
