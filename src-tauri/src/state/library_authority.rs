@@ -361,7 +361,7 @@ fn same_marker_at(root: &File, file: &File) -> Result<(), AuthorityError> {
 }
 
 #[cfg(unix)]
-fn nomination_guard(root: &Path) -> Result<File, AuthorityError> {
+fn nomination_guard(root: &Path) -> Result<NominationGuard, AuthorityError> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     let device = fs::metadata(root)?.dev();
@@ -391,6 +391,7 @@ fn nomination_guard(root: &Path) -> Result<File, AuthorityError> {
             });
         }
     }
+    let lock = NominationGuard(lock);
     for ancestor in root.ancestors() {
         if fs::metadata(ancestor)?.dev() != device {
             break;
@@ -510,18 +511,31 @@ pub fn acquire(_root: &Path, _owner: uuid::Uuid) -> Result<AuthorityLease, Autho
 #[cfg(unix)]
 impl Drop for AuthorityLease {
     fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // Closing alone can leave the flock alive in a child between fork and
-        // exec. The last in-process owner releases it before closing the file.
-        loop {
-            if unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) } == 0 {
-                break;
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                tracing::warn!(%error, "Could not explicitly release library authority");
-                break;
-            }
+        unlock(&self.file);
+    }
+}
+
+/// The held lock on a volume's topmost directory, which serializes nominations.
+#[cfg(unix)]
+struct NominationGuard(File);
+
+#[cfg(unix)]
+impl Drop for NominationGuard {
+    fn drop(&mut self) {
+        unlock(&self.0);
+    }
+}
+
+/// Closing alone can leave the flock alive in a child between fork and exec.
+/// The last in-process owner releases it before closing the file.
+#[cfg(unix)]
+fn unlock(file: &File) {
+    use std::os::fd::AsRawFd;
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            tracing::warn!(%error, "Could not explicitly release library authority");
+            break;
         }
     }
 }
@@ -640,6 +654,45 @@ mod tests {
 
     use super::*;
     use std::fs;
+
+    #[test]
+    #[cfg(unix)]
+    fn finished_nomination_frees_its_lock_while_a_forked_child_still_holds_its_descriptor() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::CommandExt;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let (mut parent_gate, child_gate) = UnixStream::pair().unwrap();
+        // Any thread that spawns with pre_exec forks first, and the child holds a
+        // copy of every open descriptor until it execs. Keep one child there.
+        let guard = nomination_guard(&root).unwrap();
+        let gate = child_gate.as_raw_fd();
+        let mut command = std::process::Command::new("/usr/bin/true");
+        unsafe {
+            command.pre_exec(move || {
+                let mut release = 0_u8;
+                libc::write(gate, [1_u8].as_ptr().cast(), 1);
+                libc::read(gate, (&raw mut release).cast(), 1);
+                Ok(())
+            });
+        }
+        let spawner = std::thread::spawn(move || command.spawn().unwrap().wait());
+        let mut forked = [0_u8];
+        parent_gate.read_exact(&mut forked).unwrap();
+        drop(guard);
+        let next = nominate(&root, uuid::Uuid::new_v4());
+        parent_gate.write_all(&[1]).unwrap();
+        assert!(spawner.join().unwrap().unwrap().success());
+        assert!(
+            next.is_ok(),
+            "a finished nomination must release the volume itself; otherwise the next one \
+             on that volume is refused as busy until an unrelated child execs: {next:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     #[cfg(unix)]
