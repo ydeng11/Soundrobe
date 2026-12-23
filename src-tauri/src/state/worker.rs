@@ -1,10 +1,10 @@
 use crate::commands::auto_tag_layout::LayoutFinding;
+use crate::infra::hash::Sha256;
 #[cfg(all(test, unix))]
 use crate::infra::mock_run_authority::storage::files as fs;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use crate::infra::hash::Sha256;
 #[cfg(not(all(test, unix)))]
 use std::fs;
 use std::collections::{HashMap, HashSet};

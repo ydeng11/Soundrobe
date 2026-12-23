@@ -1,13 +1,13 @@
 //! Bounded catalog discovery. Does not publish proof or call a writer.
 
 use super::auto_tag::RecordingSource;
+use crate::infra::hash::Sha256;
 use crate::state::{
     providers::{MusicBrainzClient, ProviderRetryContext, ProviderRetryMetrics, ProviderState},
     sqlite::CacheState,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use crate::infra::hash::Sha256;
 use std::{
     collections::BTreeSet,
     fs,
@@ -315,8 +315,8 @@ pub async fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use crate::infra::hash::Sha256;
+    use serde_json::json;
     use std::{
         fs,
         io::{Read, Write},

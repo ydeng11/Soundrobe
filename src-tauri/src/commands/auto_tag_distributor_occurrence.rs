@@ -973,8 +973,8 @@ async fn same_cover_programs_receipted(
     Ok((programs, receipts))
 }
 
-fn retain_program_artwork(remote: &[u8], status: u16, url: &str, local: &[u8], cache: &crate::state::sqlite::CacheState) -> Result<Value, String> {
     use crate::infra::hash::Sha256;
+fn retain_program_artwork(remote: &[u8], status: u16, url: &str, local: &[u8], cache: &crate::state::sqlite::CacheState) -> Result<Value, String> {
     use base64::Engine;
     let digest = format!("{:x}", Sha256::digest(remote));
     let key=super::super::source_cache_identity(url,&digest);

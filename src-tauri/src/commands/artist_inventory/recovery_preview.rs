@@ -2,9 +2,9 @@
 
 use super::{is_audio_file, RecordingSource};
 use crate::commands::tracks::read_track_metadata_without_lyrics;
+use crate::infra::hash::Sha256;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::infra::hash::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

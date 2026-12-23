@@ -2,8 +2,8 @@
 //! No lookup, transliteration, edition inference or display-title replacement.
 
 use super::providers::ProviderAlbum;
-use serde::{Deserialize, Serialize};
 use crate::infra::hash::Sha256;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 const CATALOG: &str = include_str!("../../../data/provider-title-aliases.json");

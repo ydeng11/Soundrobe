@@ -6,8 +6,8 @@ use crate::commands::auto_tag::{
     validated_recording_credit, RecordingSource,
 };
 use crate::commands::tracks::TrackData;
-use reqwest::{Client, Url};
 use crate::infra::hash::Sha256;
+use reqwest::{Client, Url};
 use tokio::time::{sleep, Instant};
 
 const PROGRAM_LIMIT: usize = 2;

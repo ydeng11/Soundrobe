@@ -1,8 +1,8 @@
 //! Offline, exact PCM observations. Never supplies a tagging decision.
+use crate::infra::hash::Sha256;
 use md5::{Digest, Md5};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use crate::infra::hash::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, Metadata},

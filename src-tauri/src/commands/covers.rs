@@ -3,6 +3,7 @@
 
 use crate::commands::tracks::read_track_metadata;
 use crate::error::ApiError;
+use crate::infra::hash::Sha256;
 use crate::state::config::ConfigState;
 use crate::state::providers::{ProviderState, RemoteArtworkClient, RemoteImage};
 use crate::state::write_queue::WriteQueue;
@@ -13,7 +14,6 @@ use lofty::config::ParseOptions;
 use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
 use serde::Serialize;
-use crate::infra::hash::Sha256;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -4111,8 +4111,8 @@ mod tests {
     #[ignore = "registry-only calibration; run exactly alone with SOUNDROBE_STORAGE_CALIBRATION_ONLY=1"]
     fn calibrate_current_journal_with_retained_binding_size() {
         use super::super::{Command, Journal, Stage};
-        use serde_json::{json, Value};
         use crate::infra::hash::Sha256;
+        use serde_json::{json, Value};
         assert_eq!(
             std::env::var("SOUNDROBE_STORAGE_CALIBRATION_ONLY").as_deref(),
             Ok("1")

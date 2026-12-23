@@ -16,8 +16,8 @@ use super::audio_match::{cached, fingerprint_all, same_recording, version_marker
 use super::pipeline::list_files;
 use super::plan::{Quality, Release};
 use super::{io_err, is_audio, Result};
-use lofty::file::AudioFile;
 use crate::infra::hash::Sha256;
+use lofty::file::AudioFile;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;

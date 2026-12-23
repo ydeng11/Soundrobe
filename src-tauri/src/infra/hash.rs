@@ -4,7 +4,7 @@
 use sha2::Digest as _;
 use std::{fmt, ops::Deref};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Sha256(sha2::Sha256);
 
 pub struct Sha256Digest([u8; 32]);

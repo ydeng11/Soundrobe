@@ -4,6 +4,7 @@ use super::{
     tracks::{read_album, read_track_metadata, try_read_extra_tags},
 };
 use crate::error::ApiError;
+use crate::infra::hash::Sha256;
 use crate::state::worker::{FieldReviewObligation, WorkerStore};
 #[cfg(any(feature = "desktop", test))]
 use crate::state::write_queue::WriteQueue;
@@ -12,7 +13,6 @@ use base64::Engine;
 use lofty::file::TaggedFileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::infra::hash::Sha256;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,

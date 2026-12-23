@@ -1,8 +1,8 @@
 //! Auto-tag candidate contracts and, once complete, task orchestration.
 
+use crate::infra::hash::Sha256;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use crate::infra::hash::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
