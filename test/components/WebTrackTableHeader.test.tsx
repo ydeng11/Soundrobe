@@ -205,8 +205,14 @@ describe("column widths", () => {
   it("renders an overridden column as fixed pixels and the rest as shares", () => {
     setup({ ...widthProps({ title: 200 }) });
     expect(colOf("title").style.width).toBe("200px");
-    // The rest share what is left after the 200px column, so they still fill the pane.
-    expect(colOf("genres").style.width).toContain("100% - 200px");
+    // The rest share what is left after the 200px column, so they still fill the pane:
+    // together they come to exactly 100% - 200px. The DOM reports each one simplified.
+    const shares = ["fileName", "artists", "genres"].map((key) => {
+      const match = colOf(key).style.width.match(/^calc\(([\d.]+)% - ([\d.]+)px\)$/);
+      return { percent: Number(match?.[1]), px: Number(match?.[2]) };
+    });
+    expect(shares.reduce((sum, share) => sum + share.percent, 0)).toBeCloseTo(100, 2);
+    expect(shares.reduce((sum, share) => sum + share.px, 0)).toBeCloseTo(200, 2);
   });
 
   it("grows the table's minimum width by the override", () => {
