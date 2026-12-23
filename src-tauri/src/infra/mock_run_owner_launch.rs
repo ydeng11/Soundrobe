@@ -876,7 +876,7 @@ fn verify_sources(
     plan_file: &Path,
     credential: &Value,
 ) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

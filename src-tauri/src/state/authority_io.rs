@@ -213,7 +213,7 @@ impl PrivateStage {
         after_begin();
         let prepared = (|| -> io::Result<PublishTemporary> {
             let target = &self.source.target;
-            use sha2::{Digest, Sha256};
+            use crate::infra::hash::Sha256;
             let mut key = Sha256::new();
             key.update((run_id.len() as u64).to_be_bytes());
             key.update(run_id.as_bytes());
@@ -751,7 +751,7 @@ impl io::Read for AuthorizedFile {
 
 #[cfg(unix)]
 fn digest_file(file: &File) -> io::Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     use std::os::unix::fs::FileExt;
     let mut hash = Sha256::new();
     let mut offset = 0u64;

@@ -1,8 +1,8 @@
 //! Derive field estimates from verified remix uploads and archived one-track releases.
 use super::*;
+use crate::infra::hash::Sha256;
 use dom_query::Document;
 use reqwest::Url;
-use sha2::{Digest, Sha256};
 use std::future::Future;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 

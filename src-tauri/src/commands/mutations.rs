@@ -19,12 +19,13 @@ use lofty::file::AudioFile;
 use lofty::flac::FlacFile;
 use lofty::id3::v2::{
     BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
-    TextInformationFrame, TimestampFormat, UnsynchronizedTextFrame,
+    TextInformationFrame, TimestampFormat, TimestampFrame, UnsynchronizedTextFrame,
 };
 use lofty::iff::wav::WavFile;
 use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OggPictureStorage, OpusFile, VorbisFile};
+use lofty::tag::items::Timestamp;
 use lofty::tag::{Accessor, ItemValue, TagExt};
 use lofty::TextEncoding;
 use memchr::memmem::Finder;
@@ -1038,7 +1039,7 @@ pub(crate) async fn write_track_queued_guarded<T: Send + 'static, G: Send + 'sta
 /// Fingerprint the same encoded payload boundaries validated by the atomic
 /// writers. Packet framing is independent of Ogg page/lacing layout.
 pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     let mut bytes = fs::read(path)?;
     let extension = validated_track_extension(path)?;
     // Use exactly the atomic writer's supported source preparation. Whole-file
@@ -2849,7 +2850,7 @@ fn write_id3_tag_atomic(
             .unwrap_or_default()
     };
     edit(&mut tag)?;
-    let use_id3v23 = tag_has_lyrics(&tag);
+    let use_id3v23 = tag_has_lyrics(&tag) && id3v23_holds_date(&tag);
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
     normalize_user_url_encodings(&mut tag, use_id3v23)?;
     let original_wav_ranges = if wav {
@@ -3273,6 +3274,7 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     for row in &PLURAL_TAGS {
         preserve_omitted_list_from_tag(&mut tag, row.txxx, (row.patch)(patch));
     }
+    apply_year(&mut tag, &patch.year)?;
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
     normalize_user_url_encodings(&mut tag, use_id3v23)?;
@@ -3530,6 +3532,7 @@ fn try_id3v2_inplace_update(
     for row in &PLURAL_TAGS {
         preserve_omitted_list(tag, path, row.txxx, (row.patch)(patch));
     }
+    apply_year(tag, &patch.year)?;
     let use_id3v23 = should_use_id3v23(tag, patch);
     apply_patch(tag, patch, use_id3v23)?;
 
@@ -3609,6 +3612,7 @@ pub fn write_mp3_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
     for row in &PLURAL_TAGS {
         preserve_omitted_list(&mut tag, path, row.txxx, (row.patch)(patch));
     }
+    apply_year(&mut tag, &patch.year)?;
     let use_id3v23 = should_use_id3v23(&tag, patch);
     apply_patch(&mut tag, patch, use_id3v23)?;
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
@@ -3785,7 +3789,20 @@ fn read_id3v2(path: &Path) -> Result<Id3v2Tag, ApiError> {
 /// read back. An empty description has no encoding-dependent content, so use
 /// UTF-8 while preserving the picture, frame flags, and all non-picture frames.
 fn should_use_id3v23(tag: &Id3v2Tag, patch: &TrackPatch) -> bool {
-    !patch.lyrics.is_omitted() || tag_has_lyrics(tag)
+    // Callers apply the date first, so `tag` holds the one this save writes.
+    (!patch.lyrics.is_omitted() || tag_has_lyrics(tag)) && id3v23_holds_date(tag)
+}
+
+/// ID3v2.3 splits a date into a four-digit TYER, a day and month in TDAT, and
+/// an hour and minute in TIME. Lofty drops whatever does not fit, such as a
+/// month without a day.
+fn id3v23_holds_date(tag: &Id3v2Tag) -> bool {
+    tag.date().is_none_or(|date| {
+        date.year >= 1000
+            && date.month.is_some() == date.day.is_some()
+            && date.hour.is_some() == date.minute.is_some()
+            && date.second.is_none()
+    })
 }
 
 fn tag_has_lyrics(tag: &Id3v2Tag) -> bool {
@@ -3889,7 +3906,7 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
     apply_ape_text(tag, "TITLE", &patch.title)?;
     apply_ape_text(tag, "ALBUM", &patch.album)?;
     apply_ape_text(tag, "ALBUM ARTIST", &patch.album_artist)?;
-    apply_ape_text(tag, "DATE", &patch.year)?;
+    apply_ape_date(tag, &patch.year)?;
     apply_ape_genre(tag, &patch.genre)?;
     apply_ape_text(tag, "COMPOSER", &patch.composer)?;
     apply_ape_text(tag, "COMMENT", &patch.comment)?;
@@ -3956,6 +3973,18 @@ fn apply_ape_text(tag: &mut ApeTag, key: &str, patch: &Patch<String>) -> Result<
         )?),
     }
     Ok(())
+}
+
+/// APE's own key for the date is Year, and TagLib reads a leftover one as one
+/// more date. A file that already holds the saved date keeps its key.
+fn apply_ape_date(tag: &mut ApeTag, patch: &Patch<String>) -> Result<(), ApiError> {
+    let stored = tag.get("DATE").or_else(|| tag.get("YEAR"));
+    let stored = stored.and_then(|item| item.value().text());
+    if patch.is_omitted() || matches!(patch, Patch::Value(date) if stored == Some(date)) {
+        return Ok(());
+    }
+    tag.remove("YEAR");
+    apply_ape_text(tag, "DATE", patch)
 }
 
 /// Genres are written one per entry; APE keeps multiple values NUL-separated
@@ -4310,7 +4339,7 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::tag::VorbisComments, patch: &TrackPa
         }
     }
     apply_vorbis_album_artists(tag, patch);
-    apply_vorbis_string(tag, "DATE", &patch.year);
+    apply_vorbis_date(tag, &patch.year);
     let track_patches = [&patch.track_number, &patch.track_total];
     split_vorbis_number_pair(tag, "TRACKNUMBER", "TRACKTOTAL", track_patches);
     let disc_patches = [&patch.disc_number, &patch.disc_total];
@@ -4330,6 +4359,22 @@ fn apply_vorbis_patch(tag: &mut lofty::ogg::tag::VorbisComments, patch: &TrackPa
     apply_vorbis_provider(tag, "MUSICBRAINZ_ARTISTID", &patch.musicbrainz_artist_id);
     apply_vorbis_provider(tag, "DISCOGS_ARTIST_ID", &patch.discogs_artist_id);
     apply_vorbis_provider(tag, "DISCOGS_RELEASE_ID", &patch.discogs_release_id);
+}
+
+/// Other taggers store the date as YEAR, which readers fall back to. A file
+/// that already holds the saved date keeps its key.
+fn apply_vorbis_date(tag: &mut lofty::ogg::tag::VorbisComments, patch: &Patch<String>) {
+    let key = if tag.get("DATE").is_some() {
+        "DATE"
+    } else {
+        "YEAR"
+    };
+    let holds = |date: &String| tag.get_all(key).eq([date.as_str()]);
+    if patch.is_omitted() || matches!(patch, Patch::Value(date) if holds(date)) {
+        return;
+    }
+    remove_vorbis_field(tag, "YEAR");
+    apply_vorbis_string(tag, "DATE", patch);
 }
 
 fn apply_vorbis_genre(tag: &mut lofty::ogg::tag::VorbisComments, patch: &Patch<String>) {
@@ -4516,7 +4561,6 @@ fn apply_patch(tag: &mut Id3v2Tag, patch: &TrackPatch, use_id3v23: bool) -> Resu
             tag.remove_user_text(desc);
         }
     }
-    apply_year(tag, &patch.year, use_id3v23);
     apply_text_frame(tag, "TCOM", &patch.composer);
     apply_genre_frame(tag, &patch.genre, use_id3v23);
     match &patch.comment {
@@ -4575,42 +4619,43 @@ fn frame_id(id: &'static str) -> FrameId<'static> {
     FrameId::Valid(Cow::Borrowed(id))
 }
 
-/// ID3v2.3 has no TDRC: it defines TYER as the four-digit year and TDAT as the
-/// day and month (DDMM), so a full date is split between them. Other text
-/// stays one TYER value, since no ID3v2.3 frame holds it whole. TIME goes
-/// with the rest: readers join it to whatever date the file holds.
-fn apply_year(tag: &mut Id3v2Tag, patch: &Patch<String>, use_id3v23: bool) {
-    if matches!(patch, Patch::Omitted) {
-        return;
+/// Set the recording date, which Lofty stores as TDRC and splits into TYER and
+/// TDAT for ID3v2.3. TIME and TRDA (free text about the recording dates) go
+/// with the date they describe.
+fn apply_year(tag: &mut Id3v2Tag, patch: &Patch<String>) -> Result<(), ApiError> {
+    let date = match patch {
+        Patch::Omitted => return Ok(()),
+        Patch::Value(value) if !value.trim().is_empty() => Some(id3_date(value)?),
+        _ => None,
+    };
+    if date.is_some() && tag.date() == date {
+        return Ok(());
     }
-    for id in ["TYER", "TDAT", "TIME", "TDRC"] {
+    for id in ["TYER", "TDAT", "TIME", "TRDA", "TDRC"] {
         drop(tag.remove(&frame_id(id)));
     }
-    if let Patch::Value(value) = patch {
-        let frames = match id3v23_year_and_day_month(value) {
-            Some((year, day_month)) if use_id3v23 => {
-                vec![("TYER", year.to_string()), ("TDAT", day_month)]
-            }
-            _ => vec![(if use_id3v23 { "TYER" } else { "TDRC" }, value.clone())],
-        };
-        for (id, text) in frames {
-            tag.insert(Frame::Text(TextInformationFrame::new(
-                frame_id(id),
-                TextEncoding::UTF8,
-                text,
-            )));
-        }
+    if let Some(date) = date {
+        tag.insert(Frame::Timestamp(id3_date_frame(date)));
     }
+    Ok(())
 }
 
-/// "YYYY-MM-DD" as ID3v2.3's TYER ("YYYY") and TDAT ("DDMM").
-fn id3v23_year_and_day_month(value: &str) -> Option<(&str, String)> {
-    let [year, month, day] = <[&str; 3]>::try_from(value.split('-').collect::<Vec<_>>()).ok()?;
-    let digits = |part: &str, len| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
-    let at_most = |part: &str, max| part.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n));
-    let valid = digits(year, 4) && digits(month, 2) && digits(day, 2);
-    let valid = valid && at_most(month, 12) && at_most(day, 31);
-    valid.then(|| (year, format!("{day}{month}")))
+/// Lofty reads past text it does not understand, and refuses to save a tag that
+/// holds a month 13, so only a date it writes back as given is accepted.
+fn id3_date(value: &str) -> Result<Timestamp, ApiError> {
+    let value = value.trim();
+    let date = value.parse::<Timestamp>().ok();
+    date.filter(|date| date.to_string() == value)
+        .filter(|date| id3_date_frame(*date).as_bytes(WriteOptions::new()).is_ok())
+        .ok_or_else(|| {
+            ApiError::UnsupportedFormat(format!(
+                "\"{value}\" cannot be saved as the date of an MP3 or WAV file; use YYYY, YYYY-MM or YYYY-MM-DD"
+            ))
+        })
+}
+
+fn id3_date_frame(date: Timestamp) -> TimestampFrame<'static> {
+    TimestampFrame::new(frame_id("TDRC"), TextEncoding::UTF8, date)
 }
 
 fn apply_text_frame(tag: &mut Id3v2Tag, id: &'static str, patch: &Patch<String>) {
@@ -6909,7 +6954,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires bounded copied-media manifest and fresh output directory"]
     async fn quality_closure_txxx_order_through_shared_queue() {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         fn frames(bytes: &[u8]) -> Vec<Vec<u8>> {
             assert_eq!(&bytes[..3], b"ID3");
             assert!(matches!(bytes[3], 3 | 4));
@@ -11870,5 +11915,266 @@ mod tests {
             Some("Pop; Rock")
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The recording date as the file itself stores it. The app's year is only
+    /// its first four characters.
+    fn stored_date(path: &Path) -> Option<String> {
+        use crate::commands::tracks::ape_text_values;
+        if path.extension().is_some_and(|extension| extension == "ape") {
+            return ape_text_values(path, "DATE").into_iter().next();
+        }
+        lofty::read_from_path(path)
+            .unwrap()
+            .tags()
+            .iter()
+            .find_map(|tag| tag.get_string(lofty::tag::ItemKey::RecordingDate))
+            .map(str::to_owned)
+    }
+
+    fn save(path: &Path, patch: serde_json::Value) -> TrackWriteOutcome {
+        write_track_dispatch(path, &serde_json::from_value(patch).unwrap()).unwrap()
+    }
+
+    /// The app shows the year alone, so "1999" and "1999-03-02" look the same
+    /// to it. A save that adds or removes the month and day must still reach
+    /// the file, in every format, and saving the same date again must not.
+    #[test]
+    fn date_saves_that_keep_the_year_still_reach_the_file() {
+        let flac_with_picture = || {
+            let (root, path, _) = copy_flac_with_front_cover("track.flac");
+            (root, path)
+        };
+        let corpus = |name: &str| copy_to_temp(&media_fixture(name), name);
+        for (label, (root, path), lyrics) in [
+            ("mp3", copy_valid_mpeg_fixture(), false),
+            ("mp3 with lyrics", copy_valid_mpeg_fixture(), true),
+            ("wav", corpus("minimal.wav"), false),
+            ("wav with lyrics", corpus("minimal.wav"), true),
+            ("flac", copy_flac_fixture(), false),
+            ("flac with a picture", flac_with_picture(), false),
+            ("ogg", copy_ogg_fixture("vorbis.ogg"), false),
+            ("opus", copy_ogg_fixture("opus.opus"), false),
+            ("m4a", corpus("minimal.m4a"), false),
+            ("mp4", corpus("minimal.mp4"), false),
+            ("ape", corpus("ape-id3v1-fallback.ape"), false),
+        ] {
+            if lyrics {
+                save(&path, serde_json::json!({"lyrics": "la la"}));
+            }
+            save(&path, serde_json::json!({"year": "1999"}));
+            let payload = track_payload_digest(&path).unwrap();
+            for date in ["1999-03-02", "1999"] {
+                let patch = serde_json::json!({"year": date});
+                assert_eq!(
+                    save(&path, patch.clone()),
+                    TrackWriteOutcome::Replaced,
+                    "{label} {date}"
+                );
+                assert_eq!(stored_date(&path).as_deref(), Some(date), "{label}");
+                let saved = fs::read(&path).unwrap();
+                assert_eq!(save(&path, patch), TrackWriteOutcome::Skipped, "{label}");
+                assert_eq!(fs::read(&path).unwrap(), saved, "{label}");
+            }
+            assert_eq!(track_payload_digest(&path).unwrap(), payload, "{label}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// ID3v2.3 has no frame for a month without a day, and its TYER must be
+    /// four digits. Saves with lyrics prefer ID3v2.3, so a file with such a
+    /// date stays on ID3v2.4, whether the month comes from this save or was
+    /// already there; a date ID3v2.3 can hold moves it back.
+    #[test]
+    fn a_month_without_a_day_keeps_the_file_on_id3v24() {
+        for name in ["track.mp3", "minimal.wav"] {
+            let (root, path) = if name == "track.mp3" {
+                copy_valid_mpeg_fixture()
+            } else {
+                copy_to_temp(&media_fixture(name), name)
+            };
+            let version = || {
+                let bytes = fs::read(&path).unwrap();
+                // A WAV names the chunk "ID3 " just before the tag's own header.
+                let header = Finder::new(b"ID3").find_iter(&bytes).last().unwrap();
+                bytes[header + 3]
+            };
+            save(
+                &path,
+                serde_json::json!({"lyrics": "la la", "year": "1999"}),
+            );
+            assert_eq!(version(), 3, "{name}");
+
+            let month = serde_json::json!({"year": "1999-03"});
+            assert_eq!(save(&path, month.clone()), TrackWriteOutcome::Replaced);
+            assert_eq!(stored_date(&path).as_deref(), Some("1999-03"), "{name}");
+            assert_eq!(version(), 4, "{name}");
+            assert_eq!(save(&path, month), TrackWriteOutcome::Skipped, "{name}");
+
+            for unrelated in [
+                serde_json::json!({"title": "Other"}),
+                serde_json::json!({"lyrics": "new words"}),
+            ] {
+                save(&path, unrelated);
+                assert_eq!(stored_date(&path).as_deref(), Some("1999-03"), "{name}");
+            }
+            let updates = [ExtraTagUpdate {
+                key: "MOOD".to_string(),
+                value: "Calm".to_string(),
+            }];
+            write_extra_tags_dispatch(&path, &updates).unwrap();
+            assert_eq!(stored_date(&path).as_deref(), Some("1999-03"), "{name}");
+            let lyrics = read_track_metadata(&path).unwrap().lyrics.unwrap();
+            assert_eq!(lyrics.plain_lyrics, "new words", "{name}");
+
+            save(&path, serde_json::json!({"year": "2001-05-06"}));
+            assert_eq!(stored_date(&path).as_deref(), Some("2001-05-06"), "{name}");
+            assert_eq!(version(), 3, "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// An ID3 date frame holds a timestamp. Saving month 13 there reported
+    /// success, but the year vanished and later saves of the file failed. The
+    /// refusal must name the text, so the user knows what to correct.
+    #[test]
+    fn id3_saves_refuse_a_date_the_tag_cannot_hold() {
+        for (root, path) in [
+            copy_valid_mpeg_fixture(),
+            copy_to_temp(&media_fixture("minimal.wav"), "track.wav"),
+        ] {
+            for lyrics in [serde_json::Value::Null, "la la".into()] {
+                save(&path, serde_json::json!({"lyrics": lyrics, "year": "1999"}));
+                let before = fs::read(&path).unwrap();
+                for text in ["1999-13-45", "1999-3-2", "0", "circa 1999"] {
+                    let patch = serde_json::from_value(serde_json::json!({"year": text})).unwrap();
+                    let error = write_track_dispatch(&path, &patch).unwrap_err();
+                    assert!(matches!(error, ApiError::UnsupportedFormat(_)), "{error}");
+                    assert!(error.to_string().contains(text), "{error}");
+                    assert_eq!(fs::read(&path).unwrap(), before, "{text}");
+                }
+            }
+            save(&path, serde_json::json!({"year": ""}));
+            assert_eq!(stored_date(&path), None);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// ID3v2.3 TRDA is free text about the recording dates ("4th-7th June").
+    /// It describes the date it was saved with, so a new date drops it with
+    /// TDAT and TIME, and a save that leaves the date alone keeps it.
+    #[test]
+    fn id3_date_changes_drop_the_old_recording_dates_text() {
+        for with_lyrics in [false, true] {
+            let (root, path) = copy_valid_mpeg_fixture();
+            let mut tag = read_id3v2(&path).unwrap();
+            for (id, text) in [
+                ("TYER", "1999"),
+                ("TDAT", "0203"),
+                ("TRDA", "2nd-4th March"),
+            ] {
+                tag.insert(Frame::Text(TextInformationFrame::new(
+                    frame_id(id),
+                    TextEncoding::Latin1,
+                    text.to_string(),
+                )));
+            }
+            tag.insert_user_text("CUSTOM".to_string(), "keep".to_string());
+            tag.save_to_path(&path, WriteOptions::new().use_id3v23(true))
+                .unwrap();
+            if with_lyrics {
+                save(&path, serde_json::json!({"lyrics": "la la"}));
+            }
+            let recording_dates = || {
+                let tag = read_id3v2(&path).unwrap();
+                assert_eq!(tag.get_user_text("CUSTOM"), Some("keep"));
+                tag.get_text(&frame_id("TRDA")).map(str::to_owned)
+            };
+            save(
+                &path,
+                serde_json::json!({"title": "Other", "year": "1999-03-02"}),
+            );
+            assert_eq!(recording_dates().as_deref(), Some("2nd-4th March"));
+            let before = fs::read(&path).unwrap();
+            assert_eq!(
+                save(&path, serde_json::json!({"year": "1999-03-02"})),
+                TrackWriteOutcome::Skipped
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+
+            save(&path, serde_json::json!({"year": "2001-05-06"}));
+            assert_eq!(recording_dates(), None);
+            assert_eq!(stored_date(&path).as_deref(), Some("2001-05-06"));
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Other taggers store the date as YEAR (it is APE's own key for it), and
+    /// TagLib reads an APE YEAR item as one more date. A new date must replace
+    /// it, and clearing the date must not bring it back; the same date again
+    /// changes nothing.
+    #[test]
+    fn date_changes_replace_a_date_stored_as_year() {
+        use crate::commands::tracks::ape_text_values;
+        let values = |path: &Path, key: &str| -> Vec<String> {
+            if path.extension().is_some_and(|extension| extension == "ape") {
+                return ape_text_values(path, key);
+            }
+            let comments = stored_vorbis_comments(path);
+            comments.get_all(key).map(str::to_owned).collect()
+        };
+        let seeded = |name: &str| {
+            if name.ends_with(".ape") {
+                let (root, path) = copy_to_temp(&media_fixture(name), "track.ape");
+                write_ape_tag_atomic(&path, |tag| {
+                    tag.remove("DATE");
+                    let year = ItemValue::Text("1999".to_string());
+                    tag.insert(ApeItem::new("Year".to_string(), year)?);
+                    Ok(())
+                })
+                .unwrap();
+                return (root, path);
+            }
+            let seed = |comments: &mut lofty::ogg::tag::VorbisComments| {
+                remove_vorbis_field(comments, "DATE");
+                comments.insert("Year".to_string(), "1999".to_string());
+            };
+            if name.ends_with(".flac") {
+                let (root, path) = copy_flac_fixture();
+                rewrite_flac_comments_at(&path, seed).unwrap();
+                return (root, path);
+            }
+            let (root, path) = copy_ogg_fixture(name);
+            write_ogg_comments_atomic(&path, |comments| {
+                seed(comments);
+                Ok(())
+            })
+            .unwrap();
+            (root, path)
+        };
+        for name in [
+            "padded.flac",
+            "vorbis.ogg",
+            "opus.opus",
+            "ape-id3v1-fallback.ape",
+        ] {
+            let (root, path) = seeded(name);
+            let before = fs::read(&path).unwrap();
+            assert_eq!(
+                save(&path, serde_json::json!({"year": "1999"})),
+                TrackWriteOutcome::Skipped,
+                "{name}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), before, "{name}");
+            save(&path, serde_json::json!({"year": "2001"}));
+            assert_eq!(values(&path, "DATE"), ["2001"], "{name}");
+            assert!(values(&path, "YEAR").is_empty(), "{name}");
+            fs::remove_dir_all(root).unwrap();
+
+            let (root, path) = seeded(name);
+            save(&path, serde_json::json!({"year": null}));
+            assert_eq!(read_track_metadata(&path).unwrap().year, None, "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }

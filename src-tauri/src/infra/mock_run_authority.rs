@@ -1,4 +1,5 @@
 //! Isolated mock authority. Never compiled into an application binary.
+use crate::infra::hash::Sha256;
 #[cfg(all(feature = "server", unix))]
 #[path = "mock_run_broker.rs"]
 pub(crate) mod broker;
@@ -19,7 +20,6 @@ pub(crate) mod supervisor;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1352,7 +1352,7 @@ impl Run {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     #[test]
     fn mock_authority_execution_consumes_the_attached_preparation_buffer() {
         let anchor = Path::new(env!("CARGO_MANIFEST_DIR"))

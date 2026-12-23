@@ -86,6 +86,7 @@ use crate::state::{
         is_audio_file, list_directory_entries, scan_directory_with_cancellation, ConfinedPath,
         DirectoryEntry, LibraryRoots, LibrarySource, PathSecurityError,
     },
+    notices::StateNotice,
     operation::{AlbumLease, AlbumLeases, OperationCoordinator, OperationKind},
     paths::AppDataPaths,
     sqlite::CacheState,
@@ -1438,6 +1439,9 @@ async fn staging_command(
     let Some(staging) = state.staging.clone() else {
         return error_response(StatusCode::CONFLICT, "staging is not configured");
     };
+    if let Some(message) = staging.paused().filter(|_| command != "staging:list") {
+        return error_response(StatusCode::CONFLICT, message);
+    }
     let bad_request = || error_response(StatusCode::BAD_REQUEST, "invalid command request");
     let on_imported = |dest: &Path| queue_staged_release(state, dest);
     let host = StagingHost {
@@ -2903,6 +2907,7 @@ fn supported_web_command(command: &str) -> bool {
     matches!(
         command,
         "app:info"
+            | "state:notices"
             | "background:get-settings"
             | "background:set-settings"
             | "background:list-runs"
@@ -4229,6 +4234,20 @@ async fn command(
             }
             start_auto_tag_task(&state, album, request.field_review)
         }
+        "state:notices" => {
+            if decode_command_payload::<EmptyCommandRequest>(payload).is_err() {
+                return error_response(StatusCode::BAD_REQUEST, "invalid command request");
+            }
+            let notices: Vec<StateNotice> = [
+                state.background.notice(),
+                state.staging.as_ref().and_then(|staging| staging.notice()),
+                StateNotice::of_aliases(&state.config.alias_file_path()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            Json(notices).into_response()
+        }
         "background:get-settings" => Json(state.background.settings()).into_response(),
         "background:set-settings" => {
             let patch = match decode_command_payload::<BackgroundSettingsPatch>(payload) {
@@ -5376,7 +5395,7 @@ async fn shutdown_signal(lifecycle: ServerLifecycle) {
     lifecycle.begin_shutdown();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod staging_tests;
 
 #[cfg(test)]

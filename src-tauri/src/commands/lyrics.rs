@@ -9,7 +9,7 @@ use crate::state::config::AutoTagConfig;
 #[cfg(feature = "desktop")]
 use crate::state::config::ConfigState;
 use crate::state::write_queue::WriteQueue;
-use chardetng::EncodingDetector;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, BIG5, EUC_KR, GB18030, SHIFT_JIS, WINDOWS_1252};
 use lofty::config::ParseOptions;
 #[cfg(all(test, feature = "desktop"))]
@@ -920,12 +920,9 @@ fn looks_like_utf16(bytes: &[u8]) -> Option<bool> {
 }
 
 fn decode_legacy_strict(bytes: &[u8]) -> Result<String, String> {
-    let mut detector = EncodingDetector::new();
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
-    let (detected, confident) = detector.guess_assess(None, false);
-    if !confident {
-        return Err("lyrics encoding is uncertain".to_string());
-    }
+    let detected = detector.guess(None, Utf8Detection::Deny);
     let encoding: &'static Encoding = match detected.name() {
         "GBK" | "gb18030" => GB18030,
         "Big5" => BIG5,

@@ -51,6 +51,16 @@ pub(crate) struct OfflineResponse {
     pub(crate) status: u16,
 }
 impl OfflineResponse {
+    #[cfg(not(unix))]
+    pub(crate) fn read(
+        &self,
+        _plan_file: &std::path::Path,
+        _sources: &Value,
+        _source_root: &std::path::Path,
+    ) -> Result<Vec<u8>, String> {
+        Err("mock_authority_unsupported_platform".into())
+    }
+    #[cfg(unix)]
     pub(crate) fn read(
         &self,
         plan_file: &std::path::Path,
@@ -103,6 +113,7 @@ fn offline_response_fixture<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<OfflineResponse>, D::Error> {
     OfflineResponse::deserialize(input).map(Some)
 }
+#[cfg(unix)]
 #[test]
 fn offline_response_plan_requires_exact_public_sibling_bytes_and_http_mode() {
     let raw = b"{\"public\":\"different response\"}\n";

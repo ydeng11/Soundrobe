@@ -1187,10 +1187,8 @@ async fn grouped_album_apply_revalidates_siblings_before_first_queued_write() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(unix)]
 pub(super) struct ReviewFixtureStop(std::sync::Arc<AtomicBool>);
 
-#[cfg(unix)]
 impl std::ops::Deref for ReviewFixtureStop {
     type Target = std::sync::Arc<AtomicBool>;
 
@@ -1199,14 +1197,12 @@ impl std::ops::Deref for ReviewFixtureStop {
     }
 }
 
-#[cfg(unix)]
 impl Drop for ReviewFixtureStop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
     }
 }
 
-#[cfg(unix)]
 pub(super) fn review_fixture_server(
     mut respond: impl FnMut(&str) -> (String, String) + Send + 'static,
 ) -> (
@@ -1259,7 +1255,6 @@ pub(super) fn review_fixture_server(
 
 /// A client whose deadline expires between connect and write never sends a
 /// byte: it hangs up, or parks the connection in its pool until the test ends.
-#[cfg(unix)]
 fn review_fixture_request_arrives(stream: &std::net::TcpStream, stopped: &AtomicBool) -> bool {
     stream
         .set_read_timeout(Some(Duration::from_millis(5)))
@@ -1268,7 +1263,13 @@ fn review_fixture_request_arrives(stream: &std::net::TcpStream, stopped: &Atomic
     loop {
         match stream.peek(&mut [0]) {
             Ok(count) => return count > 0,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            // A read timeout is WouldBlock on Unix and TimedOut on Windows.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
                 if stopped.load(Ordering::Acquire) {
                     return false;
                 }

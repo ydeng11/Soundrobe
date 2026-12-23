@@ -9,6 +9,7 @@
 use super::*;
 use crate::commands::mutations::{write_track_queued, Patch, StringList, TrackPatch};
 use crate::commands::tracks::TrackData;
+use crate::infra::hash::Sha256;
 #[cfg(unix)]
 use crate::infra::mock_run_authority::storage::files as fs;
 use crate::state::config::{load_from, ProcessEnv};
@@ -16,7 +17,6 @@ use crate::state::sqlite::CacheState;
 use crate::state::write_queue::WriteQueue;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(not(unix))]

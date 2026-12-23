@@ -1,5 +1,5 @@
 use super::*;
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 
 struct Fixture(PathBuf);
 impl Fixture {

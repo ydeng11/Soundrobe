@@ -586,7 +586,7 @@ impl AcoustidClient {
                 }
             }
         }
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         Ok(AcoustidLookup {
             results,
             response_url: response_url.into(),
@@ -996,7 +996,7 @@ mod tests {
     #[tokio::test]
     async fn posts_bounded_form_and_parses_recording_release_evidence() {
         let body = r#"{"status":"ok","results":[{"score":0.97,"recordings":[{"id":"recording-1","title":"Song","duration":125,"artists":[{"id":"artist-1","name":"Singer"}],"releases":[{"id":"release-1","title":"Album"}]}]}]}"#.to_string();
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let expected_digest = format!("{:x}", Sha256::digest(body.as_bytes()));
         let (endpoint, request) = response_server("200 OK", body);
         let observed = test_client(format!("{endpoint}?client=private#fingerprint=private"))

@@ -98,7 +98,7 @@ pub fn split_image(
     Ok(outputs)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::sheet::{parse_cue, parse_eac_track_list};
     use super::super::test_support::*;

@@ -973,8 +973,8 @@ async fn same_cover_programs_receipted(
     Ok((programs, receipts))
 }
 
+    use crate::infra::hash::Sha256;
 fn retain_program_artwork(remote: &[u8], status: u16, url: &str, local: &[u8], cache: &crate::state::sqlite::CacheState) -> Result<Value, String> {
-    use sha2::{Digest, Sha256};
     use base64::Engine;
     let digest = format!("{:x}", Sha256::digest(remote));
     let key=super::super::source_cache_identity(url,&digest);
@@ -1493,7 +1493,7 @@ async fn retained_artwork(folder: &Path, http: &reqwest::Client, url: reqwest::U
 
 fn retain_artwork_bytes(folder: &Path, bytes: &[u8], status: u16, url: &str, response_url: &str, cache: &crate::state::sqlite::CacheState) -> Result<(bool,Value),String> {
     use base64::Engine;
-    use sha2::{Digest,Sha256};
+    use crate::infra::hash::Sha256;
     let digest=format!("{:x}",Sha256::digest(bytes));
     let key=super::super::source_cache_identity(url,&digest);
     let matched=linked_single::same_artwork(folder,bytes).is_some();
@@ -1506,7 +1506,7 @@ fn retain_artwork_bytes(folder: &Path, bytes: &[u8], status: u16, url: &str, res
 }
 
 fn retain_described_catalog<T>(response: CatalogResponse<T>, cache: &crate::state::sqlite::CacheState, url: &str) -> Result<(T,Value),String> {
-    use sha2::{Digest,Sha256};
+    use crate::infra::hash::Sha256;
     let digest=format!("{:x}",Sha256::digest(response.body.as_bytes()));
     let key=super::super::source_cache_identity(url,&digest);
     let receipt=json!({"url":url,"responseUrl":response.response_url,"httpStatus":response.status,
@@ -1572,7 +1572,7 @@ async fn search_programs_cancellable_at(
     limit: &str,
     cancelled: Option<&AtomicBool>,
 ) -> Result<CatalogResponse<Vec<Value>>, String> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     const MAX_PAGES: usize = 5;
     const MAX_ROWS: usize = 500;
     let size = limit.parse::<usize>().ok().filter(|n| (1..=100).contains(n))
@@ -3402,7 +3402,7 @@ mod tests {
 
     #[test]
     fn quality_four_artwork_receipt_preserves_exact_public_bytes_and_the_existing_comparison() {
-        use base64::Engine;use sha2::{Digest,Sha256};
+        use base64::Engine;use crate::infra::hash::Sha256;
         let root=crate::commands::auto_tag::tests::temp_root();let folder=root.join("Album");std::fs::create_dir_all(&folder).unwrap();
         let cache=crate::state::sqlite::CacheState::new_in(root.join("cache"));assert!(cache.initialize(None));
         let image=image::RgbImage::from_pixel(64,64,image::Rgb([30,50,90]));image.save(folder.join("Album.jpg")).unwrap();
@@ -3423,7 +3423,7 @@ mod tests {
 
     #[tokio::test]
     async fn quality_four_described_source_retains_actual_query_and_detail_bytes_or_holds_when_cache_is_unavailable() {
-        use sha2::{Digest,Sha256};
+        use crate::infra::hash::Sha256;
         let root=crate::commands::auto_tag::tests::temp_root();let cache=crate::state::sqlite::CacheState::new_in(root.join("cache"));assert!(cache.initialize(None));
         let (base,stop,server)=crate::commands::auto_tag::collection_tests::review_fixture_server(|_|("203 Non-Authoritative Information".into(),"{'pn':'0','total':'0','albumlist':[]}".into()));
         let url=reqwest::Url::parse(&base).unwrap();let response=search_programs_at(&reqwest::Client::new(),&url,"Glass Harbour","100").await.unwrap();
@@ -3453,7 +3453,7 @@ mod tests {
         let receipt:Value=serde_json::from_str(&response.body).unwrap();
         assert_eq!(receipt["kind"],"paginated_distributor_search");assert_eq!(receipt["complete"],true);
         for (page,row) in receipt["pages"].as_array().unwrap().iter().enumerate() {
-            use sha2::{Digest,Sha256};
+            use crate::infra::hash::Sha256;
             assert_eq!(row["httpStatus"],200);assert_eq!(row["requestedUrl"],row["responseUrl"]);
             assert!(row["requestedUrl"].as_str().unwrap().contains(&format!("pn={page}")));
             assert_eq!(row["responseSha256"],format!("{:x}",Sha256::digest(row["responseBody"].as_str().unwrap().as_bytes())));

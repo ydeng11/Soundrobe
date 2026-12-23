@@ -75,7 +75,7 @@ pub fn list_files(root: &Path) -> Result<Vec<PathBuf>> {
 /// Refuses a tree that holds any symbolic link, hidden or not. The pipeline
 /// moves what it finds, so a link leading out of the staging folder would move
 /// files that are not the download's, around the write queue.
-fn refuse_links(root: &Path) -> Result<()> {
+pub(crate) fn refuse_links(root: &Path) -> Result<()> {
     for entry in fs::read_dir(root).map_err(io_err("read", root))? {
         let path = entry.map_err(io_err("read", root))?.path();
         let meta = fs::symlink_metadata(&path).map_err(io_err("stat", &path))?;
@@ -314,7 +314,7 @@ pub fn prepare_entry(
     )))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::import::import_release;
     use super::super::plan::{plan, Decision};

@@ -517,7 +517,7 @@ async fn coverage_v3_confirmed_no_match_has_complete_durable_diagnostics() {
     let observation = &retained["acoustid"]["trackMatches"][0]["lookupObservation"];
     assert_eq!(observation["responseUrl"], format!("{base}/lookup"));
     assert_eq!(observation["httpStatus"], 200);
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     let body = serde_json::json!({"status":"ok","results":[]}).to_string();
     assert_eq!(
         observation["responseDigest"],

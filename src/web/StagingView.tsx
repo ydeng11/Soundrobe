@@ -28,6 +28,7 @@ import {
   type StagingRow,
 } from "./staging";
 import { relativeTime } from "./monitoring";
+import { StateNotices } from "./StateNotices";
 import {
   approveStaging,
   keepStagingBoth,
@@ -192,6 +193,7 @@ export function StagingView({
   const shownRows = showHistory ? historyRows : activeRows;
   const groups = React.useMemo(() => duplicateGroups(activeRows), [activeRows]);
   const duplicateCopies = activeRows.filter(isDuplicateCopy);
+  const toCheck = activeRows.filter((row) => row.canRetry && row.reason === "recovered");
   const approvable = rows.filter((row) => row.canApprove);
   const waiting = approvable.length;
   const chosen = approvable.filter((row) => selected.has(row.key));
@@ -305,7 +307,22 @@ export function StagingView({
   const handleRetry = (row: StagingRow) =>
     act(row.key, async () => {
       await retry(row.itemId);
-      return `Retrying ${row.entry}.`;
+      return row.reason === "recovered" ? `Checking ${row.entry}.` : `Retrying ${row.entry}.`;
+    });
+
+  const handleCheckAll = () =>
+    act("check-all", async () => {
+      const failures: string[] = [];
+      for (const row of toCheck) {
+        try {
+          await retry(row.itemId);
+        } catch (reason) {
+          failures.push(`${row.entry}: ${messageOf(reason)}`);
+        }
+      }
+      const summary = `Checking ${toCheck.length - failures.length} of ${toCheck.length}.`;
+      if (failures.length) throw new Error([summary, ...failures].join(" "));
+      return summary;
     });
 
   const handleUnlock = (row: StagingRow) => {
@@ -536,11 +553,13 @@ export function StagingView({
               type="button"
               className="sr-btn"
               disabled={busyKey !== null}
-              aria-label={`Retry ${row.entry}`}
+              aria-label={
+                row.reason === "recovered" ? `Check ${row.entry} again` : `Retry ${row.entry}`
+              }
               data-testid={`staging-retry-${row.key}`}
               onClick={() => void handleRetry(row)}
             >
-              Retry
+              {row.reason === "recovered" ? "Check again" : "Retry"}
             </button>
           )}
         </div>
@@ -584,6 +603,16 @@ export function StagingView({
               Remove all duplicates ({duplicateCopies.length})
             </button>
           )}
+          {toCheck.length > 0 && !showHistory && (
+            <button
+              type="button"
+              className="sr-btn"
+              disabled={busyKey !== null}
+              onClick={() => void handleCheckAll()}
+            >
+              Check all again ({toCheck.length})
+            </button>
+          )}
           {chosen.length > 0 && (
             <button
               type="button"
@@ -605,6 +634,7 @@ export function StagingView({
       </p>
 
       <div className="sr-page-feedback">
+        <StateNotices files={["staging"]} />
         {error && (
           <p className="sr-banner sr-banner--error" role="alert">
             Could not load Staging. {error}

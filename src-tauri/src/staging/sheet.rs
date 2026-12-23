@@ -70,10 +70,10 @@ pub fn decode_text(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_string();
     }
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
     detector
-        .guess(None, true)
+        .guess(None, chardetng::Utf8Detection::Allow)
         .decode_without_bom_handling(bytes)
         .0
         .into_owned()

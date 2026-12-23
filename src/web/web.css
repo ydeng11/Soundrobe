@@ -735,6 +735,9 @@
   color: var(--sr-danger-text);
 }
 
+/* Grows beside a button in the banner, and wraps above it when narrow. */
+.sr-banner__text { flex: 1 1 240px; }
+
 .sr-banner--notice {
   background: var(--sr-success-soft);
   color: var(--sr-success-text);

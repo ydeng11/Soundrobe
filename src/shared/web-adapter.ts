@@ -236,6 +236,7 @@ export function createWebDesktopApi(options: WebDesktopApiOptions = {}): Desktop
   return {
     // App
     appInfo: () => command("app:info"),
+    getStateNotices: () => command("state:notices"),
     checkForUpdate: async () => null,
     installUpdate: async () => unsupportedWebAction("installUpdate"),
 
@@ -776,7 +777,9 @@ export type StagingReason =
   | "ready-to-import"
   | "damaged-audio"
   | "duplicate-tracks"
-  | "duplicate-release";
+  | "duplicate-release"
+  /** Found on disk after the server lost its list; it must be checked again. */
+  | "recovered";
 
 export interface StagingRelease {
   /** Names the release to `staging:approve`. */

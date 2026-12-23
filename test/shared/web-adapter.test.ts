@@ -150,6 +150,7 @@ describe("web-adapter command transport", () => {
   it("maps every request-capable method to its canonical web command", async () => {
     const cases: Array<[string, () => Promise<unknown>, string]> = [
       ["appInfo", () => api.appInfo(), "app:info"],
+      ["getStateNotices", () => api.getStateNotices(), "state:notices"],
       ["listLibraryRoots", () => api.listLibraryRoots(), "library:list-roots"],
       ["scanLibrary", () => api.scanLibrary("/lib"), "library:scan"],
       ["refreshAlbum", () => api.refreshAlbum("/album"), "album:refresh"],
@@ -346,6 +347,7 @@ describe("web-adapter command transport", () => {
       "getAutoTagReview",
       "getAutoTagReviewArtwork",
       "getSession",
+      "getStateNotices",
       "getTaskProgress",
       "installUpdate",
       "listDirectory",

@@ -21,7 +21,7 @@ pub mod plan;
 pub mod sacd;
 pub mod sheet;
 pub mod split;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_support;
 
 #[derive(Debug, thiserror::Error)]
@@ -307,7 +307,7 @@ pub(crate) fn is_image(path: &Path) -> bool {
     IMAGE_EXTENSIONS.contains(&extension_lower(path).as_str())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

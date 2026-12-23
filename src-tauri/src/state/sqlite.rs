@@ -1,10 +1,10 @@
 //! Shared SQLite cache schemas and album-state ledger.
 
+use crate::infra::hash::Sha256;
 #[cfg(all(test, unix))]
 use crate::infra::mock_run_authority::storage::files as fs;
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 #[cfg(not(all(test, unix)))]
 use std::fs;
 use std::path::{Path, PathBuf};

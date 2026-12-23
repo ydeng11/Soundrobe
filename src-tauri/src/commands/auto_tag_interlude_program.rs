@@ -434,7 +434,7 @@ async fn download_preview_receipted(url: &str, cancelled: &AtomicBool) -> Option
 }
 
 async fn save_preview(mut response: reqwest::Response, url: &reqwest::Url, cancelled: &AtomicBool) -> Option<(ClipDir, Value)> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     if !response.status().is_success() {
         return None;
     }
@@ -721,7 +721,7 @@ mod tests {
 
     #[tokio::test]
     async fn quality_four_preview_receipt_hashes_exact_fetched_bytes_without_reclassifying_a_failure() {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let bytes=b"public synthetic preview container";
         for status in ["200 OK","203 Non-Authoritative Information","404 Not Found"] {
             let (base,stop,server)=crate::commands::auto_tag::collection_tests::review_fixture_server(move |_|(status.into(),String::from_utf8(bytes.to_vec()).unwrap()));

@@ -26,6 +26,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 
 use super::cron::CronSchedule;
+use super::notices::{StateFile, StateNotice};
 
 /// `~/.soundrobe/background-tagging.json`.
 pub const SETTINGS_FILE: &str = "background-tagging.json";
@@ -290,7 +291,7 @@ pub struct BackgroundState {
     path: PathBuf,
     /// Why the file could not be read at startup. While set, nothing saves
     /// over it, so the next start can read it again.
-    held: Option<String>,
+    held: Option<crate::infra::fs::HeldFile>,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -310,7 +311,7 @@ impl BackgroundState {
                     path.display()
                 );
                 let held = match unusable {
-                    crate::infra::fs::Unusable::Held(reason) => Some(reason),
+                    crate::infra::fs::Unusable::Held(held) => Some(held),
                     crate::infra::fs::Unusable::SetAside { .. } => None,
                 };
                 let off = Persisted {
@@ -336,6 +337,11 @@ impl BackgroundState {
                 ..Inner::default()
             })),
         }
+    }
+
+    /// What the user must know when the settings file was reset or is held.
+    pub fn notice(&self) -> Option<StateNotice> {
+        StateNotice::of(StateFile::BackgroundTagging, &self.path, self.held.as_ref())
     }
 
     pub fn settings(&self) -> BackgroundSettings {
@@ -550,10 +556,11 @@ impl BackgroundState {
             runs: runs.to_vec(),
         })
         .map_err(|error| error.to_string())?;
-        if let Some(reason) = &self.held {
+        if let Some(held) = &self.held {
             return Err(format!(
-                "background-tagging settings at {} could not be read when the server started ({reason}); they are left as they are and not saved over until it restarts",
-                self.path.display()
+                "background-tagging settings at {} could not be read when the server started ({}); they are left as they are and not saved over until it restarts",
+                self.path.display(),
+                held.reason
             ));
         }
         // Replaced in one step so a crash mid-write cannot truncate settings.
@@ -1099,14 +1106,42 @@ mod tests {
         let state = BackgroundState::init_in(&data);
         let saved = state.set_settings(BackgroundSettings::default());
         let recorded = state.record_run_checked(RunTrigger::Manual, None);
+        let notice = serde_json::to_value(state.notice()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
         assert!(saved.is_err(), "{saved:?}");
         assert!(recorded.is_err(), "{recorded:?}");
+        assert_eq!(notice["file"], "background-tagging", "{notice}");
+        assert_eq!(notice["problem"], "held", "{notice}");
+        assert_eq!(notice["reason"], "permission denied", "{notice}");
         // A refused save leaves background tagging off, as it started.
         assert!(!state.settings().enabled);
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(names(&data), [SETTINGS_FILE]);
+    }
+
+    /// A reset turned background tagging off and dropped the run history. A
+    /// server restarts on its own, so the notice must outlive the start that
+    /// did it, and end once the old file is repaired or removed.
+    #[test]
+    fn a_reset_settings_file_is_a_notice_across_restarts_until_the_old_file_is_gone() {
+        let data = dir("reset-notice");
+        assert_eq!(BackgroundState::init_in(&data).notice(), None);
+        fs::write(data.join(SETTINGS_FILE), "{\"settings\": \"private\"").unwrap();
+
+        let state = BackgroundState::init_in(&data);
+        let notice = serde_json::to_value(state.notice()).unwrap();
+        state.set_settings(every_five_minutes()).unwrap();
+        let restarted = serde_json::to_value(BackgroundState::init_in(&data).notice()).unwrap();
+
+        assert_eq!(notice["file"], "background-tagging", "{notice}");
+        assert_eq!(notice["problem"], "set-aside", "{notice}");
+        assert_eq!(restarted, notice);
+        let aside = PathBuf::from(notice["movedTo"].as_str().unwrap());
+        assert_eq!(aside.parent(), Some(data.as_path()));
+        assert!(!notice.to_string().contains("private"), "{notice}");
+        fs::remove_file(aside).unwrap();
+        assert_eq!(state.notice(), None);
     }
 
     /// The desktop app and a server can share one data folder. Saves from

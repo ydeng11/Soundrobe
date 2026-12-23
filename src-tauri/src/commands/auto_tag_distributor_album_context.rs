@@ -2,7 +2,7 @@
 use super::*;
 use base64::Engine;
 use crate::state::sqlite::CacheState;
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 struct ContextTrack<'a> {

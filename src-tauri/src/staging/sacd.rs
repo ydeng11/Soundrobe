@@ -126,7 +126,7 @@ fn convert_into(
     Ok(outputs)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::test_support::*;
     use super::*;

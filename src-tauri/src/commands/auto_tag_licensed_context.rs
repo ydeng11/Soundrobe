@@ -264,7 +264,7 @@ pub(in super::super) fn validated_backing_lead(context: &Value, status: &str, lo
 }
 
 fn validated_backing_catalog(context: &Value, local: &TrackCandidate, services: &AutoTagServices<'_>, require_preview: bool) -> bool {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     let Some(pointers) = context["catalogReceipts"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= 2) else { return false; };
     let preview = &context["previewReceipt"];
     let mut found = false;
@@ -537,7 +537,7 @@ mod tests {
     #[tokio::test]
     async fn quality_four_backing_raw_catalog_receipt_preserves_actual_203_and_fetched_bytes() {
         use crate::commands::auto_tag::{ProviderState,CacheState,WriteQueue};
-        use sha2::{Digest,Sha256};
+        use crate::infra::hash::Sha256;
         let raw="{\n  \"results\": []\n}".to_owned();
         let body=raw.clone();let (base,stop,server)=crate::commands::auto_tag::collection_tests::review_fixture_server(move |_|("203 Non-Authoritative Information".into(),body.clone()));
         let root=crate::commands::auto_tag::tests::temp_root();let providers=ProviderState::at(ProviderState::new().http(),&base,&base).with_apple_catalog(&base);

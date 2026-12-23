@@ -269,7 +269,7 @@ pub(super) fn bind_year_context(
     proof: Value,
     cache: &crate::state::sqlite::CacheState,
 ) -> bool {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     row["inputSource"] = json!(input);
     if RecordingSource::capture(&input.path).ok().as_ref() != Some(input)
         || !(year.len() == 4 && year.parse::<i32>().is_ok_and(|year| (1900..=time::OffsetDateTime::now_utc().year()).contains(&year))) || proof.is_null() {
@@ -2481,7 +2481,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "auto_tag_album_first_tests.rs"]
 mod paired_tests;
 

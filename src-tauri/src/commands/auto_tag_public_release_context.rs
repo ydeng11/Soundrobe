@@ -1,6 +1,6 @@
 //! Reviewed public references supply context for model estimates, never tag values.
 use super::*;
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 
 const SONY: &str = "https://www.sonymusic.co.jp/artist/Beyonce/info/370535";
 const CNN: &str = "https://cnnpressroom.blogs.cnn.com/2011/05/05/beyonces-god-bless-the-usa-premiered-on-piers-morgan-tonight/";

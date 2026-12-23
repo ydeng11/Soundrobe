@@ -21,6 +21,18 @@ export interface AppInfo {
   dev: boolean;
 }
 
+/** One of Soundrobe's own state files. */
+export type StateFile = "background-tagging" | "staging" | "artist-aliases";
+
+/**
+ * A state file the user must know about: one that did not parse, so it was
+ * moved to `movedTo` and started over, or one that stays in place unused.
+ */
+export type StateNotice = { file: StateFile; path: string } & (
+  | { problem: "set-aside"; movedTo: string }
+  | { problem: "held"; reason: string }
+);
+
 export interface TagSuggestion {
   id: string;
   label: string;
@@ -657,6 +669,7 @@ export interface AppUpdateProgress {
 export interface DesktopAPI {
   // App
   appInfo: () => Promise<AppInfo>;
+  getStateNotices: () => Promise<StateNotice[]>;
   checkForUpdate: () => Promise<AppUpdateInfo | null>;
   installUpdate: (
     onProgress: (progress: AppUpdateProgress) => void,

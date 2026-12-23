@@ -218,7 +218,7 @@ fn verifier_digest_valid(pin: &str) -> Result<(), String> {
 }
 
 pub(crate) fn current_executable_sha256() -> Result<String, String> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     use std::io::Read;
     let path = std::env::current_exe().map_err(|_| "owner_executable_unavailable")?;
     let file = std::fs::File::open(path).map_err(|_| "owner_executable_unavailable")?;

@@ -610,7 +610,7 @@ async fn apple_rows_receipted(
     }
     let catalog =
         serde_json::from_slice::<Catalog>(&payload).map_err(|_| "invalid_catalog_json")?;
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     let body = String::from_utf8(payload).map_err(|_| "invalid_catalog_json")?;
     Ok(AppleCatalogResponse { rows:catalog.results, receipt:json!({
         "requestedUrl":request_url.as_str(),"responseUrl":response_url,"httpStatus":status,
@@ -621,7 +621,7 @@ async fn apple_rows_receipted(
 // Public response bytes may be identical across queries or artwork URLs.
 // Retain each request's receipt while keeping its body digest independently checkable.
 pub(super) fn source_cache_identity(request_url: &str, body_sha256: &str) -> String {
-    use sha2::{Digest,Sha256};
+    use crate::infra::hash::Sha256;
     format!("{:x}",Sha256::digest(format!("{request_url}\n{body_sha256}").as_bytes()))
 }
 

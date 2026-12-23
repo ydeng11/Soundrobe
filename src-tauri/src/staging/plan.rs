@@ -426,6 +426,10 @@ pub enum ReviewReason {
     /// The same album as a copy the library or staging already holds. The
     /// operator chooses which copy stays; nothing moves until they do.
     DuplicateRelease,
+    /// Found in the staging folder after the ledger that listed it was lost.
+    /// What was decided about it is not known, so it is checked again, at the
+    /// operator's word, before it can be approved.
+    Recovered,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

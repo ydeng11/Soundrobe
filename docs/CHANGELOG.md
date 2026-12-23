@@ -30,16 +30,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The desktop window's saved size and position (`window-state.json`) are now replaced in one step, as `config.yaml` is, so a crash or a quit during a save no longer leaves an empty file that opens the next window at the default size. The same notes about folder permission, links and permission bits apply.
 - The server's background-tagging settings and run history (`background-tagging.json`) and its staging ledger (`staging.json`) are saved the same way. Two processes sharing the data folder, such as the desktop app and a server, no longer fail each other's saves with "No such file or directory"; a failed save no longer leaves `background-tagging.json.tmp` or `staging.json.tmp` behind; the file is flushed to disk before it replaces the old one; a symbolic link stays a link; and the file keeps its permission bits.
 - A `background-tagging.json` that cannot be parsed, including one holding text that is not UTF-8, is now moved aside to `background-tagging.corrupt-<time>` when the server starts, and the log names both files. One the server cannot read at all, for example because a network volume returned an error at startup, is left where it is: the server refuses to save settings or record runs over it until it restarts, and logs why. In both cases the server starts with background tagging off, so a nightly sweep that the operator had turned off does not run over every library; turn it on again in Settings once the file is dealt with. A missing file still starts with the usual defaults (background tagging on, nightly). A background-tagging settings change that cannot be saved no longer takes effect anyway; before, it applied until the next restart despite the error. Before, the next settings change or finished run overwrote the file either way, losing the schedule, folders and run history it held. When the file is a symbolic link, the file it points to is the one moved aside, in its own folder, and the link stays.
-- A staging ledger (`staging.json`) that the server cannot read, for example because of its permissions or a network volume error, is now left where it is: the server starts with an empty ledger, logs why, and does not save over the unread one until it restarts. Before, its first save overwrote it. A ledger that cannot be parsed is still moved aside. Ledgers set aside are now named like `staging.corrupt-20261222T101500.123456789Z`, with no `:`, instead of `staging.corrupt-2026-12-22T10:15:00.123456789Z`; a linked ledger is set aside in its own folder and the link stays.
+- A staging ledger (`staging.json`) that the server cannot read, for example because of its permissions or a network volume error, is now left where it is, and staging is paused until the server restarts and can read it: the Staging page lists what waits in the staging folder, but nothing is prepared, imported or moved. Before, the server started with an empty ledger and its first save overwrote the unread one. A ledger that cannot be parsed is still moved aside. Ledgers set aside are now named like `staging.corrupt-20261222T101500.123456789Z`, with no `:`, instead of `staging.corrupt-2026-12-22T10:15:00.123456789Z`; a linked ledger is set aside in its own folder and the link stays.
+- When Soundrobe has to reset one of its own files, or cannot use one, it now says so where it matters instead of only in the log. Monitoring tells you when the background-tagging settings were reset or cannot be read (tagging is then off) and when learned artist names are not being saved; Staging tells you when the list of staged releases was reset or cannot be read; the desktop app tells you about learned artist names. Each message names the file and what to do. One about a reset can be dismissed in the browser you use; one about a file that cannot be used stays until it can.
+- Releases waiting in staging no longer disappear from the Staging page when the staging ledger is reset. Everything found in the staging folder, including interrupted downloads and releases with no known artist, is listed again as **Needs a check**, and nothing is imported, moved or deleted on its own. **Check again**, or **Check all again**, looks at a release as at a new download (damaged audio, copies, duplicates of what the library or staging holds) before it can be approved; when the server imports clean releases automatically, one that passes the check is imported.
+- **Retry** on a staged release that failed to import from the place where it waits now tries it again. Before, the release dropped off the Staging page and its folder stayed behind.
 - Cover Art Archive images are now downloaded over HTTPS. The archive lists `http://` image links, so cover bytes were fetched unencrypted.
 - MusicBrainz lookups made while researching single releases now identify Soundrobe with its project URL, as MusicBrainz requires.
 - Staging on the Linux server image now repairs a FLAC whose only damage is stray bytes after its audio, keeping the original in `_originals`, and reports a truncated or mid-stream-damaged track as "stops at N% of its audio". Before, the image's `flac` 1.4 worded its errors differently from the `flac` 1.5 Soundrobe was tested with, so both kinds of track held their release as "cannot be decoded" and stray bytes were never repaired. A track whose audio does not match its stored MD5 is still held as "cannot be decoded".
 - The Linux desktop app builds again. A comparison in the auto-tag field checks stopped compiling once the Linux toolkit libraries were linked, so a Linux release could not be built.
-- Security updates to bundled libraries: SQLite 3.54 (a crafted database and write-ahead-log pair could return stale memory), TLS (rustls, root certificates), JSON parsing, URL parsing, the async runtime, zstd, and the development server and build tools.
+- Security updates to bundled libraries: SQLite 3.55 (before 3.54, a crafted database and write-ahead-log pair could return stale memory), the ZIP reader the desktop updater uses, TLS (rustls, root certificates), JSON parsing, URL parsing, the async runtime, zstd, and the development server and build tools.
+- Text read from a web page now keeps the whole symbol when the page writes a rare one by its HTML name, such as `&NotEqualTilde;`. Before, the second half of about 90 two-part symbols was dropped.
 - HTTPS certificates of metadata, cover, lyrics and AI providers are now checked against the certificate authorities installed on the computer, instead of a list built into Soundrobe. A network that inspects HTTPS with its own authority now works once the system trusts that authority. The server image already installs the system authorities (`ca-certificates`); a custom image without them can no longer reach the providers.
 - MP3 and WAV files whose ID3v2.3 tag holds a full date in the year field (such as 1999-03-02) now show their year. This includes files Soundrobe saved itself with lyrics, which use ID3v2.3. Before, the year read as empty, and the next save of any other tag deleted it. A save now keeps the date, in ID3v2.3's separate year and day-and-month fields.
 - Saving a full date such as 1999-03-02 to an MP3 or WAV file that has lyrics (which Soundrobe saves as ID3v2.3) now stores the year as ID3v2.3 defines it: 1999 in the year field and the day and month (0203) in their own field. Before, the whole date went in the year field, which ID3v2.3 limits to four digits, so a player that reads that field as written showed "1999-03-02" or no year, and the next Soundrobe save changed the file again.
 - Saving a new year or date to an MP3 or WAV file whose ID3v2.3 tag also holds a time of day now removes that time. Before, the old time stayed, and players such as ffprobe joined it to the new date, showing 2001-05-06 10:30 for a date saved as 2001-05-06.
+- Saving a date that has the same year as the stored one, such as 1999-03-02 over 1999 or 1999 over 1999-03-02, now changes the file in every format. Before, the save reported success but most files kept the old date, because only the years were compared. Saving the date a file already holds still leaves it untouched.
+- Saving a year and month without a day, such as 1999-03, to an MP3 or WAV file that has lyrics now keeps the month. ID3v2.3, which Soundrobe otherwise uses for files with lyrics, cannot hold a month without a day, so such a file is saved as ID3v2.4. Before, the month was lost.
+- Saving a new date to an MP3 or WAV file now also removes ID3v2.3's free-text recording dates (such as "4th-7th June"), which described the old date. Saving a new date to a FLAC, OGG, Opus or APE file, or clearing it, now also removes a date another tagger stored as `YEAR`.
+- An MP3 or WAV file now refuses a date its tag cannot hold, such as 1999-13-45, and says which forms work. Before, such a save could report success while the year disappeared, and later saves of that file failed.
+- Auto-tag and album search no longer shorten a full date to its year when the release they apply has that same year, and no longer save the year "0" that Discogs sends when it does not know one.
+- Auto-tag now repairs the artist list of Monkey's Audio (APE) files, as it does for other formats, when the file lists a joined credit such as "Lead feat. Guest" as one artist. An APE file saved by an earlier version, with the credit and the names together in `ARTIST`, now shows only the names in its artist list.
 - Saving a FLAC, OGG or Opus file no longer reorders the tags it leaves alone. Before, a save could swap a track's remixers, so the second one was listed first, and the next save could change the order again.
 - Editing a track's artists in the browser editor, in the Artist field or in More tags, now also updates the Artist tag that other players such as Navidrome show. Before, only the artist list changed, so other players kept showing the old artist on FLAC, OGG, Opus, MP3 and APE files. One artist is saved as the Artist tag as it is; several are joined with " & ", such as "The Killers & Toni Halliday"; removing every artist clears it.
 - Saving a Monkey's Audio (APE) file now keeps the artist credit, such as "Lead Artist feat. Guest", as the only value of `ARTIST` and stores the artist and album artist lists in their own `ARTISTS` and `ALBUMARTISTS` items, as FLAC, OGG and Opus files do. Before, the credit and the names were saved together in `ARTIST`, so Soundrobe read the credit back as one more artist and Navidrome listed it as an artist of its own. Also, saving only the artist list replaced the credit, and every album artist after the first was lost. APE files saved before this change read as they did until their artists are saved again. That save leaves only the credit in `ARTIST` and `ALBUM ARTIST`, including on files whose artist lists already read correctly, so Navidrome stops listing the credit as an extra artist.
@@ -358,6 +368,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Optional AcoustID audio recognition can identify complete albums and track positions when ordinary metadata lookups cannot. Ambiguous or incomplete matches remain marked for review. Configure its application key in Tag sources or provider settings.
 
+- Browser Settings takes a free-text value — the lyrics service URL, a custom crontab —
+  as a draft with Save and Cancel and an "unsaved changes" warning, rather than saving
+  whatever was typed so far or losing it on navigation.
+
+- The browser Workspace now shows which albums background tagging left needing
+  review: they are named above the file table and marked in the folder tree, so
+  a flagged album can be opened where it is listed instead of only being found
+  by running a scan again.
+- The browser Workspace gained Search, Number and Convert for the album being
+  viewed, with the desktop app's behaviour rather than a reduced version of it.
+  Search narrows a provider query by artist, album, year, country, format,
+  catalog number and barcode, filters, sorts and pages the results, loads
+  per-release track counts on request, and finishes in a mapping step where each
+  local file can be re-pointed at a different provider track, hand-edited, or
+  left out of the write. Number writes sequential track numbers across the whole
+  open album using the desktop's ordering rules. Convert rewrites tags from file
+  names, one tag from another, or file names from tags, using the desktop's
+  presets, and refuses a run whose result would be identical to what is already
+  there.
+- Soundrobe can now run as a self-hosted web service: a password-protected
+  browser dashboard manages mounted music libraries through the existing Rust
+  metadata pipeline.
+- Background tagging can be scheduled. The service evaluates a crontab in the
+  operator's local time and starts unattended tagging runs on it, with the
+  reference product's quick presets (every minute through daily at midnight)
+  plus a custom expression. An unusable expression is refused rather than
+  stored, so a schedule can never be saved in a state where it silently never
+  fires. A report is visible under Monitoring.
+- Covered folders can be watched, so music added to them is tagged
+  automatically. Detection uses the folder's change time, so a watched folder
+  does not trigger a full library rescan, and a run started this way covers only
+  the new arrivals.
+- A Monitoring page shows whether background tagging is on, the crontab and its
+  next run, which folders are actually covered, in-progress runs with their
+  live step, the outcome of recent runs, the tagging state of each release the
+  service surveyed, and the service's own log.
+- A Settings page exposes the background-tagging controls (enable, schedule,
+  covered folders, watching, and whether to skip already-complete releases)
+  beside the application settings (online lookups, Discogs, lyrics download and
+  lyrics service URL, Chinese script conversion, assistant autonomy and debug
+  logging) and the running version.
+- A Workspace settings drawer controls whether the file-details editor is shown
+  and which metadata columns the file table displays. These are per-browser
+  preferences that survive a reload, and the file-name column cannot be hidden
+  because it identifies the rows.
+- The service writes its own log to `auto-tagger.log`, so Monitoring shows what
+  the running service did without attaching to its stdout.
+- The service scans mounted libraries, maintains a health index for releases
+  already tagged, automatically processes only releases that need tagging,
+  and leaves failed or ambiguous releases in the review queue for user input.
+- Docker and Compose deployment files provide a hardened non-root service,
+  persistent configuration, direct per-library mounts, and a health endpoint.
+- `just web-local <libraries-root>` now builds and starts the browser service
+  on loopback for local development, using the standalone app's settings by
+  default while still allowing an isolated data directory override.
+- The browser service now supports the `directory:read` command, returning a
+  folder's subdirectories and parsed tracks in one round trip so the workspace
+  can browse and list a folder without a request per file.
+
 ### Changed
 
 - Assisted genre fills now require a matching label in one affirmative `Genre:` or `Genres:` line from the same retrieved Discogs release notes; descriptive or conflicting notes leave the field unfilled for review.
@@ -608,67 +677,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Browser Settings now keeps saving unavailable until configuration loads
   successfully, tests protected provider credentials after a masked key is
   cleared, and sorts the browser Format column by codec.
-
-### Added
-
-- Browser Settings takes a free-text value — the lyrics service URL, a custom crontab —
-  as a draft with Save and Cancel and an "unsaved changes" warning, rather than saving
-  whatever was typed so far or losing it on navigation.
-
-- The browser Workspace now shows which albums background tagging left needing
-  review: they are named above the file table and marked in the folder tree, so
-  a flagged album can be opened where it is listed instead of only being found
-  by running a scan again.
-- The browser Workspace gained Search, Number and Convert for the album being
-  viewed, with the desktop app's behaviour rather than a reduced version of it.
-  Search narrows a provider query by artist, album, year, country, format,
-  catalog number and barcode, filters, sorts and pages the results, loads
-  per-release track counts on request, and finishes in a mapping step where each
-  local file can be re-pointed at a different provider track, hand-edited, or
-  left out of the write. Number writes sequential track numbers across the whole
-  open album using the desktop's ordering rules. Convert rewrites tags from file
-  names, one tag from another, or file names from tags, using the desktop's
-  presets, and refuses a run whose result would be identical to what is already
-  there.
-- Soundrobe can now run as a self-hosted web service: a password-protected
-  browser dashboard manages mounted music libraries through the existing Rust
-  metadata pipeline.
-- Background tagging can be scheduled. The service evaluates a crontab in the
-  operator's local time and starts unattended tagging runs on it, with the
-  reference product's quick presets (every minute through daily at midnight)
-  plus a custom expression. An unusable expression is refused rather than
-  stored, so a schedule can never be saved in a state where it silently never
-  fires. A report is visible under Monitoring.
-- Covered folders can be watched, so music added to them is tagged
-  automatically. Detection uses the folder's change time, so a watched folder
-  does not trigger a full library rescan, and a run started this way covers only
-  the new arrivals.
-- A Monitoring page shows whether background tagging is on, the crontab and its
-  next run, which folders are actually covered, in-progress runs with their
-  live step, the outcome of recent runs, the tagging state of each release the
-  service surveyed, and the service's own log.
-- A Settings page exposes the background-tagging controls (enable, schedule,
-  covered folders, watching, and whether to skip already-complete releases)
-  beside the application settings (online lookups, Discogs, lyrics download and
-  lyrics service URL, Chinese script conversion, assistant autonomy and debug
-  logging) and the running version.
-- A Workspace settings drawer controls whether the file-details editor is shown
-  and which metadata columns the file table displays. These are per-browser
-  preferences that survive a reload, and the file-name column cannot be hidden
-  because it identifies the rows.
-- The service writes its own log to `auto-tagger.log`, so Monitoring shows what
-  the running service did without attaching to its stdout.
-- The service scans mounted libraries, maintains a health index for releases
-  already tagged, automatically processes only releases that need tagging,
-  and leaves failed or ambiguous releases in the review queue for user input.
-- Docker and Compose deployment files provide a hardened non-root service,
-  persistent configuration, direct per-library mounts, and a health endpoint.
-- `just web-local <libraries-root>` now builds and starts the browser service
-  on loopback for local development, using the standalone app's settings by
-  default while still allowing an isolated data directory override.
-- The browser service now supports the `directory:read` command, returning a
-  folder's subdirectories and parsed tracks in one round trip so the workspace
-  can browse and list a folder without a request per file.
 
 ## [0.1.11] - 2026-09-16
 

@@ -113,9 +113,9 @@ web-library library: _deps-check
 build: _deps-check
     npm run build
 
-# The local gate. Every suite runs and is reported separately: `npm test` chains
-# with `&&`, so one failing suite hides every suite after it, and the headless
-# server runtime is a mutually exclusive feature the desktop run never compiles.
+# The local gate. Every suite runs and is reported separately, so one failing
+# suite cannot hide the rest. It adds the server suite to `npm test`: the
+# headless runtime is a mutually exclusive feature the desktop run never compiles.
 # CI runs the same set, as separate legs and steps, for the same reason.
 test: _deps-check
     #!/usr/bin/env bash

@@ -948,7 +948,7 @@ impl OpenRouterClient {
         schema: &Value,
         route: &str,
     ) -> Result<Value, OpenRouterError> {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let denied = || OpenRouterError::Network("evaluation_plan_denied".into());
         let model = self.model.strip_prefix('~').unwrap_or(&self.model);
         if self.base_url != OPENROUTER_BASE
@@ -1304,7 +1304,7 @@ mod tests {
     #[test]
     #[ignore = "explicit file-only evaluation preparation; no HTTP or credential access"]
     fn prepare_model_evaluation_plan() {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let read = |name: &str| {
             let path = std::env::var(name).expect("preflight_path_missing");
             let file = std::fs::File::open(path).expect("preflight_file_unavailable");
@@ -1395,7 +1395,7 @@ mod tests {
         assert!(!plan.to_string().contains("SECRET_PLAN_CANARY"));
         assert!(plan["request"]["headers"].get("authorization").is_none());
         let bytes = serde_json::to_vec(&plan["request"]["body"]).unwrap();
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         assert_eq!(plan["bodySha256"], format!("{:x}", Sha256::digest(&bytes)));
         for route in [
             "",

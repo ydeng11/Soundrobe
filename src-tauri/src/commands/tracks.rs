@@ -10,6 +10,7 @@ use crate::commands::library::is_audio_file;
 use crate::commands::lyrics::{id3_lyrics_document, read_embedded_lyrics, LyricsDocument};
 use crate::commands::plural_tags::{self, split_list, PluralTag, PLURAL_TAGS};
 use crate::error::ApiError;
+use crate::state::providers::split_artist_name_occurrences;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::flac::FlacFile;
@@ -18,7 +19,7 @@ use lofty::iff::wav::WavFile;
 use lofty::mp4::{AtomData, AtomIdent, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, VorbisFile};
-use lofty::tag::{ItemKey, Tag, TagType};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -57,6 +58,11 @@ pub struct TrackData {
     #[serde(rename = "discTotal")]
     pub disc_total: Option<u32>,
     pub year: Option<String>,
+    /// The whole stored date that `year` is cut from. It stays in the native
+    /// process, so a save that only adds or drops the month and day is seen as
+    /// a change.
+    #[serde(skip)]
+    pub date: Option<String>,
     pub genre: Option<String>,
     pub composer: Option<String>,
     pub comment: Option<String>,
@@ -108,6 +114,7 @@ impl TrackData {
             disc_number: None,
             disc_total: None,
             year: None,
+            date: None,
             genre: None,
             composer: None,
             comment: None,
@@ -796,8 +803,9 @@ fn apply_wav_native_fields(
     if let Some(album_artist) = id3v2.get_text(&fid("TPE2")) {
         track.album_artist = Some(album_artist.to_owned());
     }
-    if let Some(year) = id3v2.get_text(&fid("TDRC")) {
-        track.year = Some(year.chars().take(4).collect());
+    if let Some(date) = id3v2.date() {
+        track.date = Some(date.to_string());
+        track.year = year_of(&track.date);
     }
     if let Some(genre) = id3v2.get_text(&fid("TCON")) {
         track.genre = plural_tags::join_genres(genre.split('\0'));
@@ -1165,6 +1173,9 @@ fn from_tags(
         album_artists = album_artist.iter().cloned().collect();
     }
 
+    let date =
+        first_string(tags, ItemKey::RecordingDate).or_else(|| first_string(tags, ItemKey::Year));
+
     TrackData {
         path: path.to_string_lossy().into_owned(),
         title: first_string(tags, ItemKey::TrackTitle),
@@ -1178,9 +1189,8 @@ fn from_tags(
         track_total: first_number(tags, ItemKey::TrackTotal),
         disc_number: first_number(tags, ItemKey::DiscNumber),
         disc_total: first_number(tags, ItemKey::DiscTotal),
-        year: first_string(tags, ItemKey::RecordingDate)
-            .or_else(|| first_string(tags, ItemKey::Year))
-            .map(|date| date.chars().take(4).collect()),
+        year: year_of(&date),
+        date,
         genre: genres(tags),
         composer: first_string(tags, ItemKey::Composer),
         comment: first_string(tags, ItemKey::Comment),
@@ -1199,6 +1209,10 @@ fn from_tags(
         codec: codec_name(extension),
         duration,
     }
+}
+
+fn year_of(date: &Option<String>) -> Option<String> {
+    date.as_ref().map(|date| date.chars().take(4).collect())
 }
 
 fn first_string(tags: &[Tag], key: ItemKey) -> Option<String> {
@@ -1511,6 +1525,7 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
     let album_artist = first_comment(&comments, "ALBUMARTIST");
     let track = vorbis_position(&comments, "TRACKNUMBER", ["TRACKTOTAL", "TOTALTRACKS"]);
     let disc = vorbis_position(&comments, "DISCNUMBER", ["DISCTOTAL", "TOTALDISCS"]);
+    let date = first_comment(&comments, "DATE").or_else(|| first_comment(&comments, "YEAR"));
 
     Ok(Some(TrackData {
         path: path.to_string_lossy().into_owned(),
@@ -1528,9 +1543,8 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
         track_total: track.1,
         disc_number: disc.0,
         disc_total: disc.1,
-        year: first_comment(&comments, "DATE")
-            .or_else(|| first_comment(&comments, "YEAR"))
-            .map(|value| value.chars().take(4).collect()),
+        year: year_of(&date),
+        date,
         genre: all_values(&comments, "GENRE"),
         composer: first_comment(&comments, "COMPOSER"),
         comment: first_comment(&comments, "COMMENT"),
@@ -2099,7 +2113,8 @@ fn read_flac_fallback(path: &Path, size_bytes: u64) -> Result<Option<TrackData>,
         track_total: track.1,
         disc_number: disc.0,
         disc_total: disc.1,
-        year: date.map(|value| value.chars().take(4).collect()),
+        year: year_of(&date),
+        date,
         genre: all_values(&comments, "GENRE"),
         composer: first_comment(&comments, "COMPOSER"),
         comment: first_comment(&comments, "COMMENT"),
@@ -2376,7 +2391,7 @@ fn ape_track_from_parts(
         artists: plural_tags::ARTISTS
             .values_in(&tags)
             .cloned()
-            .unwrap_or_else(|| tags.get("ARTIST").cloned().unwrap_or_default()),
+            .unwrap_or_else(|| ape_artist_item_names(tags.get("ARTIST"))),
         album: first_tag(&tags, "ALBUM"),
         album_artist: album_artist.clone(),
         album_artists: plural_tags::ALBUM_ARTISTS
@@ -2391,7 +2406,8 @@ fn ape_track_from_parts(
         track_total: track.1,
         disc_number: disc.0,
         disc_total: disc.1,
-        year: date.map(|value| value.chars().take(4).collect()),
+        year: year_of(&date),
+        date,
         genre: all_values(&tags, "GENRE"),
         composer: first_tag(&tags, "COMPOSER"),
         comment: first_tag(&tags, "COMMENT"),
@@ -2410,6 +2426,24 @@ fn ape_track_from_parts(
         codec: "Monkey's Audio".to_string(),
         duration,
     }
+}
+
+/// The names in an APE ARTIST item that stands without an ARTISTS list. Older
+/// saves merged both there as "Lead feat. Guest", "Lead", "Guest", so a first
+/// value that credits exactly the names after it is not a name itself.
+fn ape_artist_item_names(values: Option<&Vec<String>>) -> Vec<String> {
+    let values = values.map(Vec::as_slice).unwrap_or_default();
+    if let [credit, names @ ..] = values {
+        let parts = |values: &[String]| {
+            let mut parts = split_artist_name_occurrences(values);
+            parts.sort_unstable();
+            parts
+        };
+        if names.len() > 1 && parts(std::slice::from_ref(credit)) == parts(names) {
+            return names.to_vec();
+        }
+    }
+    values.to_vec()
 }
 
 fn parse_ape_items(data: &[u8]) -> Vec<(String, String)> {
@@ -3071,6 +3105,37 @@ mod tests {
         assert!(read_extra_tags(&malformed).is_empty());
         assert!(read_extra_tags(&unsupported).is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Only a first value that credits exactly the names after it is a merged
+    /// credit. Any other APE ARTIST item is a list another tagger wrote, and
+    /// dropping its first value would lose an artist.
+    #[test]
+    fn ape_artist_items_lose_only_a_merged_credit() {
+        for (stored, expected) in [
+            (
+                vec!["Lead feat. Guest", "Lead", "Guest"],
+                vec!["Lead", "Guest"],
+            ),
+            (
+                vec!["Lead & Earth, Wind & Fire", "Lead", "Earth, Wind & Fire"],
+                vec!["Lead", "Earth, Wind & Fire"],
+            ),
+            (
+                vec!["Lead", "Guest", "Third"],
+                vec!["Lead", "Guest", "Third"],
+            ),
+            (
+                vec!["Lead & Guest", "Lead", "Third"],
+                vec!["Lead & Guest", "Lead", "Third"],
+            ),
+            (vec!["Lead feat. Guest"], vec!["Lead feat. Guest"]),
+            (vec!["Lead", "Lead"], vec!["Lead", "Lead"]),
+        ] {
+            let stored = stored.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(ape_artist_item_names(Some(&stored)), expected, "{stored:?}");
+        }
+        assert!(ape_artist_item_names(None).is_empty());
     }
 
     #[test]

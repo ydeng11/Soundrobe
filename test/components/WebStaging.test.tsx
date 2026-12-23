@@ -592,6 +592,45 @@ describe("Staging rows", () => {
     expect([done.canRetry, broken.canRetry]).toEqual([false, true]);
   });
 
+  it("asks for a check of what was found on disk after the ledger was lost, one or all", async () => {
+    // Why it matters: nobody knows any more whether these were ready, so they
+    // must not look approvable, and a reset lists every release at once.
+    const recovered = (id: string, folder: string) =>
+      item({
+        id,
+        entry: `George Michael/${folder}`,
+        status: "review",
+        reason: "recovered",
+        canRetry: true,
+        releases: [
+          release({ name: folder, folder, status: "review", reason: "recovered", destination: null }),
+        ],
+      });
+    const items = [recovered("r1", "Faith"), recovered("r2", "Older"), { ...failed, id: "f1" }];
+    const retry = vi.fn().mockResolvedValue({ queued: true });
+    render(
+      <StagingView
+        load={async () => ({ items, scanning: false })}
+        retry={retry}
+        subscribe={() => () => {}}
+        refreshMs={0}
+      />,
+    );
+
+    const one = await screen.findByRole("button", { name: "Check George Michael/Faith again" });
+    expect(screen.getAllByText("Needs a check")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+    fireEvent.click(one);
+    await waitFor(() => expect(retry.mock.calls).toEqual([["r1"]]));
+    await waitFor(() =>
+      expect(screen.getByTestId("staging-notice").textContent).toContain("Checking George Michael/Faith"),
+    );
+
+    retry.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check all again (2)" }));
+    await waitFor(() => expect(retry.mock.calls).toEqual([["r1"], ["r2"]]));
+  });
+
   it("never hides why an item failed or its Retry behind the releases it already imported", async () => {
     // A retry that fails after some releases were imported leaves the item
     // failed with only Imported release rows; the error and Retry vanished.

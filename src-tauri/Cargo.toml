@@ -47,7 +47,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "signal", "process"] }
-dirs = "6"
+dirs = "7"
 # Reader plus format-by-format writer cores, enabled only behind differential
 # media-safety tests before command exposure.
 lofty = "0.26.0"
@@ -56,20 +56,21 @@ ogg_pager = "0.8.0"
 libc = "0.2"
 memchr = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-base64 = "0.22"
+base64 = "0.23"
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
-rusqlite = { version = "=0.41.1", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "rustls"] }
-chardetng = "0.1"
+chardetng = "1"
 encoding_rs = "0.8"
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
-opencc-fmmseg = "0.11"
-sha2 = "0.10"
+# Pinned: a dictionary update changes the Chinese text written to tags.
+opencc-fmmseg = "=0.11.4"
+sha2 = "0.11"
 # FLAC STREAMINFO uses MD5 to verify lossless decoded PCM, not authentication.
-md-5 = "0.10.6"
+md-5 = "0.11"
 regex = "1"
-semver = "1"
+semver = { version = "1", optional = true }
 subtle = { version = "2", optional = true }
 tokio-util = { version = "0.7", optional = true }
 futures-util = { version = "0.3", optional = true }
@@ -77,8 +78,8 @@ url = { version = "2", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
 tauri-plugin-wdio = { version = "2", optional = true }
 tauri-plugin-wdio-webdriver = { version = "2", optional = true }
-html-escape = "0.2"
-dom_query = { version = "0.27", default-features = false }
+html-escape = "0.3"
+dom_query = { version = "0.30", default-features = false }
 jsonschema = { version = "0.33", default-features = false }
 # Staging-area archive extraction (zip / tar / tar.gz); rar and 7z shell out.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
@@ -92,7 +93,7 @@ flate2 = "1"
 #   futures    = "0.3"                                           # provider/blocking task orchestration
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Offline test-only approval fixture; no application trust root is provisioned.
@@ -104,6 +105,7 @@ tokio = { version = "1", features = ["test-util"] }
 # deliberately excludes Tauri/WebKit and builds only the headless binary.
 default = ["desktop"]
 desktop = [
+  "dep:semver",
   "dep:tauri-build",
   "dep:tauri",
   "dep:tauri-plugin-dialog",

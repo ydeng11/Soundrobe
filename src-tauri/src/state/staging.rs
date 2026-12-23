@@ -27,10 +27,11 @@
 //! the next free name instead. Ledgers written before this layout record no
 //! path, and read it as `_review/<id>/<name>`.
 
+use crate::staging::audio_check::check_release;
 use crate::staging::copies::{describe, find_copies};
 use crate::staging::duplicates::{judge, Evidence, Held, Verdict};
 use crate::staging::import::{import_dir, index_library};
-use crate::staging::pipeline::{adopt, prepare_entry, scan_dir};
+use crate::staging::pipeline::{adopt, prepare_entry, refuse_links, scan_dir};
 use crate::staging::plan::{
     destination, detect_releases, plan, release_key, Decision, ItemStatus, LibraryRelease, Quality,
     Release, ReleaseKey, ReviewReason,
@@ -39,6 +40,7 @@ use crate::staging::{move_path, sanitize_component, Passwords, StagingError, Too
 use crate::state::events::EventBus;
 use crate::state::library::LibrarySource;
 use crate::state::library_authority::AuthorityError;
+use crate::state::notices::{StateFile, StateNotice};
 use crate::state::write_queue::{spawn_write_blocking, WriteQueue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -317,6 +319,126 @@ fn list_entries(dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
+/// The folders of `dir` by name; none when it does not exist. One that cannot
+/// be read is logged and passed over, so it does not hide the others.
+fn list_folders(dir: &Path) -> Vec<String> {
+    match list_entries(dir) {
+        Ok(mut names) => {
+            names.retain(|name| dir.join(name).is_dir());
+            names
+        }
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::error!(%error, dir = %dir.display(), "staging folder cannot be read; what waits in it is not listed");
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// What the staging folder holds that the ledger does not name: interrupted
+/// preparations and waiting releases, each as an item for the operator to
+/// check. `ids` and `paths` are what the ledger names. Folders at
+/// `<Artist>/<Album>` count only when `filed`. Reads, and changes nothing.
+/// Fails when the staging folder itself cannot be read.
+fn unlisted(
+    staging: &Path,
+    ids: &HashSet<String>,
+    paths: &HashSet<PathBuf>,
+    filed: bool,
+) -> std::io::Result<Vec<(String, Item)>> {
+    list_entries(staging)?;
+    let item = |entry: String, releases: Vec<ReleaseRecord>| Item {
+        entry,
+        status: ItemStatus::Review(ReviewReason::Recovered),
+        updated_at: now(),
+        detail: None,
+        releases,
+        adopted: true,
+    };
+    let mut found = Vec::new();
+    for id in list_folders(&staging.join(WORK)) {
+        let entry = list_entries(&staging.join(WORK).join(&id))
+            .ok()
+            .and_then(|names| names.into_iter().next());
+        if let Some(entry) = entry.filter(|_| !ids.contains(&id)) {
+            found.push((id, item(entry, Vec::new())));
+        }
+    }
+    let mut homes: Vec<PathBuf> = [UNSORTED, LEGACY_REVIEW]
+        .into_iter()
+        .flat_map(|kind| {
+            list_folders(&staging.join(kind))
+                .into_iter()
+                .map(move |id| Path::new(kind).join(id))
+        })
+        .collect();
+    if filed {
+        homes.extend(
+            list_folders(staging)
+                .into_iter()
+                .filter(|name| !name.eq_ignore_ascii_case(INBOX) && name != LEGACY_REVIEW)
+                .map(PathBuf::from),
+        );
+    }
+    for home in homes {
+        for name in list_folders(&staging.join(&home)) {
+            let path = home.join(&name);
+            if paths.contains(&staging.join(&path)) {
+                continue;
+            }
+            if let Some(record) = recovered_release(staging, &path) {
+                let entry = path.to_string_lossy().into_owned();
+                found.push((new_id(), item(entry, vec![record])));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The release at `path` under the staging folder, as its files describe it.
+/// `None` for a folder that holds nothing a release would.
+fn recovered_release(staging: &Path, path: &Path) -> Option<ReleaseRecord> {
+    let dir = staging.join(path);
+    let by_id = path.starts_with(UNSORTED) || path.starts_with(LEGACY_REVIEW);
+    let files = match scan_dir(&dir) {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::error!(%error, "a staged folder cannot be read, so it is not listed");
+            return None;
+        }
+    };
+    if files.is_empty() || (!by_id && files.iter().all(|file| file.audio.is_none())) {
+        return None;
+    }
+    // Filed like the library, the folder above names the artist of a release
+    // without tags. Under an item's id it names nobody.
+    let root = if by_id { dir.parent()? } else { staging };
+    let release = detect_releases(root, &files)
+        .releases
+        .into_iter()
+        .find(|release| release.dir == dir);
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    Some(ReleaseRecord {
+        artist: release.as_ref().and_then(|r| r.artist.clone()),
+        folder: release
+            .as_ref()
+            .map_or_else(|| name.clone(), |r| r.folder.clone()),
+        tracks: release.as_ref().map_or(0, |r| r.tracks),
+        quality: release.as_ref().map(|r| r.quality),
+        name,
+        status: ItemStatus::Review(ReviewReason::Recovered),
+        detail: None,
+        kept: None,
+        different_from: Vec::new(),
+        path: Some(path.to_path_buf()),
+    })
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
 fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&Rfc3339)
@@ -433,6 +555,36 @@ fn rescan(parked: &Path, record: &ReleaseRecord) -> Result<Release, String> {
     Ok(release)
 }
 
+/// Looks at a release where it waits as `prepare_entry` looks at a fresh one.
+/// The inner error is why it must wait for the operator, with the details.
+#[allow(clippy::type_complexity)]
+fn check_in_place(
+    parked: &Path,
+    record: &ReleaseRecord,
+    originals: &Path,
+    tools: &Tools,
+) -> Result<Result<Release, (ReviewReason, Option<String>)>, String> {
+    refuse_links(parked).map_err(|error| error.to_string())?;
+    let release = match rescan(parked, record) {
+        Ok(release) => release,
+        Err(message) => return Ok(Err((ReviewReason::UnsupportedInput(message), None))),
+    };
+    let root = parked.parent().expect("parked releases have a parent");
+    if let Some(detail) =
+        check_release(parked, originals, root, tools).map_err(|error| error.to_string())?
+    {
+        return Ok(Err((ReviewReason::DamagedAudio, Some(detail))));
+    }
+    let copies = find_copies(parked).map_err(|error| error.to_string())?;
+    if !copies.is_empty() {
+        return Ok(Err((
+            ReviewReason::DuplicateTracks,
+            Some(describe(&copies)),
+        )));
+    }
+    Ok(Ok(release))
+}
+
 fn reason_code(reason: &ReviewReason) -> (&'static str, Option<String>) {
     match reason {
         ReviewReason::DuplicateTracklistsDiffer => ("duplicate-tracklists-differ", None),
@@ -446,6 +598,7 @@ fn reason_code(reason: &ReviewReason) -> (&'static str, Option<String>) {
         ReviewReason::DamagedAudio => ("damaged-audio", None),
         ReviewReason::DuplicateTracks => ("duplicate-tracks", None),
         ReviewReason::DuplicateRelease => ("duplicate-release", None),
+        ReviewReason::Recovered => ("recovered", None),
     }
 }
 
@@ -523,9 +676,11 @@ pub struct ItemView {
 }
 
 /// A duplicate release is settled with Keep both, Keep this or Remove duplicate:
-/// approving it would import the copy beside the one that stays.
+/// approving it would import the copy beside the one that stays. A recovered
+/// one may be such a copy, or damaged, until it is checked.
 fn release_can_approve(record: &ReleaseRecord) -> bool {
-    matches!(record.status, ItemStatus::Review(ref reason) if *reason != ReviewReason::DuplicateRelease)
+    matches!(record.status, ItemStatus::Review(ref reason)
+        if !matches!(reason, ReviewReason::DuplicateRelease | ReviewReason::Recovered))
         && record.artist.is_some()
 }
 
@@ -542,7 +697,8 @@ fn release_needs_artist(record: &ReleaseRecord) -> bool {
 fn item_can_retry(item: &Item) -> bool {
     matches!(
         item.status,
-        ItemStatus::Failed(_) | ItemStatus::Review(ReviewReason::PasswordRequired)
+        ItemStatus::Failed(_)
+            | ItemStatus::Review(ReviewReason::PasswordRequired | ReviewReason::Recovered)
     )
 }
 
@@ -674,6 +830,8 @@ enum ImportFailure {
 
 struct Inner {
     ledger: Ledger,
+    /// Whether this process has listed again what the ledger does not name.
+    recovered: bool,
     seen: HashMap<String, Fingerprint>,
     /// Passwords typed for one waiting archive, by item id. Held in memory
     /// only until that item's next pass ends; never saved.
@@ -699,7 +857,10 @@ pub struct StagingService {
     ledger_path: PathBuf,
     /// Why the ledger could not be read at startup. While set, nothing saves
     /// over it, so the next start can read it again.
-    ledger_held: Option<String>,
+    ledger_held: Option<crate::infra::fs::HeldFile>,
+    /// The ledger was lost, so a folder at `<Artist>/<Album>` may be a release
+    /// that waits. Otherwise one no item names is the operator's.
+    ledger_lost: bool,
     tools: Tools,
     inner: Mutex<Inner>,
     /// Held for the length of one scan, so passes never overlap.
@@ -712,12 +873,20 @@ pub struct StagingService {
 impl StagingService {
     pub fn new(config: StagingConfig, data_dir: &Path, tools: Tools) -> Self {
         let ledger_path = data_dir.join("staging.json");
-        let (mut ledger, ledger_held) = match crate::infra::fs::load_state::<Ledger>(&ledger_path) {
+        let loaded = crate::infra::fs::load_state::<Ledger>(&ledger_path);
+        // Set aside by this start, or by one that ended before it saved a new
+        // ledger.
+        let ledger_lost = match &loaded {
+            Ok(Some(_)) => false,
+            Ok(None) => crate::infra::fs::newest_set_aside(&ledger_path).is_some(),
+            Err(_) => true,
+        };
+        let (mut ledger, ledger_held) = match loaded {
             Ok(ledger) => (ledger.unwrap_or_default(), None),
             Err(unusable) => {
                 tracing::error!(path = %ledger_path.display(), "staging ledger cannot be used: {unusable}");
                 let held = match unusable {
-                    crate::infra::fs::Unusable::Held(reason) => Some(reason),
+                    crate::infra::fs::Unusable::Held(held) => Some(held),
                     crate::infra::fs::Unusable::SetAside { .. } => None,
                 };
                 (Ledger::default(), held)
@@ -739,9 +908,11 @@ impl StagingService {
             config,
             ledger_path,
             ledger_held,
+            ledger_lost,
             tools,
             inner: Mutex::new(Inner {
                 ledger,
+                recovered: false,
                 seen: HashMap::new(),
                 typed: HashMap::new(),
             }),
@@ -752,6 +923,27 @@ impl StagingService {
 
     pub fn config(&self) -> &StagingConfig {
         &self.config
+    }
+
+    /// What the user must know when the ledger was reset or is held.
+    pub fn notice(&self) -> Option<StateNotice> {
+        StateNotice::of(
+            StateFile::Staging,
+            &self.ledger_path,
+            self.ledger_held.as_ref(),
+        )
+    }
+
+    /// Why staging does nothing for now: the ledger is held, so nothing it
+    /// does could be recorded.
+    pub fn paused(&self) -> Option<String> {
+        self.ledger_held.as_ref().map(|held| {
+            format!(
+                "staging is paused: {} cannot be used ({}); fix it, then restart the server",
+                self.ledger_path.display(),
+                held.kind
+            )
+        })
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -768,8 +960,14 @@ impl StagingService {
         });
         items
             .into_iter()
-            .map(|(id, item)| view_of(&self.config.dir, id, item))
+            .map(|(id, item)| self.view(id, item))
             .collect()
+    }
+
+    fn view(&self, id: &str, item: &Item) -> ItemView {
+        let mut view = view_of(&self.config.dir, id, item);
+        view.can_retry &= self.ledger_held.is_none();
+        view
     }
 
     fn dir(&self, kind: &str, id: &str) -> PathBuf {
@@ -805,8 +1003,8 @@ impl StagingService {
     }
 
     fn persist(&self, inner: &Inner) {
-        if let Some(reason) = &self.ledger_held {
-            tracing::error!(path = %self.ledger_path.display(), %reason, "staging ledger could not be read when the server started; not saving over it until it restarts");
+        if let Some(held) = &self.ledger_held {
+            tracing::error!(path = %self.ledger_path.display(), reason = %held.reason, "staging ledger could not be read when the server started; not saving over it until it restarts");
             return;
         }
         let result = serde_json::to_vec_pretty(&inner.ledger)
@@ -831,7 +1029,7 @@ impl StagingService {
             let result = change(item);
             item.updated_at = now();
             Self::redact(item, typed.as_deref());
-            let view = view_of(&self.config.dir, id, item);
+            let view = self.view(id, item);
             self.persist(&inner);
             (result, view)
         };
@@ -915,6 +1113,9 @@ impl StagingService {
         let Ok(_pass) = self.pass.try_lock() else {
             return false;
         };
+        if !self.recover(host).await || self.ledger_held.is_some() {
+            return true;
+        }
         let dir = self.inbox();
         let names = match tokio::task::spawn_blocking(move || list_entries(&dir)).await {
             Ok(Ok(names)) => names,
@@ -952,6 +1153,65 @@ impl StagingService {
         true
     }
 
+    /// Lists again, once per process, what waits in the staging folder and no
+    /// item names: everything there after the ledger was lost, and what an
+    /// interrupted save left out otherwise. Moves nothing and decides nothing.
+    /// Returns `false` when the folder cannot be read yet: the pass must save
+    /// nothing, or a lost ledger would count as whole on the next start.
+    async fn recover(&self, host: &StagingHost<'_>) -> bool {
+        let (ids, paths) = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            if inner.recovered {
+                return true;
+            }
+            let items = &inner.ledger.items;
+            let paths = items
+                .iter()
+                .flat_map(|(id, item)| {
+                    item.releases
+                        .iter()
+                        .map(move |record| release_dir(&self.config.dir, id, record))
+                })
+                .collect();
+            (items.keys().cloned().collect(), paths)
+        };
+        let (dir, lost) = (self.config.dir.clone(), self.ledger_lost);
+        let listed = Self::blocking(move || unlisted(&dir, &ids, &paths, lost))
+            .await
+            .and_then(|found| found.map_err(|error| error.to_string()));
+        let found = match listed {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::error!(%error, dir = %self.config.dir.display(), "staging folder cannot be read; trying again on the next pass");
+                return false;
+            }
+        };
+        let views: Vec<ItemView> = {
+            let mut inner = self.inner.lock().expect("staging ledger lock");
+            inner.recovered = true;
+            let views = found.iter().map(|(id, item)| self.view(id, item)).collect();
+            // All in one save: a crash before it finds the ledger still lost,
+            // and so does a start on a folder that turns out empty.
+            if !found.is_empty() {
+                inner.ledger.items.extend(found);
+                self.persist(&inner);
+            }
+            views
+        };
+        if !views.is_empty() {
+            tracing::warn!(
+                count = views.len(),
+                "staged releases missing from the ledger were listed again"
+            );
+        }
+        for view in views {
+            let _ = host
+                .events
+                .publish(EVENT_CHANNEL, &serde_json::json!({ "item": view }));
+        }
+        true
+    }
+
     /// Gives a finished inbox entry a queued item, unless it already has one.
     fn admit(&self, name: &str, host: &StagingHost<'_>) {
         let id = {
@@ -967,7 +1227,7 @@ impl StagingService {
             {
                 return;
             }
-            let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            let id = new_id();
             inner.ledger.items.insert(
                 id.clone(),
                 Item {
@@ -1002,6 +1262,9 @@ impl StagingService {
         }) else {
             return;
         };
+        if let Err(message) = self.recheck(id, host).await {
+            return self.fail(id, host, message);
+        }
         let work = self.dir(WORK, id);
         let originals = self.dir(ORIGINALS, id);
         if adopted && !work.exists() {
@@ -1230,6 +1493,52 @@ impl StagingService {
             .await;
         }
         self.finish(id, host, &work, &originals).await;
+    }
+
+    /// Decides each recovered release of the item as `process` does one fresh
+    /// from preparation, but where it waits: its audio and its copies are
+    /// checked before it is compared with what the library and staging hold.
+    async fn recheck(&self, id: &str, host: &StagingHost<'_>) -> Result<(), String> {
+        let recovered: Vec<ReleaseRecord> = {
+            let inner = self.inner.lock().expect("staging ledger lock");
+            let item = inner.ledger.items.get(id);
+            item.into_iter()
+                .flat_map(|item| &item.releases)
+                .filter(|record| record.status == ItemStatus::Review(ReviewReason::Recovered))
+                .cloned()
+                .collect()
+        };
+        for record in recovered {
+            let parked = self.parked_dir(id, &record)?;
+            let (from, filed) = (parked.clone(), record.clone());
+            let (originals, tools) = (self.dir(ORIGINALS, id), self.tools.clone());
+            let checked = host
+                .write_queue
+                .run_for_folder_checked(&parked, async move {
+                    spawn_write_blocking(move || check_in_place(&from, &filed, &originals, &tools))
+                        .await
+                })
+                .await
+                .map_err(|error| format!("write queue unavailable: {error}"))?
+                .map_err(|error| error.to_string())??;
+            match checked {
+                Ok(release) => {
+                    self.redecide(id, host, &record.name, release, &[], "")
+                        .await?;
+                }
+                Err((reason, detail)) => {
+                    self.update(id, host, |item| {
+                        if let Some(found) =
+                            item.releases.iter_mut().find(|r| r.name == record.name)
+                        {
+                            found.status = ItemStatus::Review(reason);
+                            found.detail = detail;
+                        }
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn fail(&self, id: &str, host: &StagingHost<'_>, message: String) {
@@ -2404,7 +2713,7 @@ impl StagingService {
                 .ok_or_else(|| format!("unknown staging item {id}"))?;
             if !item_can_retry(item) {
                 return Err(
-                    "only a failed item or one waiting for a password can be retried".into(),
+                    "only a failed item, a recovered one or one waiting for a password can be retried".into(),
                 );
             }
             if let Some(password) = password {
@@ -2420,6 +2729,16 @@ impl StagingService {
         self.update(id, host, |item| {
             item.status = ItemStatus::Queued;
             item.detail = None;
+            // One that failed where it waits is checked again. Dropping it
+            // would leave its folder with no row.
+            for record in &mut item.releases {
+                if matches!(record.status, ItemStatus::Failed(_))
+                    && release_dir(&self.config.dir, id, record).is_dir()
+                {
+                    record.status = ItemStatus::Review(ReviewReason::Recovered);
+                    record.detail = None;
+                }
+            }
             item.releases
                 .retain(|record| !matches!(record.status, ItemStatus::Failed(_)));
         });
@@ -2427,7 +2746,7 @@ impl StagingService {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::staging::test_support::{
@@ -4868,5 +5187,310 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
 
         assert_eq!(std::fs::read_to_string(&ledger_path).unwrap(), original);
         assert_eq!(names(&rig.data), ["staging.json"]);
+    }
+
+    /// Every row as (entry, status, reason, canRetry, canApprove of any release).
+    fn rows(service: &StagingService) -> Vec<(String, String, String, bool, bool)> {
+        let mut rows: Vec<_> = serde_json::to_value(service.list())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["entry"].as_str().unwrap().to_string(),
+                    item["status"].as_str().unwrap().to_string(),
+                    item["reason"].as_str().unwrap_or("").to_string(),
+                    item["canRetry"].as_bool().unwrap(),
+                    item["releases"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|release| release["canApprove"] == true),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn recovered_row(entry: &str) -> (String, String, String, bool, bool) {
+        (
+            entry.into(),
+            "review".into(),
+            "recovered".into(),
+            true,
+            false,
+        )
+    }
+
+    fn ids(service: &StagingService) -> Vec<String> {
+        let mut ids: Vec<_> = service.list().into_iter().map(|item| item.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Asks for the only item, or the one holding `folder`, to be checked again.
+    async fn check_again(service: &StagingService, folder: &str) {
+        let id = item_of(service, folder);
+        host_for(|host| service.retry(&id, None, host)).unwrap();
+        pass(service).await;
+    }
+
+    fn corrupt_ledger(rig: &Rig) {
+        std::fs::write(rig.data.join("staging.json"), "{ not json").unwrap();
+    }
+
+    /// Waiting releases at their library paths, one with no artist, one left
+    /// by the layout before that, and an interrupted preparation.
+    async fn staged_everywhere(rig: &Rig) {
+        let service = rig.service_importing(tools(), false);
+        drop_album(rig, "1987 - Faith", 2, 16);
+        crate::staging::test_support::track_folder(&rig.inbox().join("Mystery Album"), 2, 16);
+        pass(&service).await;
+        crate::staging::test_support::track_folder(
+            &rig.staging.join("_review/0ld0ld0ld0ld/Older Album"),
+            2,
+            16,
+        );
+        single_image_entry(&rig.staging.join(".work/abc123abc123/Wham"));
+    }
+
+    #[tokio::test]
+    async fn a_lost_ledger_lists_again_what_waits_on_disk_and_touches_none_of_it() {
+        // Why it matters: these releases dropped off the page, and only the
+        // log said so. What had been decided about each is gone, so each asks
+        // for a check, with auto import on too: that would import them.
+        let rig = rig();
+        staged_everywhere(&rig).await;
+        let unsorted = names(&rig.staging.join(".unsorted")).remove(0);
+        let before = tree(&rig.staging);
+        corrupt_ledger(&rig);
+        // Set aside by a start that ended before its first scan.
+        drop(rig.service(tools()));
+        assert!(!rig.data.join("staging.json").exists());
+
+        let service = rig.service(tools());
+        pass(&service).await;
+
+        let expected = [
+            recovered_row(&format!(".unsorted/{unsorted}/Mystery Album")),
+            recovered_row("George Michael/1987 - Faith"),
+            recovered_row("Wham"),
+            recovered_row("_review/0ld0ld0ld0ld/Older Album"),
+        ];
+        assert_eq!(rows(&service), expected);
+        let faith = release_named(&service, "1987 - Faith");
+        assert_eq!(faith["artist"], "George Michael", "{faith}");
+        assert_eq!(faith["tracks"], 2, "{faith}");
+        assert_eq!(tree(&rig.staging), before, "nothing moved");
+        assert!(tree(&rig.music).is_empty(), "nothing imported");
+        let first = ids(&service);
+
+        let restarted = rig.service(tools());
+        pass(&restarted).await;
+        assert_eq!(ids(&restarted), first, "listed once, however often it runs");
+        assert_eq!(rows(&restarted), expected);
+    }
+
+    #[tokio::test]
+    async fn a_lost_ledger_stays_lost_until_the_staging_folder_can_be_read() {
+        // Why it matters: a network volume can come up after the server. An
+        // empty list saved before it does would count as whole from then on,
+        // and what waits would never be listed again.
+        let rig = rig();
+        staged_everywhere(&rig).await;
+        corrupt_ledger(&rig);
+        let away = rig.data.join("not mounted yet");
+        let service = rig.service(tools());
+        std::fs::rename(&rig.staging, &away).unwrap();
+        pass(&service).await;
+        assert!(rows(&service).is_empty());
+        assert!(!rig.data.join("staging.json").exists());
+
+        std::fs::rename(&away, &rig.staging).unwrap();
+        pass(&service).await;
+
+        assert_eq!(rows(&service).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_healthy_ledger_lists_only_what_soundrobe_put_in_staging() {
+        // `.unsorted` and `.work` hold only what the server put there, so what
+        // no item names is lost. A folder at Artist/Album may be the
+        // operator's, and nothing says it is not while the ledger is whole.
+        let rig = rig();
+        staged_everywhere(&rig).await;
+        crate::staging::test_support::track_folder(&rig.staging.join("Mine/My Album"), 1, 16);
+
+        let service = rig.service_importing(tools(), false);
+        pass(&service).await;
+
+        let listed: Vec<_> = rows(&service)
+            .into_iter()
+            .map(|(entry, _, reason, _, _)| (entry, reason))
+            .collect();
+        let expect = |entry: &str, reason: &str| (entry.to_string(), reason.to_string());
+        assert_eq!(
+            listed,
+            [
+                expect("George Michael", "ready-to-import"),
+                expect("Mystery Album", "no-artist"),
+                expect("Wham", "recovered"),
+                expect("_review/0ld0ld0ld0ld/Older Album", "recovered"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recovered_copy_still_blocks_promotion_once_checked() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+        let first = parked_at(&rig, &service, "1987 - Faith");
+        drop_copy_of(&rig, &first, "Faith (another rip)");
+        pass(&service).await;
+        corrupt_ledger(&rig);
+        let service = rig.service_importing(tools(), false);
+        pass(&service).await;
+
+        for folder in ["1987 - Faith", "Faith (another rip)"] {
+            let id = item_of(&service, folder);
+            let hosting = Hosting::new();
+            let noop = |_: &Path| {};
+            let refused = service.approve(&id, None, &hosting.host(&noop)).await;
+            assert!(refused.is_err(), "approved before it was checked");
+        }
+        check_again(&service, "1987 - Faith").await;
+        check_again(&service, "Faith (another rip)").await;
+
+        let kept = release_named(&service, "1987 - Faith");
+        assert_eq!(kept["reason"], "ready-to-import", "{kept}");
+        let copy = release_named(&service, "Faith (another rip)");
+        assert_eq!(copy["reason"], "duplicate-release", "{copy}");
+        assert_eq!(copy["kept"], first.to_string_lossy().as_ref(), "{copy}");
+        assert_eq!(copy["canApprove"], false, "{copy}");
+    }
+
+    #[tokio::test]
+    async fn checking_a_recovered_release_finds_its_damage_again_instead_of_importing_it() {
+        let rig = rig();
+        let service = rig.service(tools());
+        faith_entry(&rig, 2);
+        let damaged = rig.inbox().join("George Michael/1987 - Faith/02.flac");
+        truncate(&damaged);
+        pass(&service).await;
+        corrupt_ledger(&rig);
+        let service = rig.service(tools());
+        pass(&service).await;
+
+        check_again(&service, "1987 - Faith").await;
+
+        let release = release_named(&service, "1987 - Faith");
+        assert_eq!(release["reason"], "damaged-audio", "{release}");
+        assert!(tree(&rig.music).is_empty());
+    }
+
+    #[tokio::test]
+    async fn checking_a_recovered_release_with_copies_or_no_artist_asks_what_it_asked_before() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        faith_with_a_copy(&rig);
+        crate::staging::test_support::track_folder(&rig.inbox().join("Mystery Album"), 2, 16);
+        pass(&service).await;
+        corrupt_ledger(&rig);
+        let service = rig.service_importing(tools(), false);
+        pass(&service).await;
+
+        check_again(&service, "1987 - Faith").await;
+        check_again(&service, "Mystery Album").await;
+
+        let copies = release_named(&service, "1987 - Faith");
+        assert_eq!(copies["reason"], "duplicate-tracks", "{copies}");
+        let mystery = release_named(&service, "Mystery Album");
+        assert_eq!(mystery["reason"], "no-artist", "{mystery}");
+    }
+
+    #[tokio::test]
+    async fn a_recovered_preparation_goes_on_when_it_is_checked() {
+        let rig = rig();
+        single_image_entry(&rig.staging.join(".work/abc123abc123/George Michael"));
+        corrupt_ledger(&rig);
+        let service = rig.service_importing(tools(), false);
+        pass(&service).await;
+        assert_eq!(rows(&service), [recovered_row("George Michael")]);
+
+        host_for(|host| service.retry("abc123abc123", None, host)).unwrap();
+        pass(&service).await;
+
+        let release = release_named(&service, "1987 - Faith");
+        assert_eq!(release["reason"], "ready-to-import", "{release}");
+        assert_eq!(service.list().len(), 1);
+    }
+
+    /// Without the ledger the server cannot record what it does, and the next
+    /// start reads the old one again: whatever moved meanwhile would be lost.
+    #[tokio::test]
+    async fn a_held_ledger_lists_what_waits_and_changes_nothing_until_it_can_be_read() {
+        let rig = rig();
+        staged_everywhere(&rig).await;
+        let ledger_path = rig.data.join("staging.json");
+        let original = std::fs::read_to_string(&ledger_path).unwrap();
+        single_image_entry(&rig.inbox().join("New Download"));
+        let before = tree(&rig.staging);
+        set_mode(&ledger_path, 0o200);
+
+        let service = rig.service(tools());
+        pass(&service).await;
+        set_mode(&ledger_path, 0o600);
+
+        assert_eq!(rows(&service).len(), 4, "{:?}", rows(&service));
+        for (entry, status, reason, can_retry, can_approve) in rows(&service) {
+            assert_eq!((status.as_str(), reason.as_str()), ("review", "recovered"));
+            assert!(!can_retry && !can_approve, "{entry}");
+        }
+        assert!(service.paused().unwrap().contains("staging.json"));
+        assert_eq!(
+            tree(&rig.staging),
+            before,
+            "the download stays in the inbox"
+        );
+        assert_eq!(std::fs::read_to_string(&ledger_path).unwrap(), original);
+        let notice = serde_json::to_value(service.notice()).unwrap();
+        assert_eq!(notice["file"], "staging", "{notice}");
+        assert_eq!(notice["problem"], "held", "{notice}");
+
+        let restarted = rig.service_importing(tools(), false);
+        assert_eq!(restarted.paused(), None);
+        assert_eq!(restarted.notice(), None);
+        let faith = release_named(&restarted, "1987 - Faith");
+        assert_eq!(faith["reason"], "ready-to-import", "{faith}");
+    }
+
+    #[tokio::test]
+    async fn a_release_that_failed_to_import_from_where_it_waits_stays_listed_on_a_retry() {
+        let rig = rig();
+        let service = rig.service_importing(tools(), false);
+        drop_album(&rig, "1987 - Faith", 2, 16);
+        pass(&service).await;
+        corrupt_ledger(&rig);
+        // Auto import is on, and a file stands where the artist folder goes.
+        std::fs::write(rig.music.join("George Michael"), "in the way").unwrap();
+        let service = rig.service(tools());
+        pass(&service).await;
+        check_again(&service, "1987 - Faith").await;
+        let failed = release_named(&service, "1987 - Faith");
+        assert_eq!(failed["status"], "failed", "{failed}");
+
+        std::fs::remove_file(rig.music.join("George Michael")).unwrap();
+        check_again(&service, "1987 - Faith").await;
+
+        let release = release_named(&service, "1987 - Faith");
+        assert_eq!(release["status"], "imported", "{release}");
+        assert_eq!(
+            tree(&rig.music.join("George Michael/1987 - Faith")),
+            ["01.flac", "02.flac"]
+        );
     }
 }

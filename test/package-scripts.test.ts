@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -15,6 +17,7 @@ interface PackageJson {
 }
 
 interface WorkflowStep {
+  id?: string;
   name?: string;
   if?: string;
   uses?: string;
@@ -24,13 +27,46 @@ interface WorkflowStep {
 }
 
 interface ReleaseWorkflow {
-  jobs: Record<string, { if?: string; "runs-on"?: string; steps: WorkflowStep[] }>;
+  jobs: Record<
+    string,
+    {
+      if?: string;
+      "runs-on"?: string;
+      permissions?: Record<string, string>;
+      steps: WorkflowStep[];
+    }
+  >;
 }
 
 function namedStep(workflow: ReleaseWorkflow, job: string, name: string): WorkflowStep {
   const step = workflow.jobs[job]?.steps.find((candidate) => candidate.name === name);
   expect(step, `${job} step ${name}`).toBeDefined();
   return step!;
+}
+
+function readTestsWorkflow(): ReleaseWorkflow {
+  return parse(readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8"));
+}
+
+/** Runs a shell script with stand-in executables first on PATH, as npm and CI do. */
+function runShell(
+  script: string,
+  executables: Record<string, string>,
+  env: Record<string, string> = {},
+) {
+  const bin = mkdtempSync(join(tmpdir(), "package-scripts-"));
+  try {
+    for (const [name, body] of Object.entries(executables)) {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    }
+    const result = spawnSync("bash", ["-e", "-c", script], {
+      encoding: "utf8",
+      env: { ...process.env, ...env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+    });
+    return { status: result.status, output: result.stdout + result.stderr };
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 }
 
 function readPackageJson(): PackageJson {
@@ -201,19 +237,59 @@ describe("package scripts", () => {
   it("runs renderer, mock-provider, evaluation, and Rust tests without native Node rebuilds", () => {
     const { scripts } = readPackageJson();
 
-    expect(scripts.test).toBe("npm run test:web && npm run test:rust && npm run test:mock-provider && npm run test:review-eval");
-    expect(scripts["test:rust"]).toBe("cargo test --manifest-path src-tauri/Cargo.toml");
+    expect(scripts["test:rust"]).toBe("cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml");
     expect(scripts["test:mock-provider"]).toBe("vitest run test/scripts/mock-provider-service.test.ts");
-    expect(scripts["test:review-eval"]).toBe("vitest run test/scripts/review-auto-tag-subset.test.ts test/scripts/build-auto-tag-eval-suite.test.ts && python3 -B scripts/auto-tag-eval-replay/test_paired.py && node --test scripts/auto-tag-eval-replay/test_paired_cli.cjs");
+    for (const suite of [
+      "vitest run test/scripts/review-auto-tag-subset.test.ts test/scripts/build-auto-tag-eval-suite.test.ts",
+      "python3 -B scripts/auto-tag-eval-replay/test_paired.py",
+      "node --test scripts/auto-tag-eval-replay/test_paired_cli.cjs",
+    ]) {
+      expect(scripts["test:review-eval"]).toContain(suite);
+    }
     expect(scripts["test:native-node"]).toBeUndefined();
+  });
+
+  // Intent: one run shows every failure. A chain of `&&` stops at the first
+  // failing suite, and the suites after it once went unrun in CI for a month.
+  it("runs every npm test suite after one fails, and still fails", () => {
+    const { scripts } = readPackageJson();
+    const npm = `echo "ran $*"; test "$2" != "$FAILING_SUITE"`;
+    const suites = ["test:web", "test:rust", "test:mock-provider", "test:review-eval"];
+
+    for (const failing of suites) {
+      const { status, output } = runShell(scripts.test, { npm }, { FAILING_SUITE: failing });
+      expect(output.match(/^ran .*$/gm), failing).toEqual(suites.map((suite) => `ran run ${suite}`));
+      expect(status, failing).not.toBe(0);
+      expect(output, "the last line names what failed").toMatch(
+        new RegExp(`Failed suites: ${failing}\\n$`),
+      );
+    }
+    expect(runShell(scripts.test, { npm }, { FAILING_SUITE: "none" }).status).toBe(0);
+  });
+
+  it("runs every evaluation suite after one fails, and still fails", () => {
+    const { scripts } = readPackageJson();
+    const tools = ["vitest", "python3", "node"];
+    const executables = Object.fromEntries(
+      tools.map((tool) => [tool, `echo "ran ${tool}"; test "$FAILING_TOOL" != ${tool}`]),
+    );
+
+    for (const failing of tools) {
+      const { status, output } = runShell(scripts["test:review-eval"], executables, {
+        FAILING_TOOL: failing,
+      });
+      expect(output.match(/^ran .*$/gm), failing).toEqual(tools.map((tool) => `ran ${tool}`));
+      expect(status, failing).not.toBe(0);
+    }
+    expect(
+      runShell(scripts["test:review-eval"], executables, { FAILING_TOOL: "none" }).status,
+    ).toBe(0);
   });
 
   it("checks out the history that the evaluation tests read", () => {
     // test_paired_cli.cjs compares provider sources at two pinned commits, which
     // a depth-1 checkout does not contain.
-    const workflow: ReleaseWorkflow = parse(
-      readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8"),
-    );
+    const workflow = readTestsWorkflow();
     const checkout = workflow.jobs.unit.steps.find((step) =>
       step.uses?.startsWith("actions/checkout@"),
     );
@@ -233,11 +309,11 @@ describe("package scripts", () => {
     );
 
     expect(scripts["test:rust:server"]).toBe(
-      "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features server",
+      "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml --no-default-features --features server",
     );
 
-    // The local gate names each suite so every one runs and reports; `npm test`
-    // chains with `&&`, which is what let a failing suite hide the rest.
+    // The local gate names each suite so every one runs and reports, as
+    // `npm test` does, and adds the server suite.
     const testRecipe = justfile.slice(justfile.indexOf("test: _deps-check"));
     expect(testRecipe).toContain("status=0");
     for (const suite of [
@@ -273,6 +349,103 @@ describe("package scripts", () => {
     expect(namedStep(workflowJobs, "unit", "Install Linux dependencies").run).toBe(
       namedStep(workflowJobs, "rust-tests", "Install Linux dependencies").run,
     );
+  });
+
+  it("lints the server feature on Linux and its macOS-only code on macOS", () => {
+    // Clippy sees only what the feature and the platform compile. The desktop
+    // lint covers neither the server runtime nor its macOS-only supervisor.
+    const workflow = readTestsWorkflow();
+    const serverLint =
+      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --features server -- -D warnings";
+
+    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(
+      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    );
+    expect(namedStep(workflow, "lint", "Run Rust linter (server)").run).toBe(serverLint);
+    const macLint = namedStep(workflow, "desktop", "Run Rust linter (server, macOS)");
+    expect(macLint.run).toContain(serverLint);
+    // Only the ARM leg: the Intel leg already decides how long the run takes.
+    expect(macLint.if).toContain("matrix.os == 'macos-latest'");
+  });
+
+  it("runs each CI check even when an earlier one failed", () => {
+    // A step without a condition is skipped after a failure. Each check waits
+    // only for the step that installs what it needs.
+    const workflow = readTestsWorkflow();
+    const checks: Array<[job: string, after: string, steps: string[]]> = [
+      ["unit", "install", ["Run unit tests", "Run type tests", "Build renderer"]],
+      ["lint", "install", ["Run Rust linter", "Run Rust linter (server)", "Run TypeScript checks"]],
+      ["rust-tests", "tests", ["Run the offline background-tagging smoke"]],
+      ["desktop", "install", ["Run Rust linter (server, macOS)"]],
+    ];
+    for (const [job, after, names] of checks) {
+      const { steps } = workflow.jobs[job];
+      const ready = steps.findIndex((step) => step.id === after);
+      expect(ready, `${job} step with id ${after}`).toBeGreaterThanOrEqual(0);
+      for (const name of names) {
+        const check = namedStep(workflow, job, name);
+        expect(steps.indexOf(check), name).toBeGreaterThan(ready);
+        expect(check.if, `${job}: ${name}`).toContain("!cancelled()");
+        expect(check.if, `${job}: ${name}`).toContain(`steps.${after}.outcome`);
+      }
+    }
+    expect(namedStep(workflow, "rust-tests", "Run Rust tests").run).toContain("--no-fail-fast");
+  });
+
+  it("tells a job that never got a runner from a failed one, and fails for both", () => {
+    const workflow = readTestsWorkflow();
+    expect(workflow.jobs.required.permissions).toEqual({ actions: "read" });
+    const script = namedStep(workflow, "required", "Confirm all tests passed").run!;
+    const passed = {
+      UNIT_RESULT: "success",
+      DESKTOP_RESULT: "success",
+      LINT_RESULT: "success",
+      RUST_TESTS_RESULT: "success",
+    };
+    const jobs = (...entries: object[]) => ({
+      gh: `cat <<'JSON'\n${JSON.stringify({ jobs: entries })}\nJSON`,
+    });
+    const lint = { name: "Lint", conclusion: "success", runner_id: 7, steps: [] };
+    // As GitHub reported it for run 51237804513.
+    const unstarted = { name: "Desktop (macOS ARM)", conclusion: "cancelled", runner_id: 0, steps: [] };
+    const interrupted = { ...unstarted, name: "Desktop (Linux)", runner_id: 8 };
+    const broken = {
+      name: "Desktop (Windows)",
+      conclusion: "failure",
+      runner_id: 9,
+      steps: [
+        { name: "Install app dependencies", conclusion: "success" },
+        { name: "Run desktop tests", conclusion: "failure" },
+      ],
+    };
+    const itself = { name: "Required tests", conclusion: null, runner_id: 10, steps: [] };
+
+    expect(runShell(script, jobs(lint, itself), passed).status).toBe(0);
+    for (const name of Object.keys(passed)) {
+      for (const result of ["failure", "cancelled", "skipped"]) {
+        const { status } = runShell(script, jobs(lint, itself), { ...passed, [name]: result });
+        expect(status, `${name}=${result}`).not.toBe(0);
+      }
+    }
+
+    const mixed = runShell(script, jobs(lint, unstarted, interrupted, broken, itself), {
+      ...passed,
+      DESKTOP_RESULT: "failure",
+    });
+    expect(mixed.status).not.toBe(0);
+    expect(mixed.output).toContain("Lint: success");
+    expect(mixed.output).toMatch(/Desktop \(macOS ARM\): never started.*no runner/);
+    expect(mixed.output).toMatch(/Desktop \(Linux\): cancelled$/m);
+    expect(mixed.output).toMatch(/Desktop \(Windows\): failure in "Run desktop tests"/);
+    expect(mixed.output).not.toContain("Required tests:");
+
+    // The list only explains the verdict: losing it must not change the verdict.
+    const unlisted = { gh: "echo unavailable >&2; exit 1" };
+    expect(runShell(script, unlisted, passed).status).toBe(0);
+    const blind = runShell(script, unlisted, { ...passed, DESKTOP_RESULT: "cancelled" });
+    expect(blind.status).not.toBe(0);
+    expect(blind.output).toContain("Could not list the jobs");
+    expect(blind.output).toContain("desktop: cancelled");
   });
 
   it("loads the local dotenv file for the credentialed OpenRouter release gate", () => {
@@ -385,7 +558,8 @@ describe("package scripts", () => {
     expect(workflow).toContain("macos-latest");
     expect(workflow).toContain("windows-latest");
     expect(workflow).toContain("ubuntu-22.04");
-    expect(workflow).toContain("npm test && npm run typecheck");
+    expect(workflow).toContain("run: npm test\n");
+    expect(workflow).toContain("run: npm run typecheck\n");
     expect(workflow).toContain("npm run test:e2e");
     expect(workflow).toContain("name: Required tests");
     expect(workflow).not.toContain("npm run dist:");

@@ -48,12 +48,24 @@ fn fixture_importing(nominated: bool, auto_import: bool) -> Fixture {
 /// `single_library` serves only `music` as `SOUNDROBE_LIBRARY_DIR` does, with
 /// the staging folder beside it rather than beside a base of libraries.
 fn fixture_serving(nominated: bool, auto_import: bool, single_library: bool) -> Fixture {
+    fixture_starting_from(nominated, auto_import, single_library, |_| ())
+}
+
+/// `prepare` fills the folder, with its `data` and `staging`, before the
+/// server starts.
+fn fixture_starting_from(
+    nominated: bool,
+    auto_import: bool,
+    single_library: bool,
+    prepare: impl FnOnce(&TempDir),
+) -> Fixture {
     let dir = TempDir::new();
     let library = dir.join("libraries");
     let music = library.join("music");
     std::fs::create_dir_all(&music).unwrap();
     let data = dir.join("data");
     std::fs::create_dir_all(&data).unwrap();
+    prepare(&dir);
     let mut config = ServerConfig::for_tests("https://soundrobe.test");
     config.data_dir = data.clone();
     config.library_root_dir = library.clone();
@@ -937,4 +949,77 @@ async fn keep_this_swaps_the_copy_that_stays_and_is_refused_for_a_library_album(
         body["error"].as_str().unwrap().contains("library album"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn state_files_that_were_reset_or_cannot_be_used_are_reported_to_the_browser() {
+    // Why it matters: tagging that is off, a list that started over and names
+    // that are not kept look like nothing happened unless the page says so.
+    let f = fixture_starting_from(true, false, false, |dir| {
+        for name in [
+            "background-tagging.json",
+            "staging.json",
+            "artist-aliases.json",
+        ] {
+            std::fs::write(dir.join("data").join(name), "{ \"secret\"").unwrap();
+        }
+    });
+
+    let (status, body) = f.command("state:notices", json!({})).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let told: Vec<_> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|notice| (notice["file"].clone(), notice["problem"].clone()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("background-tagging"), json!("set-aside")),
+            (json!("staging"), json!("set-aside")),
+            (json!("artist-aliases"), json!("held")),
+        ]
+    );
+    assert!(!body.to_string().contains("secret"), "{body}");
+    let (status, _) = f.command("state:notices", json!({"extra": 1})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let healthy = fixture();
+    let (_, body) = healthy.command("state:notices", json!({})).await;
+    assert_eq!(body, json!([]));
+}
+
+#[tokio::test]
+async fn staging_commands_are_refused_while_the_ledger_is_held() {
+    // A folder at the ledger's path cannot be read or set aside, so it is held.
+    let f = fixture_starting_from(true, true, false, |dir| {
+        std::fs::create_dir(dir.join("data").join("staging.json")).unwrap();
+        track_folder(
+            &dir.join("staging")
+                .join("George Michael")
+                .join("1987 - Faith"),
+            2,
+            16,
+        );
+    });
+    f.two_polls().await;
+
+    let items = f.items().await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["reason"], "recovered");
+    assert_eq!(items[0]["canRetry"], false);
+    let id = items[0]["id"].as_str().unwrap();
+    for (name, payload) in [
+        ("staging:prepare-now", json!({})),
+        ("staging:retry", json!({"id": id})),
+        ("staging:approve", json!({"id": id})),
+    ] {
+        let (status, body) = f.command(name, payload).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("staging is paused"), "{name}: {error}");
+    }
+    assert!(tree(&f.music).is_empty());
 }

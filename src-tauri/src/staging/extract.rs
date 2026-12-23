@@ -530,7 +530,7 @@ pub fn extract_archive(archive: &Path, kind: ArchiveKind, tools: &Tools) -> Resu
     Ok(dest)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::test_support::*;
     use super::super::Passwords;

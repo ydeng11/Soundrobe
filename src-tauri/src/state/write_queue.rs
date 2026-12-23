@@ -666,21 +666,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    async fn assert_eventually_exclusive(queue: &WriteQueue) {
-        // A nonblocking attempt can see transient OS contention after the
-        // holder task finishes, so require eventual release within a bound.
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if queue.try_run_exclusive(async {}).await.is_some() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("exclusive lock remained unavailable after the holder finished");
-    }
-
     #[tokio::test]
     #[cfg(unix)]
     async fn finished_write_frees_profile_lock_while_a_forked_child_still_holds_its_descriptor() {
@@ -811,7 +796,10 @@ mod tests {
         assert!(second.try_run_exclusive(async { 8 }).await.is_none());
         release.notify_one();
         holding.await.unwrap();
-        assert_eventually_exclusive(&second).await;
+        assert!(
+            second.try_run_exclusive(async {}).await.is_some(),
+            "a finished holder must release the profile lock itself"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -858,7 +846,10 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(!observed.is_active());
-        assert_eventually_exclusive(&second).await;
+        assert!(
+            second.try_run_exclusive(async {}).await.is_some(),
+            "a finished holder must release the profile lock itself"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
