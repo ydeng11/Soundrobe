@@ -2481,7 +2481,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "auto_tag_album_first_tests.rs"]
 mod paired_tests;
 

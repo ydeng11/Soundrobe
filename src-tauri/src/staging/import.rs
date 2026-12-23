@@ -218,7 +218,7 @@ pub fn index_library(
     Ok(index)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::plan::Quality;
     use super::super::test_support::*;

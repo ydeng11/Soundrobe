@@ -314,7 +314,7 @@ pub fn prepare_entry(
     )))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::import::import_release;
     use super::super::plan::{plan, Decision};

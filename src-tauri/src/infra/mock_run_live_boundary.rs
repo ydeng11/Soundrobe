@@ -1,6 +1,8 @@
 //! Disabled hosted-request preparation; no activation or signer provisioning.
 use super::*;
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 pub(crate) const DISABLED_POLICY: &str = "disabled-hosted-boundary-v1;native-file;native-response-observation;no-live;no-retry;no-repair";
@@ -139,6 +141,7 @@ fn settings_sha(model: &str) -> String {
 }
 
 // Shared bounded custody checks for native trust/configuration/approval files.
+#[cfg(unix)]
 fn owner_bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
     require(path.is_absolute())?;
     require(path.parent().and_then(|p| p.canonicalize().ok()).as_deref() == path.parent())?;
@@ -168,6 +171,11 @@ fn owner_bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
     require(bytes.len() as u64 <= limit)?;
     Ok(bytes)
 }
+#[cfg(not(unix))]
+fn owner_bytes(_path: &std::path::Path, _limit: u64) -> Result<Vec<u8>, String> {
+    Err("mock_authority_unsupported_platform".into())
+}
+#[cfg(unix)]
 fn owner_directory(path: &std::path::Path) -> Result<(), String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| "approval_directory_unavailable")?;
     require(
@@ -177,6 +185,10 @@ fn owner_directory(path: &std::path::Path) -> Result<(), String> {
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.mode() & 0o077 == 0,
     )
+}
+#[cfg(not(unix))]
+fn owner_directory(_path: &std::path::Path) -> Result<(), String> {
+    Err("mock_authority_unsupported_platform".into())
 }
 
 /// Native-owned bootstrap capability; never deserialized from child IPC.
@@ -262,6 +274,7 @@ impl Rehearsal {
         payload: Value,
     ) -> Result<Approval, String> {
         use ring::signature::{Ed25519KeyPair, KeyPair};
+        #[cfg(unix)]
         if super::super::storage::is_scoped() {
             return Err("approval_signing_owner_process_required".into());
         }
@@ -426,6 +439,11 @@ impl CredentialFile {
     pub(crate) fn read(&self) -> Result<String, &'static str> {
         self.read_inner().ok_or("model_credential_unavailable")
     }
+    #[cfg(not(unix))]
+    fn read_inner(&self) -> Option<String> {
+        None
+    }
+    #[cfg(unix)]
     fn read_inner(&self) -> Option<String> {
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -510,6 +528,7 @@ impl CredentialFile {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn prepared_bootstrap_uses_owner_files_without_reading_credentials_or_fixture_trust() {
     use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -621,6 +640,7 @@ fn prepared_bootstrap_uses_owner_files_without_reading_credentials_or_fixture_tr
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn native_approval_verifier_is_owner_pinned_and_not_public_fixture_trust() {
     use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -823,6 +843,7 @@ fn disabled_boundary_keeps_external_request_exact_but_rejects_fixture_trust() {
         .is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn disabled_boundary_credentials_are_bounded_native_file_only_and_fail_redacted() {
     use std::os::unix::fs::PermissionsExt;

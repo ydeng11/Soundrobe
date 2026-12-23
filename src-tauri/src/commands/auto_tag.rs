@@ -8716,7 +8716,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     pub(super) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         let mut request = Vec::new();
         let mut buffer = [0_u8; 4096];
@@ -8759,7 +8758,6 @@ mod tests {
         write_http_response(&mut stream, "200 OK", &"x".repeat(16 << 20));
     }
 
-    #[cfg(unix)]
     pub(super) fn write_http_response(stream: &mut std::net::TcpStream, status: &str, body: &str) {
         let written = write!(
             stream,

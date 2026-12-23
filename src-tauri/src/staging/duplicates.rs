@@ -274,7 +274,7 @@ pub fn judge(release: &Release, held: &[Held], fpcalc: &Path) -> Result<Verdict>
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::test_support::*;
     use super::*;

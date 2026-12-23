@@ -4226,6 +4226,7 @@ async fn album_conventions_reserve_positions_from_current_run_corroboration() {
     assert_eq!((first.track_number, first.disc_number), (Some(2),Some(5)));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn lost_yo_mind_conflict_keeps_recording_id_held_during_album_research() {
     const DISPUTED: &str = "11111111-1111-4111-8111-111111111111";

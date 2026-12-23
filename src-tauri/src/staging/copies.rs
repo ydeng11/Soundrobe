@@ -171,7 +171,7 @@ pub fn describe(groups: &[CopyGroup]) -> String {
         .join("; ")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::test_support::*;
     use super::*;

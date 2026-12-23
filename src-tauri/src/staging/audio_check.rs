@@ -296,7 +296,7 @@ pub fn check_release(
     Ok((!problems.is_empty()).then(|| problems.join("; ")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::test_support::*;
     use super::*;

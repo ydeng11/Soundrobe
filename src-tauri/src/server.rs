@@ -5376,7 +5376,7 @@ async fn shutdown_signal(lifecycle: ServerLifecycle) {
     lifecycle.begin_shutdown();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod staging_tests;
 
 #[cfg(test)]
