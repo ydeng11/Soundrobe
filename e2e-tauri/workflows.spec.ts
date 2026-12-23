@@ -11,18 +11,24 @@ if (!manifest) {
 }
 
 async function clickButton(label: string, exact = true): Promise<void> {
-  const clicked = await browser.execute(
-    ({ buttonLabel, exactMatch }) => {
-      const button = Array.from(document.querySelectorAll("button")).find((candidate) => {
-        const text = candidate.textContent?.trim() ?? "";
-        return exactMatch ? text === buttonLabel : text.includes(buttonLabel);
-      });
-      button?.click();
-      return Boolean(button);
-    },
-    { buttonLabel: label, exactMatch: exact },
+  // Toolbar buttons stay disabled until a save settles in the renderer, which
+  // is after the file changes on disk. Clicking one then is silently ignored.
+  await browser.waitUntil(
+    () =>
+      browser.execute(
+        ({ buttonLabel, exactMatch }) => {
+          const button = Array.from(document.querySelectorAll("button")).find((candidate) => {
+            const text = candidate.textContent?.trim() ?? "";
+            return exactMatch ? text === buttonLabel : text.includes(buttonLabel);
+          });
+          if (!button || button.disabled) return false;
+          button.click();
+          return true;
+        },
+        { buttonLabel: label, exactMatch: exact },
+      ),
+    { timeoutMsg: `Button not found or still disabled: ${label}` },
   );
-  if (!clicked) throw new Error(`Button not found: ${label}`);
 }
 
 async function clickTrack(trackPath: string): Promise<void> {
