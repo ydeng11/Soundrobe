@@ -358,6 +358,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Optional AcoustID audio recognition can identify complete albums and track positions when ordinary metadata lookups cannot. Ambiguous or incomplete matches remain marked for review. Configure its application key in Tag sources or provider settings.
 
+- Browser Settings takes a free-text value — the lyrics service URL, a custom crontab —
+  as a draft with Save and Cancel and an "unsaved changes" warning, rather than saving
+  whatever was typed so far or losing it on navigation.
+
+- The browser Workspace now shows which albums background tagging left needing
+  review: they are named above the file table and marked in the folder tree, so
+  a flagged album can be opened where it is listed instead of only being found
+  by running a scan again.
+- The browser Workspace gained Search, Number and Convert for the album being
+  viewed, with the desktop app's behaviour rather than a reduced version of it.
+  Search narrows a provider query by artist, album, year, country, format,
+  catalog number and barcode, filters, sorts and pages the results, loads
+  per-release track counts on request, and finishes in a mapping step where each
+  local file can be re-pointed at a different provider track, hand-edited, or
+  left out of the write. Number writes sequential track numbers across the whole
+  open album using the desktop's ordering rules. Convert rewrites tags from file
+  names, one tag from another, or file names from tags, using the desktop's
+  presets, and refuses a run whose result would be identical to what is already
+  there.
+- Soundrobe can now run as a self-hosted web service: a password-protected
+  browser dashboard manages mounted music libraries through the existing Rust
+  metadata pipeline.
+- Background tagging can be scheduled. The service evaluates a crontab in the
+  operator's local time and starts unattended tagging runs on it, with the
+  reference product's quick presets (every minute through daily at midnight)
+  plus a custom expression. An unusable expression is refused rather than
+  stored, so a schedule can never be saved in a state where it silently never
+  fires. A report is visible under Monitoring.
+- Covered folders can be watched, so music added to them is tagged
+  automatically. Detection uses the folder's change time, so a watched folder
+  does not trigger a full library rescan, and a run started this way covers only
+  the new arrivals.
+- A Monitoring page shows whether background tagging is on, the crontab and its
+  next run, which folders are actually covered, in-progress runs with their
+  live step, the outcome of recent runs, the tagging state of each release the
+  service surveyed, and the service's own log.
+- A Settings page exposes the background-tagging controls (enable, schedule,
+  covered folders, watching, and whether to skip already-complete releases)
+  beside the application settings (online lookups, Discogs, lyrics download and
+  lyrics service URL, Chinese script conversion, assistant autonomy and debug
+  logging) and the running version.
+- A Workspace settings drawer controls whether the file-details editor is shown
+  and which metadata columns the file table displays. These are per-browser
+  preferences that survive a reload, and the file-name column cannot be hidden
+  because it identifies the rows.
+- The service writes its own log to `auto-tagger.log`, so Monitoring shows what
+  the running service did without attaching to its stdout.
+- The service scans mounted libraries, maintains a health index for releases
+  already tagged, automatically processes only releases that need tagging,
+  and leaves failed or ambiguous releases in the review queue for user input.
+- Docker and Compose deployment files provide a hardened non-root service,
+  persistent configuration, direct per-library mounts, and a health endpoint.
+- `just web-local <libraries-root>` now builds and starts the browser service
+  on loopback for local development, using the standalone app's settings by
+  default while still allowing an isolated data directory override.
+- The browser service now supports the `directory:read` command, returning a
+  folder's subdirectories and parsed tracks in one round trip so the workspace
+  can browse and list a folder without a request per file.
+
 ### Changed
 
 - Assisted genre fills now require a matching label in one affirmative `Genre:` or `Genres:` line from the same retrieved Discogs release notes; descriptive or conflicting notes leave the field unfilled for review.
@@ -608,67 +667,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Browser Settings now keeps saving unavailable until configuration loads
   successfully, tests protected provider credentials after a masked key is
   cleared, and sorts the browser Format column by codec.
-
-### Added
-
-- Browser Settings takes a free-text value — the lyrics service URL, a custom crontab —
-  as a draft with Save and Cancel and an "unsaved changes" warning, rather than saving
-  whatever was typed so far or losing it on navigation.
-
-- The browser Workspace now shows which albums background tagging left needing
-  review: they are named above the file table and marked in the folder tree, so
-  a flagged album can be opened where it is listed instead of only being found
-  by running a scan again.
-- The browser Workspace gained Search, Number and Convert for the album being
-  viewed, with the desktop app's behaviour rather than a reduced version of it.
-  Search narrows a provider query by artist, album, year, country, format,
-  catalog number and barcode, filters, sorts and pages the results, loads
-  per-release track counts on request, and finishes in a mapping step where each
-  local file can be re-pointed at a different provider track, hand-edited, or
-  left out of the write. Number writes sequential track numbers across the whole
-  open album using the desktop's ordering rules. Convert rewrites tags from file
-  names, one tag from another, or file names from tags, using the desktop's
-  presets, and refuses a run whose result would be identical to what is already
-  there.
-- Soundrobe can now run as a self-hosted web service: a password-protected
-  browser dashboard manages mounted music libraries through the existing Rust
-  metadata pipeline.
-- Background tagging can be scheduled. The service evaluates a crontab in the
-  operator's local time and starts unattended tagging runs on it, with the
-  reference product's quick presets (every minute through daily at midnight)
-  plus a custom expression. An unusable expression is refused rather than
-  stored, so a schedule can never be saved in a state where it silently never
-  fires. A report is visible under Monitoring.
-- Covered folders can be watched, so music added to them is tagged
-  automatically. Detection uses the folder's change time, so a watched folder
-  does not trigger a full library rescan, and a run started this way covers only
-  the new arrivals.
-- A Monitoring page shows whether background tagging is on, the crontab and its
-  next run, which folders are actually covered, in-progress runs with their
-  live step, the outcome of recent runs, the tagging state of each release the
-  service surveyed, and the service's own log.
-- A Settings page exposes the background-tagging controls (enable, schedule,
-  covered folders, watching, and whether to skip already-complete releases)
-  beside the application settings (online lookups, Discogs, lyrics download and
-  lyrics service URL, Chinese script conversion, assistant autonomy and debug
-  logging) and the running version.
-- A Workspace settings drawer controls whether the file-details editor is shown
-  and which metadata columns the file table displays. These are per-browser
-  preferences that survive a reload, and the file-name column cannot be hidden
-  because it identifies the rows.
-- The service writes its own log to `auto-tagger.log`, so Monitoring shows what
-  the running service did without attaching to its stdout.
-- The service scans mounted libraries, maintains a health index for releases
-  already tagged, automatically processes only releases that need tagging,
-  and leaves failed or ambiguous releases in the review queue for user input.
-- Docker and Compose deployment files provide a hardened non-root service,
-  persistent configuration, direct per-library mounts, and a health endpoint.
-- `just web-local <libraries-root>` now builds and starts the browser service
-  on loopback for local development, using the standalone app's settings by
-  default while still allowing an isolated data directory override.
-- The browser service now supports the `directory:read` command, returning a
-  folder's subdirectories and parsed tracks in one round trip so the workspace
-  can browse and list a folder without a request per file.
 
 ## [0.1.11] - 2026-09-16
 
