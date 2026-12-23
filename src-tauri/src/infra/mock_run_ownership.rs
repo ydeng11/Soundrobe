@@ -1348,14 +1348,17 @@ mod tests {
             .stderr(log)
             .spawn()
             .unwrap();
+        // The driver holds its owner lease and has no work left once it reports
+        // idle, so only the injected broker loss can end the run after this.
+        let driver_idle = root.join("driver-idle.json");
         let until = Instant::now() + Duration::from_secs(100);
-        while !root.join("authority/ready.json").exists() && Instant::now() < until {
+        while !driver_idle.exists() && Instant::now() < until {
             if child.try_wait().unwrap().is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let real_broker_ready = root.join("authority/ready.json").exists();
+        let driver_reached_real_broker = driver_idle.exists();
         if root.is_dir() {
             std::fs::write(root.join("fault.request"), b"broker-loss").unwrap();
         }
@@ -1369,12 +1372,12 @@ mod tests {
         };
         assert!(!status.success());
         assert!(
-            real_broker_ready,
-            "native ownership did not start the maintained broker; log {}",
+            driver_reached_real_broker,
+            "the maintained driver did not reach a live broker; log {}",
             root.with_extension("log").display()
         );
         let cause = super::super::recorded_stop_cause(&root.with_extension("log"), "anchor");
-        let broker_loss_outcomes = ["eof", "stop", "lease", "payload failed"];
+        let broker_loss_outcomes = ["eof", "stop", "lease"];
         assert!(
             broker_loss_outcomes.contains(&cause.as_str()),
             "broker loss did not end the anchor: {cause}"

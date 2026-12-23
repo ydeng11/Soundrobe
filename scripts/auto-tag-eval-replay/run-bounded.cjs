@@ -15,6 +15,13 @@ const canonical = value => value === null || typeof value !== 'object' ? JSON.st
 const fixtures = path.join(root, 'test/fixtures/tauri/auto-tag-eval');
 const scorer = path.join(root, 'scripts/auto-tag-eval-replay/score-observations.py');
 const orchestration = { childTimeoutMs: 600000, pythonTimeoutMs: 60000, inventoryTimeoutMs: 15000, inventoryBytes: 128 * 1024 * 1024 };
+// These fault controls idle once the broker holds the driver's lease and never
+// read media, so the tracked inventories replace the generated, untracked ones.
+const idleControls = ['broker-loss', 'journal-lock'];
+const trackedCorpora = { original: 'corpus.json', 'artist-batch-extension': 'artist-batch-extension/corpus.json' };
+const corpusFile = (population, control) => idleControls.includes(control)
+  ? path.join(fixtures, trackedCorpora[population])
+  : path.join(root, '.amp/in/eval-dummies', population, 'corpus.json');
 let admittedOutput;
 function pairedColdJobs() {
   const cases = {
@@ -67,7 +74,7 @@ function offlineResponseFixture(plan, planFile) {
   return binding(file);
 }
 function selectionSourceLocks({ binary, output, rehearsalFile, responseFixture, wireFixture, credentialFixture,
-  userBindings, userLabels, jobs, supervised }, beforeLaunch = false) {
+  userBindings, userLabels, jobs, supervised, control }, beforeLaunch = false) {
   const runtime = path.join(output, 'native-supervision.json');
   const files = [binary, __filename, scorer, ...(rehearsalFile ? [rehearsalFile] : []),
     ...(responseFixture ? [responseFixture.path] : []), ...(wireFixture ? [wireFixture.path] : []),
@@ -82,7 +89,7 @@ function selectionSourceLocks({ binary, output, rehearsalFile, responseFixture, 
     '.planning/research/bounded-assistance-machine-labels-20261111.json',
     '.planning/research/bounded-assistance-label-review-20261111.json',
     ...execFileSync('rg', ['--files', 'src-tauri/src'], { encoding: 'utf8' }).trim().split('\n').sort(),
-    ...jobs.flatMap(j => [path.join(root, '.amp/in/eval-dummies', j.population, 'corpus.json'),
+    ...jobs.flatMap(j => [corpusFile(j.population, control),
       path.join(fixtures, j.review)])];
   return [...new Set(files.map(p => path.resolve(p)))].map(file => beforeLaunch && file === runtime
     ? { path: path.relative(root, file), runtime: 'nativeSupervision' } : binding(file));
@@ -413,7 +420,7 @@ async function main(output, executable, userLabelDirectory, mode) {
     userBindings.userAcceptanceSeal.path, userBindings.userAcceptanceSeal.sha256], { timeout: orchestration.pythonTimeoutMs })) : null;
   const matchesUserLabels = job => userLabels && job.caseId === userLabels.caseId && job.profile === userLabels.profile;
   const locks = selectionSourceLocks({ binary, output, rehearsalFile, responseFixture, wireFixture,
-    credentialFixture, userBindings, userLabels, jobs, supervised });
+    credentialFixture, userBindings, userLabels, jobs, supervised, control: supervision?.control });
   save(path.join(output, 'source-and-tool-locks.json'), locks);
   const checkLocks = () => { for (const lock of locks) {
     if (binding(path.join(root, lock.path)).sha256 !== lock.sha256) throw Error(`Changed frozen source/tool: ${lock.path}`);
@@ -430,7 +437,7 @@ async function main(output, executable, userLabelDirectory, mode) {
     orchestration: { ...orchestration, ...(paired ? { inventoryBytes: 8388608 } : {}) }, userBindings });
   const independentLabels = read(path.join(root, '.planning/research/bounded-assistance-machine-labels-20261111.json'));
   const evaluations = jobs.flatMap(job => {
-    const corpus = read(path.join(root, '.amp/in/eval-dummies', job.population, 'corpus.json'));
+    const corpus = read(corpusFile(job.population, supervision?.control));
     const selected = corpus.cases.filter(c => c.caseId === job.caseId);
     if (selected.length !== 1) throw Error('Ambiguous requested physical case');
     return phases.map(phase => ({ name: job.name, ...(paired ? { arm: job.arm } : {}), caseId: job.caseId, profile: job.profile, phase,
@@ -474,10 +481,11 @@ async function main(output, executable, userLabelDirectory, mode) {
         retention: 'retain-authorized-local-test-evidence;no-deletion-duration-consent', liveAuthority: false },
       ...(supervised ? { supervision } : {}) }, undefined, supervision);
   const authority = durable ? activeAuthority : null;
-  if (supervised && supervision.control === 'journal-lock') {
-    // The owner lease is committed. Keep preparation writers out of the
-    // fault fixture so its Freeze is the transaction contending on the lock.
-    save(path.join(output, 'journal-driver-idle.json'), { requestedFieldSlots: 216, controlOnly: true });
+  if (supervised && idleControls.includes(supervision.control)) {
+    // The owner lease is committed. Keep preparation writers out of the fault
+    // fixture: the journal-lock Freeze must be the transaction contending on
+    // the lock, and only the broker's own loss may end a broker-loss run.
+    save(path.join(output, 'driver-idle.json'), { requestedFieldSlots: 216, controlOnly: true });
     await new Promise(() => {});
   }
   if (supervised && supervision.control === 'storage-denial') {
