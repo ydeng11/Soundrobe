@@ -186,8 +186,8 @@ impl WriteQueue {
             return Ok(());
         };
         let lock = open_profile_lock(lock_path, false).map_err(|err| err.to_string())?;
-        match lock_profile_file(&lock, true, true) {
-            Ok(()) => {}
+        let _lock = match lock_profile_file(&lock, true, true) {
+            Ok(()) => ProfileLock(lock),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 tracing::warn!(
                     "Marker recovery deferred while another runtime holds the profile queue"
@@ -195,7 +195,7 @@ impl WriteQueue {
                 return Ok(());
             }
             Err(error) => return Err(error.to_string()),
-        }
+        };
         let owner = library_authority::load_or_create_profile_id(&profile)
             .map_err(|error| error.to_string())?;
         for (run_id, path, relative) in pending {
@@ -244,7 +244,7 @@ impl WriteQueue {
         &self,
         exclusive: bool,
         nonblocking: bool,
-    ) -> io::Result<Option<std::fs::File>> {
+    ) -> io::Result<Option<ProfileLock>> {
         if self.0.authority.get().is_some() && self.0.recovery.get().is_none() {
             return Err(io::Error::other(
                 "Library write authority requires a recovery worker",
@@ -262,7 +262,7 @@ impl WriteQueue {
         })?;
         loop {
             match lock_profile_file(&file, exclusive, true) {
-                Ok(()) => return Ok(Some(file)),
+                Ok(()) => return Ok(Some(ProfileLock(file))),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock && !nonblocking => {
                     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                 }
@@ -513,6 +513,33 @@ fn lock_profile_file(file: &std::fs::File, exclusive: bool, nonblocking: bool) -
     }
 }
 
+/// A held profile lock, released before its descriptor closes. The lock
+/// belongs to the open file description, which a child forked by another
+/// thread shares until it execs, so closing alone can outlive the holder.
+struct ProfileLock(std::fs::File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        unlock_profile_file(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn unlock_profile_file(file: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            tracing::warn!(%error, "Could not explicitly release the write queue lock");
+            break;
+        }
+    }
+}
+
+/// Child processes do not inherit Rust's file handles on Windows.
+#[cfg(windows)]
+fn unlock_profile_file(_file: &std::fs::File) {}
+
 struct ActivityGuard {
     inner: Arc<WriteQueueInner>,
 }
@@ -531,7 +558,7 @@ impl Drop for ActivityGuard {
 }
 
 pub(crate) struct QueueLease {
-    _profile: Option<std::fs::File>,
+    _profile: Option<ProfileLock>,
     _activity: ActivityGuard,
     _coordination: QueueCoordination,
     _gate: Option<OwnedMutexGuard<()>>,
@@ -652,6 +679,49 @@ mod tests {
         })
         .await
         .expect("exclusive lock remained unavailable after the holder finished");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn finished_write_frees_profile_lock_while_a_forked_child_still_holds_its_descriptor() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::CommandExt;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let queue = WriteQueue::for_profile(&root, None).unwrap();
+        let other_runtime = WriteQueue::for_profile(&root, None).unwrap();
+        let (mut parent_gate, child_gate) = UnixStream::pair().unwrap();
+        // Any thread that spawns with pre_exec forks first, and the child holds a
+        // copy of every open descriptor until it execs. Keep one child there.
+        let spawner = queue
+            .run(async {
+                let gate = child_gate.as_raw_fd();
+                let mut command = std::process::Command::new("/usr/bin/true");
+                unsafe {
+                    command.pre_exec(move || {
+                        let mut release = 0_u8;
+                        libc::write(gate, [1_u8].as_ptr().cast(), 1);
+                        libc::read(gate, (&raw mut release).cast(), 1);
+                        Ok(())
+                    });
+                }
+                let spawner = std::thread::spawn(move || command.spawn().unwrap().wait());
+                let mut forked = [0_u8];
+                parent_gate.read_exact(&mut forked).unwrap();
+                spawner
+            })
+            .await;
+        let released = other_runtime.try_run_exclusive(async {}).await.is_some();
+        parent_gate.write_all(&[1]).unwrap();
+        assert!(spawner.join().unwrap().unwrap().success());
+        assert!(
+            released,
+            "a finished write must release the profile queue itself; otherwise startup \
+             recovery and other runtimes see it busy until an unrelated child execs"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
