@@ -64,7 +64,8 @@ chardetng = "0.1"
 encoding_rs = "0.8"
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
-opencc-fmmseg = "0.11"
+# Pinned: a dictionary update changes the Chinese text written to tags.
+opencc-fmmseg = "=0.11.4"
 sha2 = "0.10"
 # FLAC STREAMINFO uses MD5 to verify lossless decoded PCM, not authentication.
 md-5 = "0.10.6"
