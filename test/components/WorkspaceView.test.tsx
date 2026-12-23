@@ -672,7 +672,7 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply to 1 file" }));
 
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
-    expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { artists: ["Artist", "Visitor"] } }]);
+    expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { artists: ["Artist", "Visitor"], artist: "Artist & Visitor" } }]);
     await waitFor(() => expect(screen.queryByLabelText("Artists: Guest")).toBeNull());
   });
 
@@ -683,7 +683,7 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     expect(screen.getByLabelText("Artist: Guest")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove Guest" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: guest.path, fields: { artists: ["Artist"] } }]));
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: guest.path, fields: { artists: ["Artist"], artist: "Artist" } }]));
     expect(screen.queryByRole("dialog", { name: "More tags" })).toBeNull();
   });
 

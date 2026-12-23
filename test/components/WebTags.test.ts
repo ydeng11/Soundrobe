@@ -79,8 +79,25 @@ describe("multi-value key tags", () => {
 describe("keyFieldPatch", () => {
   it("writes the whole artist list, lead first, so guest credits are kept or dropped exactly as shown", () => {
     const guest = track("/a.flac", { artists: ["Lead", "Guest"] });
-    expect(keyFieldPatch({ artists: ["New Lead", "Guest"] }, guest)).toEqual({ artists: ["New Lead", "Guest"] });
-    expect(keyFieldPatch({ artists: ["Lead"] }, guest)).toEqual({ artists: ["Lead"] });
+    expect(keyFieldPatch({ artists: ["New Lead", "Guest"] }, guest)).toEqual({ artists: ["New Lead", "Guest"], artist: "New Lead & Guest" });
+    expect(keyFieldPatch({ artists: ["Lead"] }, guest)).toEqual({ artists: ["Lead"], artist: "Lead" });
+  });
+
+  it("sends the artist credit players show with a changed list: the name, names joined with ' & ', or none", () => {
+    // Navidrome and other players show ARTIST (TPE1), not the list; a list
+    // saved on its own left that credit naming the old artist.
+    const guest = track("/a.flac", { artist: "Lead feat. Guest", artists: ["Lead", "Guest"] });
+    expect(keyFieldPatch({ artists: ["New Artist"] }, guest)).toEqual({
+      artists: ["New Artist"],
+      artist: "New Artist",
+    });
+    expect(keyFieldPatch({ artists: ["The Killers", "Toni Halliday"] }, guest)).toEqual({
+      artists: ["The Killers", "Toni Halliday"],
+      artist: "The Killers & Toni Halliday",
+    });
+    expect(keyFieldPatch({ artists: [] }, guest)).toEqual({ artists: [], artist: null });
+    // Spacing alone does not change the list, so the credit stays as written.
+    expect(keyFieldPatch({ artists: [" Lead", "Guest "] }, guest)).toEqual({ artists: ["Lead", "Guest"] });
   });
 
   it("joins genres with '; ' for the native writers to split, and clears the tag when none are left", () => {
@@ -92,7 +109,7 @@ describe("keyFieldPatch", () => {
 
   it("trims, drops blanks and drops repeats from artists and genres before writing", () => {
     const t = track("/a.flac");
-    expect(keyFieldPatch({ artists: [" Lead ", "", "Guest", "Lead", "  "] }, t)).toEqual({ artists: ["Lead", "Guest"] });
+    expect(keyFieldPatch({ artists: [" Lead ", "", "Guest", "Lead", "  "] }, t)).toEqual({ artists: ["Lead", "Guest"], artist: "Lead & Guest" });
     expect(keyFieldPatch({ genre: [" Jazz", "Jazz ", "", "Pop"] }, t)).toEqual({ genre: "Jazz; Pop" });
     expect(keyFieldPatch({ genre: ["  "] }, t)).toEqual({ genre: null });
   });
@@ -203,26 +220,38 @@ describe("planWrites", () => {
     expect(rows.some((row) => row.field === "remixers")).toBe(false);
   });
 
+  it("keeps the artist credit players show in step with an edited artist list", () => {
+    const file = fileTagsOf(track("/k.flac", { artist: "The Killers", artists: ["The Killers"] }), []);
+    const rows = [...rowsOf([file]), { ...newRow("artists"), value: "Toni Halliday" }];
+    expect(planWrites([file], rows)).toEqual([{
+      path: "/k.flac",
+      fields: { artists: ["The Killers", "Toni Halliday"], artist: "The Killers & Toni Halliday" },
+      extras: null,
+    }]);
+    const cleared = rowsOf([file]).map((row) => (row.field === "artists" ? { ...row, removed: true } : row));
+    expect(planWrites([file], cleared)[0].fields).toEqual({ artists: [], artist: null });
+  });
+
   it("renaming a value touches only the files that carry it", () => {
     const writes = planWrites(files(), edit("artists", "Guest", { value: "Visitor" }));
-    expect(writes).toEqual([{ path: "/a.flac", fields: { artists: ["Lead", "Visitor"] }, extras: null }]);
+    expect(writes).toEqual([{ path: "/a.flac", fields: { artists: ["Lead", "Visitor"], artist: "Lead & Visitor" }, extras: null }]);
   });
 
   it("removing a value clears it only on the files that carry it", () => {
     const writes = planWrites(files(), edit("artists", "Lead", { removed: true }));
     expect(writes.map((write) => write.path)).toEqual(["/a.flac", "/b.flac"]);
-    expect(writes[0].fields).toEqual({ artists: ["Guest"] });
-    expect(writes[1].fields).toEqual({ artists: ["Other"] });
+    expect(writes[0].fields).toEqual({ artists: ["Guest"], artist: "Guest" });
+    expect(writes[1].fields).toEqual({ artists: ["Other"], artist: "Other" });
 
     const onlyA = planWrites(files(), edit("artists", "Guest", { removed: true }));
-    expect(onlyA).toEqual([{ path: "/a.flac", fields: { artists: ["Lead"] }, extras: null }]);
+    expect(onlyA).toEqual([{ path: "/a.flac", fields: { artists: ["Lead"], artist: "Lead" }, extras: null }]);
   });
 
   it("a new value goes to every selected file and a list never gets it twice", () => {
     const rows = [...rowsOf(files()), { ...newRow("artists"), value: "Guest" }];
     const writes = planWrites(files(), rows);
     // /a.flac already credits Guest, so only /b.flac changes.
-    expect(writes).toEqual([{ path: "/b.flac", fields: { artists: ["Lead", "Other", "Guest"] }, extras: null }]);
+    expect(writes).toEqual([{ path: "/b.flac", fields: { artists: ["Lead", "Other", "Guest"], artist: "Lead & Other & Guest" }, extras: null }]);
   });
 
   it("lists only the tags the files carry, however many there are, with no empty rows", () => {

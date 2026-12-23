@@ -892,32 +892,54 @@ async fn final_coverage_uses_the_verified_physical_manifest_instead_of_an_earlie
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A recording completes only once the file, read back in its own format,
+/// holds the accepted ordered credits; the queue accepting the save is not
+/// that proof. APE now keeps the credit apart from the list, so it completes.
 #[tokio::test]
 async fn strict_core_requires_ordered_credit_readback_in_the_actual_format() {
-    let (root, album, queue) = fixture(0).await;
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("test/fixtures/tauri/media-corpus/ape-id3v1-fallback.ape");
-    fs::copy(corpus, album.join("0.ape")).unwrap();
-    let request = bound_request(&album);
-    let result = apply_recording_resolution(
-        &album,
-        &request,
-        recognized(&request, false),
-        &AutoTagConfig::default(),
-        &queue,
-        &mut |_| Ok(()),
-    )
-    .await
-    .unwrap();
+    async fn apply_to_ape(artists: Option<Vec<String>>) -> AutoTagRunResult {
+        let (root, album, queue) = fixture(0).await;
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("test/fixtures/tauri/media-corpus/ape-id3v1-fallback.ape");
+        fs::copy(corpus, album.join("0.ape")).unwrap();
+        let request = bound_request(&album);
+        let mut resolution = recognized(&request, false);
+        let AcoustidResolution::Recordings { tracks, .. } = &mut resolution else {
+            unreachable!()
+        };
+        if let Some(artists) = artists {
+            tracks[0].artists = artists;
+        }
+        let config = AutoTagConfig::default();
+        let result =
+            apply_recording_resolution(&album, &request, resolution, &config, &queue, &mut |_| {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        result
+    }
+
+    let result = apply_to_ape(None).await;
+    assert_eq!(result.outcome, AutoTagOutcome::Applied);
+    assert_eq!(result.completion_basis, Some("verified_track_core"));
+
+    // APE joins list members with NUL, so a member holding one reads back as
+    // two: the save succeeds while the file holds a different list.
+    let result = apply_to_ape(Some(vec!["Lead".into(), "Gu\0est".into()])).await;
     assert_eq!(
         result.outcome,
         AutoTagOutcome::NeedsReview,
-        "queue success cannot prove a format represented the ordered credits correctly"
+        "queue success cannot prove the file represents the ordered credits"
+    );
+    assert_eq!(
+        result.reason_code.as_deref(),
+        Some("recording_readback_conflict")
     );
     assert!(result.completion_basis.is_none());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

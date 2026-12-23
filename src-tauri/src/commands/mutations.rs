@@ -3102,7 +3102,15 @@ fn try_ape_inplace_update(
     }
 
     let after = read_track_metadata_from_bytes(&candidate)?;
-    if same_metadata(before, after) {
+    // The reader shows only the first ARTIST and ALBUM ARTIST value, so the
+    // metadata cannot see a merged item from older saves cut to its credit.
+    let credits = |tag: Option<&ApeTag>| {
+        ["ARTIST", "ALBUM ARTIST"].map(|key| {
+            let item = tag.and_then(|tag| tag.get(key));
+            item.and_then(|item| item.value().text()).map(str::to_owned)
+        })
+    };
+    if credits(parsed.ape()) == credits(Some(&tag)) && same_metadata(before, after) {
         return Ok(Some(TrackWriteOutcome::Skipped));
     }
 
@@ -3887,21 +3895,45 @@ fn apply_ape_patch(tag: &mut ApeTag, patch: &TrackPatch) -> Result<(), ApiError>
     apply_ape_text(tag, "COMMENT", &patch.comment)?;
     apply_ape_text(tag, "DESCRIPTION", &patch.description)?;
     apply_ape_lyrics(tag, &patch.lyrics)?;
-    apply_ape_merged_list(tag, "ARTIST", &patch.artist, &patch.artists)?;
-    apply_ape_merged_list(
-        tag,
-        "ALBUM ARTIST",
-        &patch.album_artist,
-        &patch.album_artists,
-    )?;
+    apply_ape_text(tag, "ARTIST", &patch.artist)?;
+    // Older saves merged the credit and its list into one item, credit first.
+    // Saving the list alone leaves the credit there by itself.
+    for (key, credit, list) in [
+        ("ARTIST", &patch.artist, &patch.artists),
+        ("ALBUM ARTIST", &patch.album_artist, &patch.album_artists),
+    ] {
+        if !credit.is_omitted() || list.is_omitted() {
+            continue;
+        }
+        let merged_credit = tag
+            .get(key)
+            .and_then(|item| item.value().text())
+            .and_then(|text| text.split_once('\0'))
+            .map(|(credit, _)| credit.to_owned());
+        if let Some(merged_credit) = merged_credit {
+            apply_ape_text(tag, key, &Patch::Value(merged_credit))?;
+        }
+    }
+    // Each list has its own item under its Vorbis name, so ARTIST and ALBUM
+    // ARTIST keep the credit alone: TagLib reads every ARTIST value as one artist.
     for row in &PLURAL_TAGS {
-        if !(row.patch)(patch).is_omitted() {
+        let list = (row.patch)(patch);
+        if !list.is_omitted() {
             for key in row.ape_purged {
                 tag.remove(key);
             }
         }
+        apply_ape_list(tag, row.vorbis, list)?;
     }
-    apply_ape_merged_list(tag, "REMIXER", &Patch::Omitted, &patch.remixers)?;
+    // As in Vorbis, an album artist set without its list becomes the list.
+    if patch.album_artists.is_omitted() {
+        let list = match &patch.album_artist {
+            Patch::Omitted => Patch::Omitted,
+            Patch::Null => Patch::Null,
+            Patch::Value(value) => Patch::Value(StringList::One(value.clone())),
+        };
+        apply_ape_list(tag, plural_tags::ALBUM_ARTISTS.vorbis, &list)?;
+    }
     apply_ape_bool(tag, "COMPILATION", &patch.compilation)?;
     apply_ape_provider(tag, "MUSICBRAINZ_TRACKID", &patch.musicbrainz_track_id)?;
     apply_ape_provider(tag, "MUSICBRAINZ_ALBUMID", &patch.musicbrainz_album_id)?;
@@ -3927,7 +3959,7 @@ fn apply_ape_text(tag: &mut ApeTag, key: &str, patch: &Patch<String>) -> Result<
 }
 
 /// Genres are written one per entry; APE keeps multiple values NUL-separated
-/// in one item, as it does for ARTIST.
+/// in one item, as it does for ARTISTS.
 fn apply_ape_genre(tag: &mut ApeTag, patch: &Patch<String>) -> Result<(), ApiError> {
     match patch {
         Patch::Value(value) => {
@@ -4001,29 +4033,15 @@ fn apply_ape_provider(
     Ok(())
 }
 
-fn apply_ape_merged_list(
-    tag: &mut ApeTag,
-    key: &str,
-    primary: &Patch<String>,
-    list: &Patch<StringList>,
-) -> Result<(), ApiError> {
-    if matches!(primary, Patch::Omitted) && matches!(list, Patch::Omitted) {
+fn apply_ape_list(tag: &mut ApeTag, key: &str, list: &Patch<StringList>) -> Result<(), ApiError> {
+    if list.is_omitted() {
         return Ok(());
     }
-    let mut values = Vec::new();
-    if let Patch::Value(value) = primary {
-        if !value.is_empty() {
-            values.push(value.clone());
-        }
-    }
-    if let Patch::Value(list) = list {
-        for value in list.normalized() {
-            if !values.contains(&value) {
-                values.push(value);
-            }
-        }
-    }
     tag.remove(key);
+    let values = match list {
+        Patch::Value(list) => list.normalized(),
+        _ => Vec::new(),
+    };
     if !values.is_empty() {
         tag.insert(ApeItem::new(
             key.to_string(),
@@ -4045,22 +4063,37 @@ fn apply_ape_bool(tag: &mut ApeTag, key: &str, patch: &Patch<bool>) -> Result<()
     Ok(())
 }
 
+/// APE keeps a position as one "N/M" item, so the half a patch leaves alone
+/// keeps its stored text. A total cannot stand without its number.
 fn apply_ape_position(
     tag: &mut ApeTag,
     key: &str,
     number: &Patch<u32>,
     total: &Patch<u32>,
 ) -> Result<(), ApiError> {
-    match number {
-        Patch::Omitted => {}
-        Patch::Null => tag.remove(key),
-        Patch::Value(number) => {
-            let value = match total {
-                Patch::Value(total) => format!("{number}/{total}"),
-                _ => number.to_string(),
-            };
-            tag.insert(ApeItem::new(key.to_string(), ItemValue::Text(value))?);
-        }
+    if number.is_omitted() && total.is_omitted() {
+        return Ok(());
+    }
+    let stored = tag
+        .get(key)
+        .and_then(|item| item.value().text())
+        .unwrap_or_default()
+        .to_owned();
+    let (stored_number, stored_total) = stored.split_once('/').unwrap_or((&stored, ""));
+    let half = |patch: &Patch<u32>, stored: &str| match patch {
+        Patch::Omitted => stored.trim().to_owned(),
+        Patch::Null => String::new(),
+        Patch::Value(value) => value.to_string(),
+    };
+    let (number, total) = (half(number, stored_number), half(total, stored_total));
+    tag.remove(key);
+    if !number.is_empty() {
+        let value = if total.is_empty() {
+            number
+        } else {
+            format!("{number}/{total}")
+        };
+        tag.insert(ApeItem::new(key.to_string(), ItemValue::Text(value))?);
     }
     Ok(())
 }
@@ -4542,19 +4575,42 @@ fn frame_id(id: &'static str) -> FrameId<'static> {
     FrameId::Valid(Cow::Borrowed(id))
 }
 
+/// ID3v2.3 has no TDRC: it defines TYER as the four-digit year and TDAT as the
+/// day and month (DDMM), so a full date is split between them. Other text
+/// stays one TYER value, since no ID3v2.3 frame holds it whole. TIME goes
+/// with the rest: readers join it to whatever date the file holds.
 fn apply_year(tag: &mut Id3v2Tag, patch: &Patch<String>, use_id3v23: bool) {
     if matches!(patch, Patch::Omitted) {
         return;
     }
-    drop(tag.remove(&frame_id("TYER")));
-    drop(tag.remove(&frame_id("TDRC")));
-    if let Patch::Value(value) = patch {
-        tag.insert(Frame::Text(TextInformationFrame::new(
-            frame_id(if use_id3v23 { "TYER" } else { "TDRC" }),
-            TextEncoding::UTF8,
-            value.clone(),
-        )));
+    for id in ["TYER", "TDAT", "TIME", "TDRC"] {
+        drop(tag.remove(&frame_id(id)));
     }
+    if let Patch::Value(value) = patch {
+        let frames = match id3v23_year_and_day_month(value) {
+            Some((year, day_month)) if use_id3v23 => {
+                vec![("TYER", year.to_string()), ("TDAT", day_month)]
+            }
+            _ => vec![(if use_id3v23 { "TYER" } else { "TDRC" }, value.clone())],
+        };
+        for (id, text) in frames {
+            tag.insert(Frame::Text(TextInformationFrame::new(
+                frame_id(id),
+                TextEncoding::UTF8,
+                text,
+            )));
+        }
+    }
+}
+
+/// "YYYY-MM-DD" as ID3v2.3's TYER ("YYYY") and TDAT ("DDMM").
+fn id3v23_year_and_day_month(value: &str) -> Option<(&str, String)> {
+    let [year, month, day] = <[&str; 3]>::try_from(value.split('-').collect::<Vec<_>>()).ok()?;
+    let digits = |part: &str, len| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    let at_most = |part: &str, max| part.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n));
+    let valid = digits(year, 4) && digits(month, 2) && digits(day, 2);
+    let valid = valid && at_most(month, 12) && at_most(day, 31);
+    valid.then(|| (year, format!("{day}{month}")))
 }
 
 fn apply_text_frame(tag: &mut Id3v2Tag, id: &'static str, patch: &Patch<String>) {
@@ -6979,6 +7035,192 @@ mod tests {
             TrackWriteOutcome::Skipped
         );
         assert_eq!(fs::read(&path).unwrap(), before_noop);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// APE gives each name list its own item, as Vorbis does with ARTIST and
+    /// ARTISTS. A reader such as TagLib (Navidrome) takes every ARTIST value as
+    /// one artist, so the joined credit must be ARTIST's only value; the lists
+    /// read back as written, and an edit of a list alone keeps the credit.
+    #[test]
+    fn ape_keeps_the_artist_credit_apart_from_the_artist_lists() {
+        use crate::commands::tracks::ape_text_values;
+        let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        let patch: TrackPatch = serde_json::from_value(serde_json::json!({
+            "artist": "Lead Artist feat. Guest",
+            "artists": ["Lead Artist", "Guest"],
+            "albumArtist": "Lead Artist",
+            "albumArtists": ["Lead Artist", "Second Lead"]
+        }))
+        .unwrap();
+        write_ape_atomic(&path, &patch).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.artist.as_deref(), Some("Lead Artist feat. Guest"));
+        assert_eq!(track.artists, ["Lead Artist", "Guest"]);
+        assert_eq!(track.album_artist.as_deref(), Some("Lead Artist"));
+        assert_eq!(track.album_artists, ["Lead Artist", "Second Lead"]);
+        assert_eq!(
+            ape_text_values(&path, "ARTIST"),
+            ["Lead Artist feat. Guest"]
+        );
+        assert_eq!(ape_text_values(&path, "ALBUM ARTIST"), ["Lead Artist"]);
+
+        let list_only: TrackPatch =
+            serde_json::from_value(serde_json::json!({"artists": ["Solo Artist"]})).unwrap();
+        write_ape_atomic(&path, &list_only).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.artist.as_deref(), Some("Lead Artist feat. Guest"));
+        assert_eq!(track.artists, ["Solo Artist"]);
+
+        // As in Vorbis, an album artist set without its list becomes the list.
+        let album_artist_only: TrackPatch =
+            serde_json::from_value(serde_json::json!({"albumArtist": "New Lead"})).unwrap();
+        write_ape_atomic(&path, &album_artist_only).unwrap();
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.album_artist.as_deref(), Some("New Lead"));
+        assert_eq!(track.album_artists, ["New Lead"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Older saves merged the credit and the names into ARTIST (and ALBUM
+    /// ARTIST), credit first. Soundrobe shows only that first value, but TagLib
+    /// lists every value as an artist, so the first save of a list must leave
+    /// the credit alone there, and a save that only does that must not be
+    /// skipped as unchanged.
+    #[test]
+    fn ape_saves_reduce_a_merged_artist_item_to_the_credit() {
+        use crate::commands::tracks::ape_text_values;
+        let legacy = |items: &[(&str, &str)]| {
+            let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+            let mut file = File::open(&path).unwrap();
+            let parsed =
+                ApeFile::read_from(&mut file, ParseOptions::new().read_properties(false)).unwrap();
+            let mut tag = parsed.ape().cloned().unwrap_or_default();
+            for (key, value) in items {
+                let item = ItemValue::Text(value.to_string());
+                tag.insert(ApeItem::new(key.to_string(), item).unwrap());
+            }
+            // As the writer does: the audio alone, then the tag after it.
+            let core = ape_audio_core(&fs::read(&path).unwrap()).unwrap().to_vec();
+            fs::write(&path, core).unwrap();
+            tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            (root, path)
+        };
+        let save = |path: &Path, patch: serde_json::Value| {
+            write_ape_atomic(path, &serde_json::from_value(patch).unwrap()).unwrap()
+        };
+
+        let (root, path) = legacy(&[
+            ("ARTIST", "Lead feat. Guest\0Lead\0Guest"),
+            ("ALBUM ARTIST", "Lead\0Lead\0Second Lead"),
+        ]);
+        save(
+            &path,
+            serde_json::json!({"artists": ["Lead", "Guest"], "albumArtists": ["Lead", "Second Lead"]}),
+        );
+        assert_eq!(ape_text_values(&path, "ARTIST"), ["Lead feat. Guest"]);
+        assert_eq!(ape_text_values(&path, "ALBUM ARTIST"), ["Lead"]);
+        let track = read_track_metadata(&path).unwrap();
+        assert_eq!(track.artist.as_deref(), Some("Lead feat. Guest"));
+        assert_eq!(track.artists, ["Lead", "Guest"]);
+        assert_eq!(track.album_artists, ["Lead", "Second Lead"]);
+        fs::remove_dir_all(root).unwrap();
+
+        // A file whose lists already have their own items reads the same
+        // before and after; only the merged ARTIST item changes.
+        let (root, path) = legacy(&[
+            ("ARTIST", "Lead feat. Guest\0Lead\0Guest"),
+            ("ARTISTS", "Lead\0Guest"),
+        ]);
+        let outcome = save(
+            &path,
+            serde_json::json!({"artist": "Lead feat. Guest", "artists": ["Lead", "Guest"]}),
+        );
+        assert_eq!(outcome, TrackWriteOutcome::Replaced);
+        assert_eq!(ape_text_values(&path, "ARTIST"), ["Lead feat. Guest"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Every writer sets the credit players show (Vorbis ARTIST, ID3 TPE1, APE
+    /// ARTIST) only from `artist`, so a list saved alone leaves it naming the
+    /// old artist. The browser editor therefore sends the credit with a changed
+    /// list, as `keyFieldPatch` does in test/components/WebTags.test.ts; saved
+    /// together, the credit changes in every format, and a file without one
+    /// gets it.
+    #[test]
+    fn browser_artist_list_edits_update_the_credit_players_show() {
+        use crate::commands::tracks::ape_text_values;
+        let patch =
+            |value: serde_json::Value| -> TrackPatch { serde_json::from_value(value).unwrap() };
+        let credit = |path: &Path| -> Vec<String> {
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("flac") => read_flac(path)
+                    .unwrap()
+                    .vorbis_comments()
+                    .map(|comments| comments.get_all("ARTIST").map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                Some("mp3") => read_id3v2(path)
+                    .unwrap()
+                    .get_text(&frame_id("TPE1"))
+                    .map(|text| text.split('\0').map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                _ => ape_text_values(path, "ARTIST"),
+            }
+        };
+        let old = patch(serde_json::json!({"artist": "Old Artist", "artists": ["Old Artist"]}));
+        let browser_edit =
+            patch(serde_json::json!({"artists": ["New Artist"], "artist": "New Artist"}));
+        let ape = || copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        for (root, path) in [copy_flac_fixture(), copy_valid_mpeg_fixture(), ape()] {
+            write_track_dispatch(&path, &old).unwrap();
+            write_track_dispatch(
+                &path,
+                &patch(serde_json::json!({"artists": ["New Artist"]})),
+            )
+            .unwrap();
+            assert_eq!(credit(&path), ["Old Artist"], "{}", path.display());
+
+            write_track_dispatch(&path, &browser_edit).unwrap();
+            assert_eq!(credit(&path), ["New Artist"], "{}", path.display());
+            let track = read_track_metadata(&path).unwrap();
+            assert_eq!(track.artist.as_deref(), Some("New Artist"));
+            assert_eq!(track.artists, ["New Artist"]);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        let (root, path) = ape();
+        write_track_dispatch(&path, &patch(serde_json::json!({"artist": null}))).unwrap();
+        assert!(ape_text_values(&path, "ARTIST").is_empty());
+        write_track_dispatch(&path, &browser_edit).unwrap();
+        assert_eq!(ape_text_values(&path, "ARTIST"), ["New Artist"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// APE keeps a position and its total in one "N/M" item. A patch that
+    /// changes one half keeps the other, as the separate number and total
+    /// fields of every other format do.
+    #[test]
+    fn ape_position_edits_keep_the_half_they_leave_alone() {
+        let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+        let positions = |patch: serde_json::Value| {
+            let patch: TrackPatch = serde_json::from_value(patch).unwrap();
+            write_ape_atomic(&path, &patch).unwrap();
+            let track = read_track_metadata(&path).unwrap();
+            (
+                track.track_number,
+                track.track_total,
+                track.disc_number,
+                track.disc_total,
+            )
+        };
+        let all = serde_json::json!({
+            "trackNumber": 3, "trackTotal": 12, "discNumber": 1, "discTotal": 2
+        });
+        assert_eq!(positions(all), (Some(3), Some(12), Some(1), Some(2)));
+        let halves = serde_json::json!({"trackNumber": 4, "discTotal": 3});
+        assert_eq!(positions(halves), (Some(4), Some(12), Some(1), Some(3)));
+        let cleared_total = serde_json::json!({"trackTotal": null});
+        assert_eq!(positions(cleared_total), (Some(4), None, Some(1), Some(3)));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -11461,7 +11703,28 @@ mod tests {
     fn v23_tcon_text(bytes: &[u8]) -> String {
         let at = bytes.windows(4).position(|w| w == b"TCON").unwrap();
         let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
-        let body = &bytes[at + 10..at + 10 + size];
+        v23_text_body(&bytes[at + 10..at + 10 + size])
+    }
+
+    /// Every text frame of an ID3v2.3 tag, walked frame by frame as such a
+    /// reader does, so a frame Lofty renames on read (TYER) shows as stored.
+    fn v23_text_frames(bytes: &[u8]) -> Vec<(String, String)> {
+        assert_eq!(&bytes[..4], b"ID3\x03");
+        let end = 10 + crate::commands::tracks::syncsafe_u32(&bytes[6..10]).unwrap() as usize;
+        let mut frames = Vec::new();
+        let mut at = 10;
+        while at + 10 <= end && bytes[at] != 0 {
+            let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            let id = String::from_utf8_lossy(&bytes[at..at + 4]).into_owned();
+            if id.starts_with('T') && id != "TXXX" {
+                frames.push((id, v23_text_body(&bytes[at + 10..at + 10 + size])));
+            }
+            at += 10 + size;
+        }
+        frames
+    }
+
+    fn v23_text_body(body: &[u8]) -> String {
         match body[0] {
             0 => body[1..].iter().map(|&b| char::from(b)).collect(),
             1 => {
@@ -11473,6 +11736,81 @@ mod tests {
                 String::from_utf16(&units).unwrap()
             }
             other => panic!("unexpected ID3v2.3 text encoding {other}"),
+        }
+    }
+
+    /// ID3v2.3 defines TYER as the four-digit year, with day and month in TDAT
+    /// as DDMM. Saves with lyrics use ID3v2.3, so a full date must be split
+    /// there; a reader that takes TYER as written must never get "1999-03-02",
+    /// and a later save that leaves the year alone must keep the same frames.
+    #[test]
+    fn id3v23_saves_keep_the_year_in_tyer_and_day_month_in_tdat() {
+        for (year, tyer, tdat) in [("1999-03-02", "1999", Some("0203")), ("2001", "2001", None)] {
+            let (root, path) = copy_valid_mpeg_fixture();
+            let patch: TrackPatch =
+                serde_json::from_value(serde_json::json!({"year": year, "lyrics": "la la"}))
+                    .unwrap();
+            write_mp3_atomic(&path, &patch).unwrap();
+            let date_frames = |path: &Path| {
+                let frames = v23_text_frames(&fs::read(path).unwrap());
+                let text = |id: &str| {
+                    frames
+                        .iter()
+                        .find(|(frame, _)| frame == id)
+                        .map(|(_, text)| text.clone())
+                };
+                (text("TYER"), text("TDAT"))
+            };
+            let expected = (Some(tyer.to_string()), tdat.map(str::to_string));
+            assert_eq!(date_frames(&path), expected, "{year}");
+            assert_eq!(
+                read_track_metadata(&path).unwrap().year.as_deref(),
+                Some(tyer)
+            );
+
+            let title_only: TrackPatch =
+                serde_json::from_value(serde_json::json!({"title": "Other"})).unwrap();
+            write_mp3_atomic(&path, &title_only).unwrap();
+            assert_eq!(
+                date_frames(&path),
+                expected,
+                "{year} after an unrelated save"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// ID3v2.3 keeps the time of day in TIME, beside TYER and TDAT, and readers
+    /// join the three into one date. A new date must not inherit the time the
+    /// file held for the old one.
+    #[test]
+    fn id3v23_date_saves_drop_the_old_time_of_day() {
+        for patch in [
+            serde_json::json!({"year": "2001-05-06", "lyrics": "la la"}),
+            serde_json::json!({"year": "2001-05-06"}),
+        ] {
+            let (root, path) = copy_valid_mpeg_fixture();
+            let mut tag = b"ID3\x03\0\0\0\0\0\0".to_vec();
+            for (id, text) in [("TYER", "1999"), ("TIME", "1030")] {
+                tag.extend_from_slice(id.as_bytes());
+                tag.extend_from_slice(&(1 + text.len() as u32).to_be_bytes());
+                tag.extend_from_slice(&[0, 0, 0]);
+                tag.extend_from_slice(text.as_bytes());
+            }
+            tag[9] = (tag.len() - 10) as u8;
+            tag.extend(fs::read(&path).unwrap());
+            fs::write(&path, tag).unwrap();
+            let time = |path: &Path| {
+                read_id3v2(path)
+                    .unwrap()
+                    .get_text(&frame_id("TIME"))
+                    .map(str::to_owned)
+            };
+            assert_eq!(time(&path).as_deref(), Some("1030"));
+
+            write_mp3_atomic(&path, &serde_json::from_value(patch.clone()).unwrap()).unwrap();
+            assert_eq!(time(&path), None, "{patch}");
+            fs::remove_dir_all(root).unwrap();
         }
     }
 

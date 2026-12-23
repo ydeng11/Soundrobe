@@ -1508,6 +1508,8 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
         .unwrap_or_default();
     let artist = first_comment(&comments, "ARTIST");
     let album_artist = first_comment(&comments, "ALBUMARTIST");
+    let track = vorbis_position(&comments, "TRACKNUMBER", ["TRACKTOTAL", "TOTALTRACKS"]);
+    let disc = vorbis_position(&comments, "DISCNUMBER", ["DISCTOTAL", "TOTALDISCS"]);
 
     Ok(Some(TrackData {
         path: path.to_string_lossy().into_owned(),
@@ -1521,15 +1523,10 @@ fn read_ogg_vorbis_fallback(path: &Path, size_bytes: u64) -> Result<Option<Track
             .values_in(&comments)
             .cloned()
             .unwrap_or_default(),
-        track_number: parse_number_pair(
-            first_comment(&comments, "TRACKNUMBER").unwrap_or_default(),
-        )
-        .0,
-        track_total: parse_number_pair(first_comment(&comments, "TRACKNUMBER").unwrap_or_default())
-            .1,
-        disc_number: parse_number_pair(first_comment(&comments, "DISCNUMBER").unwrap_or_default())
-            .0,
-        disc_total: parse_number_pair(first_comment(&comments, "DISCNUMBER").unwrap_or_default()).1,
+        track_number: track.0,
+        track_total: track.1,
+        disc_number: disc.0,
+        disc_total: disc.1,
         year: first_comment(&comments, "DATE")
             .or_else(|| first_comment(&comments, "YEAR"))
             .map(|value| value.chars().take(4).collect()),
@@ -2065,8 +2062,8 @@ fn read_flac_fallback(path: &Path, size_bytes: u64) -> Result<Option<TrackData>,
         return Ok(None);
     };
     let comments = flac_vorbis_comments(&data);
-    let track = parse_number_pair(first_comment(&comments, "TRACKNUMBER").unwrap_or_default());
-    let disc = parse_number_pair(first_comment(&comments, "DISCNUMBER").unwrap_or_default());
+    let track = vorbis_position(&comments, "TRACKNUMBER", ["TRACKTOTAL", "TOTALTRACKS"]);
+    let disc = vorbis_position(&comments, "DISCNUMBER", ["DISCTOTAL", "TOTALDISCS"]);
     let album_artist = first_comment(&comments, "ALBUMARTIST")
         .or_else(|| first_comment(&comments, "ALBUM ARTIST"));
     let date = first_comment(&comments, "DATE").or_else(|| first_comment(&comments, "YEAR"));
@@ -2223,6 +2220,23 @@ fn first_comment(comments: &HashMap<String, Vec<String>>, key: &str) -> Option<S
     comments.get(key).and_then(|values| values.first()).cloned()
 }
 
+/// A Vorbis track or disc position. The total is its own comment, read in
+/// Lofty's order of spellings; an "N/M" number supplies it only without one.
+fn vorbis_position(
+    comments: &HashMap<String, Vec<String>>,
+    number_key: &str,
+    total_keys: [&str; 2],
+) -> (Option<u32>, Option<u32>) {
+    let (number, inline_total) =
+        parse_number_pair(first_comment(comments, number_key).unwrap_or_default());
+    let total = total_keys
+        .iter()
+        .find_map(|key| first_comment(comments, key))
+        .and_then(|total| parse_positive_u32(&total))
+        .or(inline_total);
+    (number, total)
+}
+
 /// APEv2 raw fallback, bounded to valid footer/item spans. This intentionally
 /// accepts text items with the same 0 / 0x20000000 flags Electron writes and
 /// searches for the footer anywhere before the trailing ID3v1 block.
@@ -2354,10 +2368,16 @@ fn ape_track_from_parts(
         path: path.to_string_lossy().into_owned(),
         title: first_tag(&tags, "TITLE"),
         artist: first_tag(&tags, "ARTIST"),
-        artists: tags.get("ARTIST").cloned().unwrap_or_default(),
+        artists: plural_tags::ARTISTS
+            .values_in(&tags)
+            .cloned()
+            .unwrap_or_else(|| tags.get("ARTIST").cloned().unwrap_or_default()),
         album: first_tag(&tags, "ALBUM"),
         album_artist: album_artist.clone(),
-        album_artists: album_artist.into_iter().collect(),
+        album_artists: plural_tags::ALBUM_ARTISTS
+            .values_in(&tags)
+            .cloned()
+            .unwrap_or_else(|| album_artist.into_iter().collect()),
         remixers: plural_tags::REMIXERS
             .values_in(&tags)
             .cloned()
@@ -2678,6 +2698,68 @@ mod tests {
                 .collect(),
         );
         assert_eq!(actual, expected);
+    }
+
+    /// A FLAC with no audio frames, or an OGG Lofty rejects, is read by a
+    /// bounded fallback. Totals stored as their own comments (TRACKTOTAL is
+    /// what the writer stores; TOTALTRACKS is what other taggers use) must
+    /// read back there as they do through Lofty for an ordinary file.
+    #[test]
+    fn fallback_readers_read_totals_stored_as_their_own_comments() {
+        fn comment_body(comments: &[(&str, &str)]) -> Vec<u8> {
+            let mut body = Vec::new();
+            body.extend_from_slice(&0_u32.to_le_bytes());
+            body.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+            for (key, value) in comments {
+                let comment = format!("{key}={value}");
+                body.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+                body.extend_from_slice(comment.as_bytes());
+            }
+            body
+        }
+        let corpus = corpus_root();
+        let flac_stream_info = std::fs::read(corpus.join("minimal.flac")).unwrap()[..42].to_vec();
+        let vorbis_identification =
+            ogg_packets(&std::fs::read(corpus.join("minimal.ogg")).unwrap())
+                .into_iter()
+                .find(|packet| packet.starts_with(b"\x01vorbis"))
+                .unwrap();
+        let root = album_test_root();
+        std::fs::create_dir_all(&root).unwrap();
+        for (track_key, disc_key) in [("TRACKTOTAL", "DISCTOTAL"), ("TOTALTRACKS", "TOTALDISCS")] {
+            let body = comment_body(&[
+                ("TRACKNUMBER", "3"),
+                (track_key, "12"),
+                ("DISCNUMBER", "2"),
+                (disc_key, "2"),
+            ]);
+            let mut flac = flac_stream_info.clone();
+            flac[4] &= 0x7f;
+            flac.push(0x84);
+            flac.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+            flac.extend_from_slice(&body);
+            let mut comment_packet = b"\x03vorbis".to_vec();
+            comment_packet.extend_from_slice(&body);
+            comment_packet.push(1);
+            let mut ogg = ogg_page(&vorbis_identification, 0, 0);
+            ogg.extend_from_slice(&ogg_page(&comment_packet, 0, 1));
+            for (name, bytes) in [("track.flac", flac), ("track.ogg", ogg)] {
+                let path = root.join(name);
+                std::fs::write(&path, bytes).unwrap();
+                let track = read_track_metadata(&path).unwrap();
+                assert_eq!(
+                    (
+                        track.track_number,
+                        track.track_total,
+                        track.disc_number,
+                        track.disc_total
+                    ),
+                    (Some(3), Some(12), Some(2), Some(2)),
+                    "{name} with {track_key}/{disc_key}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Container parsers are exposed to untrusted library files. Truncated

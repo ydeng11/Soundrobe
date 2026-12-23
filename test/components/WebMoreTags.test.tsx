@@ -90,7 +90,7 @@ describe("MoreTagsDialog", () => {
 
     await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
     expect(api.writeTracks).toHaveBeenCalledTimes(1);
-    expect(api.writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { artists: ["Lead", "Visitor"] } }]);
+    expect(api.writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { artists: ["Lead", "Visitor"], artist: "Lead & Visitor" } }]);
     expect(api.writeExtraTagsBatch).not.toHaveBeenCalled();
   });
 
