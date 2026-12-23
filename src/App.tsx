@@ -28,6 +28,7 @@ import { MetadataEditor } from "./components/MetadataEditor";
 import { BatchEditor } from "./components/BatchEditor";
 import { ScanProgressBar } from "./components/ScanProgressBar";
 import { AuditBanner } from "./components/AuditBanner";
+import { StateNoticeBanner } from "./components/StateNoticeBanner";
 import {
   AuditPanel,
   SelectedTrackAuditFindings,
@@ -2677,6 +2678,8 @@ export default function App() {
         results={state.auditResults}
         onDismiss={() => dispatch({ type: "CLEAR_AUDIT_RESULTS" })}
       />
+
+      <StateNoticeBanner />
 
       <div className="flex flex-1 overflow-hidden">
         <Sidebar

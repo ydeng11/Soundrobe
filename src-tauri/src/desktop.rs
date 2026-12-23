@@ -308,6 +308,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::meta::app_info,
+            commands::meta::state_notices,
             commands::configuration::config_get,
             commands::configuration::tag_suggestions,
             commands::configuration::config_set,

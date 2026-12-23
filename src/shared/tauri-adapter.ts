@@ -79,6 +79,7 @@ export function createTauriDesktopApi(): DesktopAPI {
   return {
     // App
     appInfo: () => invokeCommand("app:info"),
+    getStateNotices: () => invokeCommand("state:notices"),
     checkForUpdate: () => invokeCommand("updater:check"),
     installUpdate: async (onProgress) => {
       const unlisten = await listen<AppUpdateProgress>(

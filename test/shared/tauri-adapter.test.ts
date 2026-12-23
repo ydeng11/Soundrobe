@@ -28,6 +28,7 @@ const CHANNEL_PARITY: Array<{
   args: Record<string, unknown>;
 }> = [
   { method: "appInfo", command: "app_info", args: {} },
+  { method: "getStateNotices", command: "state_notices", args: {} },
   { method: "listLibraryRoots", command: "library_list_roots", args: {} },
   { method: "checkForUpdate", command: "updater_check", args: {} },
   { method: "scanLibrary", command: "library_scan", args: { dirPath: "/lib" } },

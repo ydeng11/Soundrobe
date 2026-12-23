@@ -7,26 +7,30 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+/// The aliases saved at `path`. One that cannot be read or parsed still holds
+/// the user's aliases, so it is an error, and a save fails instead of
+/// replacing them. A missing or empty one holds none.
+pub fn read_aliases(path: &Path) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    match fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(serde_json::Map::new()),
+        Ok(text) => serde_json::from_str(&text).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} is not a JSON object: {error}", path.display()),
+            )
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn save_alias(path: &Path, hint: &str, alias: &str) -> Result<(), io::Error> {
     let hint = hint.trim().to_lowercase();
     let alias = alias.trim();
     if hint.is_empty() || alias.is_empty() || hint == alias.to_lowercase() {
         return Ok(());
     }
-    // A file that cannot be read or parsed still holds the user's aliases, so
-    // the save fails instead of replacing them. An empty one holds none.
-    let mut aliases = match fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => serde_json::Map::new(),
-        Ok(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
-            .map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{} is not a JSON object: {error}", path.display()),
-                )
-            })?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(error) => return Err(error),
-    };
+    let mut aliases = read_aliases(path)?;
     let existing = aliases
         .entry(hint)
         .or_insert_with(|| serde_json::Value::Array(Vec::new()));

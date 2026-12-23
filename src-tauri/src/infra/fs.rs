@@ -95,17 +95,27 @@ pub enum Unusable {
     SetAside { error: String, aside: PathBuf },
     /// It could not be read, or could not be moved aside. It stays where it
     /// is, and nothing may save over it until the process restarts.
-    Held(String),
+    Held(HeldFile),
+}
+
+/// Why a state file stays in place unused.
+#[derive(Debug, Clone)]
+pub struct HeldFile {
+    /// For the log: it may quote what the file holds.
+    pub reason: String,
+    /// For the user: the kind of error, which names nothing in the file.
+    pub kind: io::ErrorKind,
 }
 
 impl std::fmt::Display for Unusable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SetAside { error, aside } => write!(f, "{error}; moved to {}", aside.display()),
-            Self::Held(reason) => {
+            Self::Held(held) => {
                 write!(
                     f,
-                    "{reason}; left in place and not saved over until restart"
+                    "{}; left in place and not saved over until restart",
+                    held.reason
                 )
             }
         }
@@ -121,7 +131,12 @@ pub fn load_state<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Unusable::Held(error.to_string())),
+        Err(error) => {
+            return Err(Unusable::Held(HeldFile {
+                reason: error.to_string(),
+                kind: error.kind(),
+            }))
+        }
     };
     let error = match serde_json::from_slice(&bytes) {
         Ok(value) => return Ok(Some(value)),
@@ -129,9 +144,10 @@ pub fn load_state<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<
     };
     match set_aside(path) {
         Ok(aside) => Err(Unusable::SetAside { error, aside }),
-        Err(set_aside) => Err(Unusable::Held(format!(
-            "{error}; could not move it aside: {set_aside}"
-        ))),
+        Err(set_aside) => Err(Unusable::Held(HeldFile {
+            reason: format!("{error}; could not move it aside: {set_aside}"),
+            kind: set_aside.kind(),
+        })),
     }
 }
 
@@ -165,6 +181,25 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
+/// The newest file [`set_aside`] moved away from `path`, while it is still
+/// there: the user has not repaired or removed it yet.
+pub fn newest_set_aside(path: &Path) -> Option<PathBuf> {
+    let target = follow_links(path).ok()?;
+    let prefix = format!("{}.corrupt-", target.file_stem()?.to_str()?);
+    std::fs::read_dir(target.parent()?)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix))
+        })
+        // The time in the name sorts as text.
+        .max_by_key(|entry| entry.file_name())
+        .map(|entry| entry.path())
+}
+
 /// The file `path` names once every symbolic link is followed. It may not
 /// exist yet.
 fn follow_links(path: &Path) -> io::Result<PathBuf> {
@@ -190,6 +225,31 @@ fn follow_links(path: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every later start loads the fresh file without trouble, so the file
+    /// left beside it is the only sign that the settings were reset.
+    #[test]
+    fn the_newest_file_set_aside_is_found_until_it_is_removed() {
+        let dir =
+            std::env::temp_dir().join(format!("soundrobe-set-aside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("staging.json");
+        std::fs::write(dir.join("staging-notes.json"), "mine").unwrap();
+        std::fs::write(dir.join("other.corrupt-20261223T000000.0Z"), "other").unwrap();
+        assert_eq!(newest_set_aside(&path), None);
+
+        std::fs::write(&path, "{ one").unwrap();
+        let first = set_aside(&path).unwrap();
+        assert_eq!(newest_set_aside(&path), Some(first.clone()));
+        std::fs::write(&path, "{ two").unwrap();
+        let second = set_aside(&path).unwrap();
+        assert_eq!(newest_set_aside(&path), Some(second.clone()));
+
+        std::fs::remove_file(second).unwrap();
+        std::fs::remove_file(first).unwrap();
+        assert_eq!(newest_set_aside(&path), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// A folder at a state file's path is the operator's, not a state file
     /// that failed to load. It is not moved, and a save to that path fails.

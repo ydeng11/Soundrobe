@@ -51,13 +51,15 @@ export const STAGING_REASON_LABEL: Record<StagingReason, string> = {
     "This release holds two copies of a track. Remove copies moves the worse one aside; Approve imports them all.",
   "duplicate-release":
     "Another copy of this album is already held. Choose which copy stays; nothing moves until you do.",
+  recovered:
+    "Found in the staging folder after the server lost its list, so it is not known whether this was ready. Check again looks at it as at a new download.",
 };
 
-/** A copy waiting on a choice is not "Needs approval": approving is not what settles it. */
+/** A copy or a recovered release is not "Needs approval": approving is not what settles it. */
 export function statusLabel(row: Pick<StagingRow, "status" | "reason">): string {
-  return row.status === "review" && row.reason === "duplicate-release"
-    ? "Duplicate copy"
-    : STAGING_STATUS_LABEL[row.status];
+  if (row.status === "review" && row.reason === "duplicate-release") return "Duplicate copy";
+  if (row.status === "review" && row.reason === "recovered") return "Needs a check";
+  return STAGING_STATUS_LABEL[row.status];
 }
 
 /** The notice after Keep both or Keep this: where the release stands now. */

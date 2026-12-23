@@ -15,6 +15,17 @@ pub struct AppInfo {
     pub dev: bool,
 }
 
+/// The state files this app uses that it could not: `window.api.getStateNotices()`.
+/// Only the learned artist names; background tagging and staging belong to the
+/// server.
+#[tauri::command]
+pub async fn state_notices(
+    config: tauri::State<'_, crate::state::config::ConfigState>,
+) -> Result<Vec<crate::state::notices::StateNotice>, crate::error::ApiError> {
+    let notice = crate::state::notices::StateNotice::of_aliases(&config.alias_file_path());
+    Ok(notice.into_iter().collect())
+}
+
 /// Scaffold health-check: `await window.api.appInfo()` via the adapter, or
 /// `invoke("app_info")` directly. No Electron equivalent; this is the one
 /// scaffold-only command and is the only command wired until slices land.
