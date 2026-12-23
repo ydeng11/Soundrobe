@@ -1,7 +1,7 @@
 //! Native completion authority for the explicitly selected mock-only runner.
 use super::*;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::atomic::AtomicU8;

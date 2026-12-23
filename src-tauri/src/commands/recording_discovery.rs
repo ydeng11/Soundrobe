@@ -7,7 +7,7 @@ use crate::state::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::{
     collections::BTreeSet,
     fs,
@@ -316,7 +316,7 @@ pub async fn export(
 mod tests {
     use super::*;
     use serde_json::json;
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     use std::{
         fs,
         io::{Read, Write},

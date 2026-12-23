@@ -5,7 +5,7 @@ use super::interlude_program::{
 use super::*;
 use crate::infra::acoustid::{fpcalc_executable, raw_fingerprint_file_with};
 use crate::state::providers::{ProviderRetryMetrics, ReleaseGroupFailure, SingleMediumGroup};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 
 const RELEASE_GROUP_CACHE_SECONDS: i64 = 24 * 60 * 60;
 

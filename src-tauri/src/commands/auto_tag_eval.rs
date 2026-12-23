@@ -16,7 +16,7 @@ use crate::state::sqlite::CacheState;
 use crate::state::write_queue::WriteQueue;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(not(unix))]

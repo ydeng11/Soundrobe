@@ -17,7 +17,7 @@ use super::pipeline::list_files;
 use super::plan::{Quality, Release};
 use super::{io_err, is_audio, Result};
 use lofty::file::AudioFile;
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;

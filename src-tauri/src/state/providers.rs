@@ -605,7 +605,7 @@ impl DiscogsReleaseReceipt {
         &self,
         expected_release_id: &str,
     ) -> Option<serde_json::Value> {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
 
         let capture = self.retrieval_origin.as_ref()?;
         let request_path = format!("/releases/{expected_release_id}");
@@ -698,7 +698,7 @@ impl DiscogsReleaseReceipt {
         &self,
         expected_release_id: &str,
     ) -> Option<DiscogsGenreNotesObservation> {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
 
         let raw = self.verified_release_body(expected_release_id)?;
         if merge_genre_style(raw.get("genres"), raw.get("styles")).is_some() {
@@ -1139,7 +1139,7 @@ impl MusicBrainzClient {
         {
             return Err("inconsistent recording search page".into());
         }
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let distinct: BTreeSet<_> = recordings.iter().filter_map(|r| r["id"].as_str()).collect();
         Ok(
             serde_json::json!({"version":1,"provider":"musicbrainz","sourceLevel":"recording_search",
@@ -1255,7 +1255,7 @@ impl MusicBrainzClient {
         }
         let body: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| "invalid_catalog_evidence")?;
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         Ok(serde_json::json!({"document":body,"responseUrl":url,
             "responseDigest":format!("{:x}",Sha256::digest(&bytes)),"digestBasis":"response_bytes_sha256"}))
     }
@@ -1356,7 +1356,7 @@ impl MusicBrainzClient {
                 !error.is_decode(),
             )
         })?;
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let observation = serde_json::json!({"version":1,"provider":"musicbrainz","sourceLevel":"recording",
             "requestedId":id,"canonicalId":canonical_id,"responseId":value["id"],"responseUrl":response_url.as_str(),
             "httpStatus":status.as_u16(),"fetchedAt":time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -3601,7 +3601,7 @@ impl DiscogsClient {
     }
 
     pub async fn release_metadata_result(&self, release_id: &str) -> Result<ProviderAlbum, String> {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let path = format!("releases/{release_id}");
         let url = format!("{}/{}", self.base_url, path);
         let response = self
@@ -6742,7 +6742,7 @@ mod tests {
 
     #[tokio::test]
     async fn discogs_genre_notes_require_a_same_run_bound_receipt() {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
 
         fn route(_: &str, _: &str) -> (&'static str, String, &'static str) {
             (
@@ -6976,14 +6976,13 @@ mod tests {
         use crate::commands::{album_search, auto_tag};
         use crate::state::sqlite::CacheState;
         use serde_json::json;
-        use sha2::Digest;
 
         fn route(_: &str, _: &str) -> (&'static str, String, &'static str) {
             ("200 OK", include_str!("../../../test/fixtures/tauri/auto-tag-eval/provider-snapshots/reviewed-22-completion-20261108/discogs-036e0c8fc2fc0165.json").into(), "application/json")
         }
         let raw = route("", "").1;
         assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(raw.as_bytes())),
+            format!("{:x}", crate::infra::hash::Sha256::digest(raw.as_bytes())),
             "1798a65076cb0ab25f376751bf30fbc42677702ec54b5ffe29f4139f0c939b1a"
         );
         let (base, _) = server(1, route);
@@ -8223,7 +8222,7 @@ mod tests {
             )
             .await
             .unwrap();
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         assert_eq!(
             result["responseDigest"],
             format!("{:x}", Sha256::digest(raw.as_bytes()))

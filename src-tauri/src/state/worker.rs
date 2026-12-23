@@ -4,7 +4,7 @@ use crate::infra::mock_run_authority::storage::files as fs;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 #[cfg(not(all(test, unix)))]
 use std::fs;
 use std::collections::{HashMap, HashSet};

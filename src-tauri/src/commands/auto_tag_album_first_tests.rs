@@ -71,7 +71,7 @@ fn backing_style_leads_only_reach_missing_unscoped_genre_tasks() {
 
 #[tokio::test]
 async fn backing_style_held_preview_reaches_ordinary_model_as_unverified_genre_lead() {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     let root=super::super::tests::temp_root();let album=root.join("Lady Gaga/Telephone");let queue=WriteQueue::default();
     make_track(&queue,&album,"Telephone (Official Instrumental with Background Vocals)","Telephone","Lady Gaga & Beyoncé",4,false).await;
     let (groups,_)=inventory(&album,&queue).unwrap();let (_,mut request)=lookup(&album,&queue).unwrap();
@@ -1459,7 +1459,7 @@ async fn quality_closure_unreferenced_year_rationale_cannot_write_a_date() {
 #[tokio::test]
 #[ignore = "requires the explicit six-case retained-input manifest; disposable copies only"]
 async fn quality_closure_six_retained_year_claims_hold_on_fresh_copies() {
-    use sha2::{Digest,Sha256};
+    use crate::infra::hash::Sha256;
     let manifest=std::env::var("SOUNDROBE_YEAR_CASES").expect("explicit bounded manifest");
     let cases:Value=serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
     let cases=cases.as_array().unwrap();assert_eq!(cases.len(),6);
@@ -2447,7 +2447,7 @@ async fn year_context_replayed_publishers_reach_ordinary_guarded_field_write() {
             let manifest: Value = serde_json::from_slice(
                 &std::fs::read(path.with_extension("json")).unwrap()
             ).unwrap();
-            use sha2::{Digest, Sha256};
+            use crate::infra::hash::Sha256;
             assert_eq!(manifest["sha256"], format!("{:x}", Sha256::digest(contents.as_bytes())));
             assert_eq!(manifest["finalUrl"], url);
             contents
@@ -2547,7 +2547,7 @@ async fn year_context_replayed_publishers_reach_ordinary_guarded_field_write() {
     let cache = CacheState::new_in(root.join("cache"));
     assert!(cache.initialize(None));
     for attempt in discovery["attempts"].as_array().unwrap() {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let key = attempt["cacheKey"].as_str().unwrap();
         let doc = cache.release_detail(cache_scope,key).expect("an exact retained publisher body");
         let bytes = doc["html"].as_str().unwrap().as_bytes();
@@ -3821,7 +3821,7 @@ fn metadata_text_captured_late_nofit_keeps_all_evidence() {
     let restored = restore_metadata_text(&wire);
     assert_eq!(restored.to_string(), canonical.to_string());
     assert_eq!(restored["estimateReferences"].as_array().unwrap().len(), 27);
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     assert_eq!(format!("{:x}", Sha256::digest(wire.as_bytes())),
         "baec70b53793d9aaa1bd283ad19afb717030a121ddfdd737a0d219b5c98274c1");
     assert!(wire.len() <= RESEARCH_PACKET_LIMIT);

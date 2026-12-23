@@ -2,7 +2,7 @@
 use md5::{Digest, Md5};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::Sha256;
+use crate::infra::hash::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, Metadata},
@@ -996,7 +996,7 @@ async fn decode(
         let matched = pcm.frames() as u64 == frames && actual.as_slice() == checksum;
         observation.report["flacValidation"] = json!({"expectedFrames":frames,"decodedFrames":pcm.frames(),
             "expectedMd5":checksum.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            "decodedMd5":format!("{actual:x}"),"matched":matched});
+            "decodedMd5":actual.iter().map(|b| format!("{b:02x}")).collect::<String>(),"matched":matched});
         if !matched {
             observation.report["integrity"] =
                 json!({"basis":"flac_streaminfo_md5_and_frames","matched":false});

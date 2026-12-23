@@ -1039,7 +1039,7 @@ pub(crate) async fn write_track_queued_guarded<T: Send + 'static, G: Send + 'sta
 /// Fingerprint the same encoded payload boundaries validated by the atomic
 /// writers. Packet framing is independent of Ogg page/lacing layout.
 pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     let mut bytes = fs::read(path)?;
     let extension = validated_track_extension(path)?;
     // Use exactly the atomic writer's supported source preparation. Whole-file
@@ -6954,7 +6954,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires bounded copied-media manifest and fresh output directory"]
     async fn quality_closure_txxx_order_through_shared_queue() {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         fn frames(bytes: &[u8]) -> Vec<Vec<u8>> {
             assert_eq!(&bytes[..3], b"ID3");
             assert!(matches!(bytes[3], 3 | 4));

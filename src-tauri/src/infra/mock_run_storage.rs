@@ -370,7 +370,7 @@ impl Account {
     }
 
     fn encode(&self, state: AccountState, ticket: Used) -> [u8; 256] {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let mut bytes = [0u8; 256];
         bytes[0] = u8::from(state.stopped);
         bytes[1..17].copy_from_slice(self.generation.as_bytes());
@@ -396,7 +396,7 @@ impl Account {
     }
 
     fn decode(&self, bytes: &[u8; 256]) -> io::Result<AccountState> {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let number = |offset| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
         if bytes[1..17] != *self.generation.as_bytes()
             || bytes[17..49] != Sha256::digest(self.root.as_os_str().as_bytes())[..]
@@ -4112,7 +4112,7 @@ mod tests {
     fn calibrate_current_journal_with_retained_binding_size() {
         use super::super::{Command, Journal, Stage};
         use serde_json::{json, Value};
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         assert_eq!(
             std::env::var("SOUNDROBE_STORAGE_CALIBRATION_ONLY").as_deref(),
             Ok("1")

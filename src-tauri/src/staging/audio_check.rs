@@ -17,7 +17,7 @@
 
 use super::pipeline::list_files;
 use super::{extension_lower, io_err, run_tool, Result, StagingError, Tools};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::cmp::Ordering;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};

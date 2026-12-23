@@ -12,7 +12,7 @@ use base64::Engine;
 use lofty::file::TaggedFileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,

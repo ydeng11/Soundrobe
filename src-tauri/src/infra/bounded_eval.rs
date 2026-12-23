@@ -1,7 +1,7 @@
 //! Test-only preparation boundary. External execution is not implemented.
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::Future;
@@ -853,7 +853,7 @@ mod tests {
     use super::*;
     use crate::infra::openrouter::{ChatMessage, OpenRouterClient};
     use serde_json::json;
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;

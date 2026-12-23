@@ -26,6 +26,7 @@ pub mod audio_evidence;
 pub(crate) mod bounded_eval;
 pub mod encoding;
 pub mod fs;
+pub mod hash;
 pub mod http;
 /// Shared logging initialisation and debug-mode tracing. Used by both the
 /// desktop runtime and the self-hosted server so the service can expose its own

@@ -3,7 +3,7 @@
 
 use super::providers::ProviderAlbum;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::sync::OnceLock;
 
 const CATALOG: &str = include_str!("../../../data/provider-title-aliases.json");

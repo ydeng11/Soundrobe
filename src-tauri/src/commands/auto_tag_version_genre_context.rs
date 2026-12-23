@@ -2,7 +2,7 @@
 use super::*;
 use crate::infra::openrouter::{ChatMessage, OpenRouterClient};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use crate::infra::hash::Sha256;
 use std::{sync::OnceLock, time::Duration};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 

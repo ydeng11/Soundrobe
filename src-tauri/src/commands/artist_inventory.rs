@@ -25,7 +25,7 @@ mod recovery_preview_tests;
 /// Current independently rooted M2 labels can contradict a proposal even when
 /// their retained facts are too sparse or differently worded to donate it.
 pub(crate) fn reuse_root(file: &Value, current_history: &[Value]) -> Result<Value, String> {
-    use sha2::{Digest, Sha256};
+    use crate::infra::hash::Sha256;
     if file["coreProof"]["state"] != "valid" {
         return Err("donor_proof_not_current_valid".into());
     }

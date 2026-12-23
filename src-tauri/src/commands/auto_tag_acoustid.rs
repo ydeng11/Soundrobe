@@ -541,7 +541,7 @@ async fn resolve_inner(
             }
             let lookup = row.lookup_observation.as_mut().unwrap();
             lookup["fingerprintDurationSeconds"] = value.duration_seconds.into();
-            { use sha2::{Digest, Sha256}; lookup["fingerprintDigest"] = format!("{:x}", Sha256::digest(value.value.as_bytes())).into(); }
+            { use crate::infra::hash::Sha256; lookup["fingerprintDigest"] = format!("{:x}", Sha256::digest(value.value.as_bytes())).into(); }
             lookup["status"] = "attempted".into();
             let response = client
                 .lookup(api_key, &value, cancelled)

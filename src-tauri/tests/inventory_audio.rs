@@ -2,7 +2,7 @@
 #![cfg(all(feature = "server", unix))]
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use soundrobe_lib::infra::hash::Sha256;
 use std::{fs, path::Path, process::Command};
 
 struct Fixture(std::path::PathBuf);

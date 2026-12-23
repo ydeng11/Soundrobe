@@ -869,7 +869,7 @@ impl<'a> Scope<'a> {
         diagnostics: &[Value],
         cache: &crate::state::sqlite::CacheState,
     ) {
-        use sha2::{Digest, Sha256};
+        use crate::infra::hash::Sha256;
         let tracks: Vec<_> = groups.iter().flat_map(|group| &group.tracks).collect();
         let mut rows = Vec::new();
         for diagnostic in diagnostics {
