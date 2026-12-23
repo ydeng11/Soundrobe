@@ -3052,8 +3052,14 @@ function SearchIcon() {
 
 type SnapshotField = Exclude<
   keyof TrackData,
-  "path" | "lyrics" | "hasCover" | "sizeBytes" | "bitrate" | "sampleRate" | "codec" | "duration"
+  "path" | "date" | "lyrics" | "hasCover" | "sizeBytes" | "bitrate" | "sampleRate" | "codec" | "duration"
 >;
+
+/** What a write of `key` must hold to put the track's stored value back. */
+function storedValue(track: TrackData, key: string): unknown {
+  if (key === "year") return track.date ?? track.year ?? null;
+  return (track as unknown as Record<string, unknown>)[key] ?? null;
+}
 
 /** Build an undo snapshot from a track's current field values. */
 function createTrackSnapshot(track: TrackData): TrackSnapshot {
@@ -3067,7 +3073,7 @@ function createTrackSnapshot(track: TrackData): TrackSnapshot {
       albumArtist: track.albumArtist,
       albumArtists: [...track.albumArtists],
       remixers: [...track.remixers],
-      year: track.year,
+      year: storedValue(track, "year"),
       trackNumber: track.trackNumber,
       trackTotal: track.trackTotal,
       discNumber: track.discNumber,
@@ -3091,11 +3097,10 @@ export function createOwnedTrackSnapshot(
   track: TrackData,
   writeFields: Record<string, unknown>,
 ): TrackSnapshot {
-  const trackValues = track as unknown as Record<string, unknown>;
   const fields: Record<string, unknown> = {};
   for (const key of Object.keys(writeFields)) {
-    const value = trackValues[key];
-    fields[key] = Array.isArray(value) ? [...value] : (value ?? null);
+    const value = storedValue(track, key);
+    fields[key] = Array.isArray(value) ? [...value] : value;
   }
   return { path: track.path, fields };
 }
@@ -3113,9 +3118,8 @@ export function filterChangedSnapshots(
   return snapshots.filter((snapshot) => {
     const readback = readbackByPath.get(snapshot.path);
     if (!readback) return false;
-    const values = readback as unknown as Record<string, unknown>;
     return Object.entries(snapshot.fields).some(
-      ([key, oldValue]) => !valuesEqual(values[key] ?? null, oldValue),
+      ([key, oldValue]) => !valuesEqual(storedValue(readback, key), oldValue),
     );
   });
 }

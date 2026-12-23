@@ -95,6 +95,8 @@ export interface TrackData {
   discNumber: number | null;
   discTotal: number | null;
   year: string | null;
+  /** The whole stored date, sent only when it says more than `year`. */
+  date?: string | null;
   genre: string | null;
   composer: string | null;
   comment: string | null;

@@ -67,6 +67,26 @@ describe("modification history snapshots", () => {
     ).toEqual(["/changed.flac"]);
   });
 
+  // The app shows only the year, so an undo built from what it shows would cut
+  // 1999-03-02 down to 1999 in the file.
+  it("restores the whole stored date when a year edit is undone", () => {
+    const track = makeTrack("/dated.flac", { year: "1999", date: "1999-03-02" });
+    const snapshot = createOwnedTrackSnapshot(track, { year: "2001" });
+
+    expect(snapshot.fields).toEqual({ year: "1999-03-02" });
+    expect(filterChangedSnapshots([snapshot], [track])).toEqual([]);
+  });
+
+  it("offers an undo for a save that changes only the month and day", () => {
+    const yearOnly = makeTrack("/one.flac", { year: "1999" });
+    const dated = makeTrack("/one.flac", { year: "1999", date: "1999-03-02" });
+
+    const added = createOwnedTrackSnapshot(yearOnly, { year: "1999-03-02" });
+    expect(filterChangedSnapshots([added], [dated])).toEqual([added]);
+    const dropped = createOwnedTrackSnapshot(dated, { year: "1999" });
+    expect(filterChangedSnapshots([dropped], [yearOnly])).toEqual([dropped]);
+  });
+
   it("compares Extra Tags by normalized key/value state without treating order as a write", () => {
     const before = [{ key: "MOOD", value: "Calm" }];
     expect(extraTagsEqual(before, before.map((tag) => ({ ...tag })))).toBe(true);

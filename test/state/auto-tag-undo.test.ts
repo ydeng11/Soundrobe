@@ -50,6 +50,16 @@ describe("buildAutoTagUndoSnapshots", () => {
     expect(snapshot.fields.remixers).toEqual(["DJ One", "DJ Two"]);
   });
 
+  it("captures the whole stored date, not the year the app shows", async () => {
+    const track = { ...makeTrack("/music/Lead/Album/01.flac", "Song"), year: "1999", date: "1999-03-02" };
+    const readAlbum = vi.fn(async () => ({ tracks: [track] }) as unknown as AlbumDetail);
+
+    const [snapshot] = await buildAutoTagUndoSnapshots(["/music/Lead/Album"], [track], readAlbum);
+
+    expect(snapshot.fields.year).toBe("1999-03-02");
+    expect(snapshot.fields).not.toHaveProperty("date");
+  });
+
   it("reads every targeted album so batch auto-tag can undo unloaded albums", async () => {
     const loadedTrack = makeTrack("/music/邓丽君/假如我是真的/01.flac", "old loaded title");
     const unloadedTrack = makeTrack("/music/邓丽君/香港之恋/01.flac", "old unloaded title");
