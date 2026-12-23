@@ -1071,6 +1071,9 @@ pub(crate) mod files {
         pub(crate) fn metadata(&self) -> io::Result<Metadata> {
             checked(self.raw().metadata())
         }
+        pub(crate) fn set_permissions(&self, permissions: std::fs::Permissions) -> io::Result<()> {
+            checked(self.raw().set_permissions(permissions))
+        }
         pub(crate) fn sync_all(&self) -> io::Result<()> {
             checked(self.raw().sync_all().inspect_err(|_| {
                 if let Handle::Scoped(file) = &self.inner {
@@ -1166,6 +1169,10 @@ pub(crate) mod files {
         }
         pub(crate) fn truncate(&mut self, value: bool) -> &mut Self {
             self.truncate = value;
+            self
+        }
+        pub(crate) fn mode(&mut self, mode: u32) -> &mut Self {
+            self.inner.mode(mode);
             self
         }
         pub(crate) fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {

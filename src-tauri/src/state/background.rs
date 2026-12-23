@@ -20,7 +20,6 @@
 //! without letting a library-sized run grow the settings file.
 
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use time::format_description::well_known::Rfc3339;
@@ -289,32 +288,39 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct BackgroundState {
     path: PathBuf,
+    /// Why the file could not be read at startup. While set, nothing saves
+    /// over it, so the next start can read it again.
+    held: Option<String>,
     inner: Arc<Mutex<Inner>>,
 }
 
 impl BackgroundState {
-    /// Load from `data_dir`, falling back to defaults on a missing or
-    /// unreadable file. A corrupt file is reported, never silently replaced.
+    /// Load from `data_dir`, falling back to defaults on a missing file. One
+    /// that does not parse is moved aside to `background-tagging.corrupt-<time>`;
+    /// one that cannot be read is left in place and not saved over. Neither is
+    /// ever replaced, and either starts with background tagging off: it may
+    /// have been turned off, and on it sweeps every library.
     pub fn init_in(data_dir: &Path) -> Self {
         let path = data_dir.join(SETTINGS_FILE);
-        let persisted = match fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Persisted>(&text) {
-                Ok(persisted) => persisted,
-                Err(error) => {
-                    tracing::warn!(
-                        "ignoring unreadable background-tagging settings at {}: {error}",
-                        path.display()
-                    );
-                    Persisted::default()
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Persisted::default(),
-            Err(error) => {
-                tracing::warn!(
-                    "could not read background-tagging settings at {}: {error}",
+        let (persisted, held) = match crate::infra::fs::load_state::<Persisted>(&path) {
+            Ok(persisted) => (persisted.unwrap_or_default(), None),
+            Err(unusable) => {
+                tracing::error!(
+                    "background-tagging settings at {} cannot be used: {unusable}; background tagging is off",
                     path.display()
                 );
-                Persisted::default()
+                let held = match unusable {
+                    crate::infra::fs::Unusable::Held(reason) => Some(reason),
+                    crate::infra::fs::Unusable::SetAside { .. } => None,
+                };
+                let off = Persisted {
+                    settings: BackgroundSettings {
+                        enabled: false,
+                        ..BackgroundSettings::default()
+                    },
+                    runs: Vec::new(),
+                };
+                (off, held)
             }
         };
 
@@ -323,6 +329,7 @@ impl BackgroundState {
 
         Self {
             path,
+            held,
             inner: Arc::new(Mutex::new(Inner {
                 settings: persisted.settings,
                 runs,
@@ -339,11 +346,12 @@ impl BackgroundState {
     /// anything is written, so the stored schedule is always runnable.
     pub fn set_settings(&self, settings: BackgroundSettings) -> Result<(), String> {
         CronSchedule::parse(&settings.schedule).map_err(|error| error.to_string())?;
-        {
-            let mut inner = self.lock();
-            inner.settings = settings;
-        }
-        self.persist()
+        // Saved before it takes effect, as runs are, so a refused save
+        // changes nothing.
+        let mut inner = self.lock();
+        self.persist_values(&settings, &inner.runs)?;
+        inner.settings = settings;
+        Ok(())
     }
 
     /// Newest first.
@@ -532,14 +540,6 @@ impl BackgroundState {
         }
     }
 
-    fn persist(&self) -> Result<(), String> {
-        let (settings, runs) = {
-            let inner = self.lock();
-            (inner.settings.clone(), inner.runs.clone())
-        };
-        self.persist_values(&settings, &runs)
-    }
-
     fn persist_values(
         &self,
         settings: &BackgroundSettings,
@@ -550,13 +550,15 @@ impl BackgroundState {
             runs: runs.to_vec(),
         })
         .map_err(|error| error.to_string())?;
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        if let Some(reason) = &self.held {
+            return Err(format!(
+                "background-tagging settings at {} could not be read when the server started ({reason}); they are left as they are and not saved over until it restarts",
+                self.path.display()
+            ));
         }
-        // Write-then-rename so a crash mid-write cannot truncate settings.
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, text).map_err(|error| error.to_string())?;
-        fs::rename(&temporary, &self.path).map_err(|error| error.to_string())
+        // Replaced in one step so a crash mid-write cannot truncate settings.
+        crate::infra::fs::replace_file(&self.path, text.as_bytes(), 0o666)
+            .map_err(|error| error.to_string())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -613,6 +615,7 @@ fn unix_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use time::{Date, Month, Time};
 
     fn dir(tag: &str) -> PathBuf {
@@ -1009,13 +1012,173 @@ mod tests {
         assert_eq!(state.runs().len(), MAX_RUNS);
     }
 
+    /// Settings that cannot be used may have turned background tagging off.
+    /// Starting it anyway would sweep every library and write tags the
+    /// operator did not ask for, so it starts off.
     #[test]
-    fn a_corrupt_settings_file_falls_back_to_defaults_instead_of_panicking() {
+    fn a_corrupt_settings_file_falls_back_to_defaults_with_background_tagging_off() {
         let data = dir("corrupt");
         fs::write(data.join(SETTINGS_FILE), "{ not json").unwrap();
         let state = BackgroundState::init_in(&data);
-        assert_eq!(state.settings(), BackgroundSettings::default());
+        assert_eq!(
+            state.settings(),
+            BackgroundSettings {
+                enabled: false,
+                ..BackgroundSettings::default()
+            }
+        );
         assert!(state.runs().is_empty());
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn every_five_minutes() -> BackgroundSettings {
+        BackgroundSettings {
+            enabled: false,
+            schedule: "*/5 * * * *".to_string(),
+            ..BackgroundSettings::default()
+        }
+    }
+
+    /// A file that cannot be read or parsed may still hold the operator's
+    /// schedule and history. It is kept beside the file the next save
+    /// writes, never overwritten.
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_set_aside_not_overwritten() {
+        for (tag, original) in [
+            ("aside-json", b"{ not json".as_slice()),
+            (
+                "aside-utf8",
+                b"{\"settings\":{\"schedule\":\"\xff\"}}".as_slice(),
+            ),
+        ] {
+            let data = dir(tag);
+            fs::write(data.join(SETTINGS_FILE), original).unwrap();
+
+            BackgroundState::init_in(&data)
+                .set_settings(every_five_minutes())
+                .unwrap();
+
+            assert_eq!(
+                BackgroundState::init_in(&data).settings(),
+                every_five_minutes()
+            );
+            let aside: Vec<_> = names(&data)
+                .into_iter()
+                .filter(|name| name.starts_with("background-tagging.corrupt-"))
+                .collect();
+            assert_eq!(aside.len(), 1, "{tag}: {:?}", names(&data));
+            assert_eq!(fs::read(data.join(&aside[0])).unwrap(), original, "{tag}");
+        }
+    }
+
+    /// A read that fails, as a network volume can at startup, says nothing
+    /// about the file. It stays where it is, so the next start reads it
+    /// again, and nothing saves over it while this process runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_left_in_place_and_never_saved_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = dir("held");
+        let path = data.join(SETTINGS_FILE);
+        let original = serde_json::to_string(&Persisted {
+            settings: every_five_minutes(),
+            ..Persisted::default()
+        })
+        .unwrap();
+        fs::write(&path, &original).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+
+        let state = BackgroundState::init_in(&data);
+        let saved = state.set_settings(BackgroundSettings::default());
+        let recorded = state.record_run_checked(RunTrigger::Manual, None);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(saved.is_err(), "{saved:?}");
+        assert!(recorded.is_err(), "{recorded:?}");
+        // A refused save leaves background tagging off, as it started.
+        assert!(!state.settings().enabled);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(names(&data), [SETTINGS_FILE]);
+    }
+
+    /// The desktop app and a server can share one data folder. Saves from
+    /// both must each land whole, not trip over one shared temporary file.
+    #[test]
+    fn two_writers_sharing_the_data_folder_each_save_whole() {
+        let data = dir("two-writers");
+        let writers: Vec<_> = (0..2)
+            .map(|_| {
+                let state = BackgroundState::init_in(&data);
+                std::thread::spawn(move || {
+                    (0..200)
+                        .filter_map(|_| state.set_settings(every_five_minutes()).err())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for writer in writers {
+            assert_eq!(writer.join().unwrap(), Vec::<String>::new());
+        }
+        assert_eq!(
+            BackgroundState::init_in(&data).settings(),
+            every_five_minutes()
+        );
+        assert_eq!(names(&data), [SETTINGS_FILE]);
+    }
+
+    /// A save that fails reports the error and leaves no temporary file in
+    /// the data folder.
+    #[test]
+    fn a_save_that_fails_leaves_no_temporary_file() {
+        let data = dir("failed-save");
+        let state = BackgroundState::init_in(&data);
+        fs::create_dir(data.join(SETTINGS_FILE)).unwrap();
+
+        assert!(state.set_settings(every_five_minutes()).is_err());
+        assert_eq!(names(&data), [SETTINGS_FILE]);
+    }
+
+    /// A settings file kept elsewhere and linked into the data folder stays
+    /// a link, and the file it points to keeps its permissions.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_through_a_linked_settings_file_keeps_the_link_and_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = dir("linked");
+        let elsewhere = dir("linked-target");
+        let target = elsewhere.join("background.json");
+        fs::write(
+            &target,
+            serde_json::to_string(&Persisted::default()).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = data.join(SETTINGS_FILE);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        BackgroundState::init_in(&data)
+            .set_settings(every_five_minutes())
+            .unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let saved: Persisted = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        assert_eq!(saved.settings, every_five_minutes());
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o640
+        );
+        assert_eq!(names(&elsewhere), ["background.json"]);
     }
 
     #[test]
