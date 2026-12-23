@@ -513,7 +513,7 @@ pub(super) async fn review_album_with_performers(
         super::check_cancelled(cancelled)?;
         let track = read_track_metadata_without_lyrics(&path)?;
         let separate_tags = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
-            matches!(ext.to_ascii_lowercase().as_str(), "flac" | "wav" | "mp3" | "ogg" | "opus" | "m4a" | "mp4"));
+            matches!(ext.to_ascii_lowercase().as_str(), "flac" | "wav" | "mp3" | "ogg" | "opus" | "m4a" | "mp4" | "ape"));
         let credits = performers.filter(|_| separate_tags)
             .and_then(|context| super::joined_credit::proposal(&track, context));
         let source = (credits.is_some() || Field::ALL

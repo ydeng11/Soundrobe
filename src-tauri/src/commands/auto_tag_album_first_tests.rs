@@ -4061,12 +4061,25 @@ async fn ordinary_model_keeps_unsupported_xo_year_and_low_genre_visible_without_
 #[cfg(unix)]
 #[tokio::test]
 async fn postverify_joined_xo_repairs_only_the_performer_list() {
-    for album_first_fallback in [false, true] {
+    for (album_first_fallback, ape) in [(false, false), (true, false), (false, true)] {
         let root = super::super::tests::temp_root();
         let library = root.join("Library");
         let album = library.join("Beyoncé/XO (Cella Remix)");
         let queue = WriteQueue::default();
-        let path = make_track(&queue, &album, "XO", "XO (Cella Remix)", "Cella&Beyoncé", 1, true).await;
+        let mut path = make_track(&queue, &album, "XO", "XO (Cella Remix)", "Cella&Beyoncé", 1, true).await;
+        if ape {
+            std::fs::remove_file(&path).unwrap();
+            path.set_extension("ape");
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../test/fixtures/tauri/media-corpus/ape-id3v1-fallback.ape"),
+                &path,
+            )
+            .unwrap();
+            write_track_queued(&queue, path.clone(), serde_json::from_value(json!({
+                "title":"XO","album":"XO (Cella Remix)","artist":"Cella&Beyoncé","albumArtist":"Beyoncé"
+            })).unwrap()).await.unwrap();
+        }
         write_track_queued(&queue, path.clone(), serde_json::from_value(json!({
             "artists":["Cella&Beyoncé"],"discNumber":1,"trackNumber":1,"year":"2009","genre":"Pop"
         })).unwrap()).await.unwrap();

@@ -2091,7 +2091,6 @@ fn complete_provider_credits(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| Some(existing.join(" & ")));
-            // APE stores the display text and performer values in the same tag.
             let separate_performer_fields = local
                 .source
                 .as_ref()
@@ -2099,7 +2098,7 @@ fn complete_provider_credits(
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| matches!(
                     extension.to_ascii_lowercase().as_str(),
-                    "flac" | "wav" | "mp3" | "ogg" | "opus" | "m4a" | "mp4"
+                    "flac" | "wav" | "mp3" | "ogg" | "opus" | "m4a" | "mp4" | "ape"
                 ));
             let has_display_credit = local.artist.as_deref().is_some_and(|s| !s.trim().is_empty());
             let corroboration = (local.artists.len() == 1 && has_display_credit && separate_performer_fields)
@@ -7747,6 +7746,15 @@ async fn apply_recording_tags(
     Ok((written, receipts))
 }
 
+/// A release supplies only a year. The file may hold a whole date behind the
+/// year it shows, which writing that year back would cut short, and Discogs
+/// sends "0" for a year it does not know.
+pub(crate) fn year_adds_to_file(year: &str, path: &Path) -> bool {
+    year != "0"
+        && super::tracks::read_track_metadata_without_lyrics(path)
+            .map_or(true, |track| track.year.as_deref() != Some(year))
+}
+
 fn has_writable_track_fields(track: &TrackCandidate) -> bool {
     track.title.is_some()
         || track.artist.is_some()
@@ -7810,9 +7818,7 @@ async fn apply_candidate_tags_reported(
     // Only write year when the candidate has one; a missing year must not
     // remove an existing YEAR tag (insert_option would emit `null` → Patch::Null).
     let content_only = candidate.verification.as_deref() == Some("album_content");
-    if let Some(year) = candidate.year.as_ref().filter(|_| !content_only) {
-        album_fields.insert("year".into(), year.clone().into());
-    }
+    let year = candidate.year.as_deref().filter(|_| !content_only);
     if let Some(genre) = &candidate.genre {
         album_fields.insert("genre".into(), genre.clone().into());
     }
@@ -7871,6 +7877,9 @@ async fn apply_candidate_tags_reported(
             continue;
         }
         let mut fields = album_fields.clone();
+        if let Some(year) = year.filter(|year| year_adds_to_file(year, Path::new(&file_path))) {
+            fields.insert("year".into(), year.into());
+        }
         if let Some(track) = track {
             if let Some(genre) = track
                 .genre
@@ -12327,6 +12336,54 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Auto-tag knows only years. Writing back the year a file already shows
+    /// would cut its full date to that year, and Discogs' "0" is no year at
+    /// all; a different year still replaces the date.
+    #[tokio::test]
+    async fn candidate_apply_keeps_a_full_date_that_has_the_candidate_year() {
+        let root = temp_root();
+        let album = root.join("Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        let path = album.join("01.mp3");
+        fs::copy(corpus_mp3(), &path).unwrap();
+        let date = || {
+            use lofty::file::TaggedFileExt;
+            let options = lofty::config::ParseOptions::new().read_properties(false);
+            let probe = lofty::probe::Probe::open(&path).unwrap().options(options);
+            let file = probe.read().unwrap();
+            let tag = file.primary_tag().unwrap();
+            tag.get_string(lofty::tag::ItemKey::RecordingDate)
+                .map(str::to_owned)
+        };
+        let seed = serde_json::json!({"title": "Old", "year": "1999-03-02"});
+        crate::commands::mutations::write_track_dispatch(
+            &path,
+            &serde_json::from_value(seed).unwrap(),
+        )
+        .unwrap();
+        for (year, expected) in [
+            ("1999", "1999-03-02"),
+            ("0", "1999-03-02"),
+            ("2008", "2008"),
+        ] {
+            let candidate = AlbumCandidate {
+                album: Some(format!("Album {year}")),
+                album_artists: vec!["Artist".into()],
+                year: Some(year.into()),
+                tracks: vec![track("First", "Artist")],
+                source: LookupSource::Discogs,
+                ..AlbumCandidate::default()
+            };
+            apply_candidate_tags(&album, &candidate, &WriteQueue::default())
+                .await
+                .unwrap();
+            let read = crate::commands::tracks::read_track_metadata(&path).unwrap();
+            assert_eq!(read.album.as_deref(), candidate.album.as_deref());
+            assert_eq!(date().as_deref(), Some(expected), "{year}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn candidate_apply_updates_existing_year_when_candidate_year_present() {
         let root = temp_root();
@@ -13690,7 +13747,12 @@ mod tests {
             ),
             ("song.flac", vec![display], vec![display], vec![display]),
             ("song.flac", vec![display], vec!["Lead", "50 Cent"], vec![display]),
-            ("song.ape", vec![display], vec!["Lead", "Dr. Dre", "50 Cent"], vec![display]),
+            (
+                "song.ape",
+                vec![display],
+                vec!["Lead", "Dr. Dre", "50 Cent"],
+                vec!["Lead", "50 Cent", "Dr. Dre"],
+            ),
             (
                 "song.flac",
                 vec!["50 Cent", "Dr. Dre", "Lead"],
@@ -13737,6 +13799,85 @@ mod tests {
                 assert_eq!(repair["providerTrackIndex"], 1);
                 assert_eq!(repair["providerDiscNumber"], 3);
             }
+        }
+    }
+
+    /// APE files hold the credit and the performer list in items of their own
+    /// (ARTIST, ARTISTS). Older saves merged both into ARTIST, credit first. In
+    /// either form auto-tag must leave the credit as the only ARTIST value and
+    /// the performers, without the credit, as the list.
+    #[tokio::test]
+    async fn auto_tag_repairs_ape_artist_lists_in_the_file() {
+        use crate::commands::tracks::ape_text_values;
+        use lofty::ape::{ApeFile, ApeItem};
+        use lofty::config::{ParseOptions, WriteOptions};
+        use lofty::file::AudioFile;
+        use lofty::tag::ItemValue;
+        let display = "Lead feat. Guest";
+        for stored in [
+            vec![("ARTIST", "Lead feat. Guest")],
+            vec![
+                ("ARTIST", "Lead feat. Guest"),
+                ("ARTISTS", "Lead feat. Guest"),
+            ],
+            vec![("ARTIST", "Lead feat. Guest\0Lead\0Guest")],
+        ] {
+            let root = temp_root();
+            let album = root.join("Lead/Album");
+            fs::create_dir_all(&album).unwrap();
+            let path = album.join("01.ape");
+            let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../test/fixtures/tauri/media-corpus/ape-id3v1-fallback.ape");
+            fs::copy(corpus, &path).unwrap();
+            // The first save leaves the audio with one APE tag, which Lofty can edit.
+            let clear = serde_json::json!({"title": "Song", "artist": null, "artists": null});
+            crate::commands::mutations::write_track_dispatch(
+                &path,
+                &serde_json::from_value(clear).unwrap(),
+            )
+            .unwrap();
+            let mut file = fs::File::open(&path).unwrap();
+            let mut ape = ApeFile::read_from(&mut file, ParseOptions::new()).unwrap();
+            for (key, value) in &stored {
+                let item = ApeItem::new((*key).into(), ItemValue::Text((*value).into())).unwrap();
+                ape.ape_mut().unwrap().insert(item);
+            }
+            ape.save_to_path(&path, WriteOptions::new()).unwrap();
+            let audio = crate::commands::mutations::track_payload_digest(&path).unwrap();
+
+            let mut request = build_lookup_request(&album).unwrap();
+            request.tracks[0].source = Some(RecordingSource::capture(&path).unwrap());
+            let remote = TrackCandidate {
+                artists: vec!["Lead".into(), "Guest".into()],
+                provider_performer_entities: vec!["Lead".into(), "Guest".into()],
+                ..track("Song", display)
+            };
+            let mut selected = AlbumCandidate {
+                artist: Some("Lead".into()),
+                album: Some("Album".into()),
+                album_artists: vec!["Lead".into()],
+                tracks: vec![remote.clone()],
+                provider_tracks_for_evaluation: Some(vec![remote]),
+                source: LookupSource::Musicbrainz,
+                musicbrainz_album_id: Some("release".into()),
+                ..Default::default()
+            };
+            complete_provider_credits(&request, &mut selected, &[])
+                .unwrap_or_else(|error| panic!("{stored:?}: {error}"));
+            apply_candidate_tags(&album, &selected, &WriteQueue::default())
+                .await
+                .unwrap();
+            assert_eq!(ape_text_values(&path, "ARTIST"), [display], "{stored:?}");
+            assert_eq!(
+                ape_text_values(&path, "ARTISTS"),
+                ["Lead", "Guest"],
+                "{stored:?}"
+            );
+            assert_eq!(
+                crate::commands::mutations::track_payload_digest(&path).unwrap(),
+                audio
+            );
+            fs::remove_dir_all(root).unwrap();
         }
     }
 

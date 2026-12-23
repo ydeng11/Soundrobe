@@ -370,9 +370,6 @@ pub(crate) async fn apply_candidate_tags_reported(
     insert_option(&mut album_fields, "album", &candidate.album);
     album_fields.insert("albumArtist".into(), album_artist.into());
     album_fields.insert("albumArtists".into(), serde_json::json!(album_artists));
-    if let Some(year) = &candidate.year {
-        album_fields.insert("year".into(), year.clone().into());
-    }
     if let Some(genre) = &candidate.genre {
         album_fields.insert("genre".into(), genre.clone().into());
     }
@@ -405,6 +402,11 @@ pub(crate) async fn apply_candidate_tags_reported(
             continue;
         }
         let mut fields = album_fields.clone();
+        if let Some(year) = candidate.year.as_deref() {
+            if super::auto_tag::year_adds_to_file(year, Path::new(&file_path)) {
+                fields.insert("year".into(), year.into());
+            }
+        }
         if let Some(track) = track {
             if has_writable_track_fields(track) {
                 insert_option(&mut fields, "title", &track.title);
