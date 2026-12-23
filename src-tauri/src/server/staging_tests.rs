@@ -963,6 +963,7 @@ async fn state_files_that_were_reset_or_cannot_be_used_are_reported_to_the_brows
         ] {
             std::fs::write(dir.join("data").join(name), "{ \"secret\"").unwrap();
         }
+        std::fs::write(dir.join("data").join("config.yaml"), b"# secret \xd6\xdc\n").unwrap();
     });
 
     let (status, body) = f.command("state:notices", json!({})).await;
@@ -980,6 +981,7 @@ async fn state_files_that_were_reset_or_cannot_be_used_are_reported_to_the_brows
             (json!("background-tagging"), json!("set-aside")),
             (json!("staging"), json!("set-aside")),
             (json!("artist-aliases"), json!("held")),
+            (json!("config"), json!("held")),
         ]
     );
     assert!(!body.to_string().contains("secret"), "{body}");

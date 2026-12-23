@@ -25,6 +25,7 @@ import {
   setBackgroundSettings,
   type BackgroundTaggingSettings,
 } from "../shared/web-adapter";
+import { StateNotices } from "./StateNotices";
 import { TagSourcesSection } from "./TagSourcesSection";
 import { TechnicalRow } from "./TechnicalRow";
 import { describeCron } from "./monitoring";
@@ -597,6 +598,19 @@ export function SettingsView({
         </div>
       </div>
 
+      <div className="sr-page-feedback">
+        <StateNotices files={["config"]} />
+        {loading && <p className="sr-banner sr-banner--loading" role="status">Loading settings…</p>}
+        {error && (
+          <div className="sr-banner sr-banner--error" role="alert" data-testid="settings-load-error">
+            <span>Could not load settings. {error}</span>
+            <button type="button" className="sr-btn" onClick={() => setLoadAttempt((value) => value + 1)}>
+              Retry loading settings
+            </button>
+          </div>
+        )}
+      </div>
+
       <nav className="sr-tabs sr-tabs--settings" aria-label="Settings sections" data-testid="settings-nav">
         {GROUPS.map((group) => (
           <button
@@ -618,18 +632,6 @@ export function SettingsView({
           </button>
         ))}
       </nav>
-
-      <div className="sr-page-feedback">
-        {loading && <p className="sr-banner sr-banner--loading" role="status">Loading settings…</p>}
-        {error && (
-          <div className="sr-banner sr-banner--error" role="alert" data-testid="settings-load-error">
-            <span>Could not load settings. {error}</span>
-            <button type="button" className="sr-btn" onClick={() => setLoadAttempt((value) => value + 1)}>
-              Retry loading settings
-            </button>
-          </div>
-        )}
-      </div>
 
       {/*
         The tag sources section loads its own config, so a failed settings load must not lock

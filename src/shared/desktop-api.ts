@@ -22,7 +22,7 @@ export interface AppInfo {
 }
 
 /** One of Soundrobe's own state files. */
-export type StateFile = "background-tagging" | "staging" | "artist-aliases";
+export type StateFile = "background-tagging" | "staging" | "artist-aliases" | "config";
 
 /**
  * A state file the user must know about: one that did not parse, so it was

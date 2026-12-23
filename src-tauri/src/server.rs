@@ -4242,6 +4242,7 @@ async fn command(
                 state.background.notice(),
                 state.staging.as_ref().and_then(|staging| staging.notice()),
                 StateNotice::of_aliases(&state.config.alias_file_path()),
+                state.config.notice(),
             ]
             .into_iter()
             .flatten()

@@ -940,7 +940,7 @@ export function MonitoringView({
       </p>
 
       <div className="sr-page-feedback">
-        <StateNotices files={["background-tagging", "artist-aliases"]} />
+        <StateNotices files={["config", "background-tagging", "artist-aliases"]} />
         {error && <p className="sr-banner sr-banner--error" role="alert">Could not refresh Monitoring. {error}</p>}
         {notice && (
           <p className={`sr-banner sr-banner--${notice.failed ? "error" : "notice"}`}

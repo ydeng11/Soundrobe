@@ -86,5 +86,12 @@ export function describeStateNotice(notice: StateNotice): { title: string; body:
           `${unusable} Tagging works, but the names it learns are not kept. Repair the file, or move ` +
           "it away to start a new list; this message then goes away.",
       };
+    case "config":
+      return {
+        title: "Your settings could not be read.",
+        body:
+          `${unusable} Soundrobe may be running on defaults, with online lookups on, and cannot save ` +
+          "changes to settings. Fix the file or its permissions, then restart Soundrobe.",
+      };
   }
 }
