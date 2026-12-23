@@ -88,7 +88,7 @@ async function main(output, binary, only) {
         continue;
       }
       const readiness = control === 'anchor-loss' ? 'anchor-preexec-blocked'
-        : control === 'journal-lock' ? 'journal-driver-idle.json' : 'authority/ready.json';
+        : ['broker-loss', 'journal-lock'].includes(control) ? 'driver-idle.json' : 'authority/ready.json';
       // Readiness must fit the existing preparation budget. Only the fault's
       // observed boundary starts the separate, unchanged containment bound.
       await until(() => fs.existsSync(path.join(root, readiness)) || status,
