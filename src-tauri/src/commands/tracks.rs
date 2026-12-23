@@ -58,10 +58,10 @@ pub struct TrackData {
     #[serde(rename = "discTotal")]
     pub disc_total: Option<u32>,
     pub year: Option<String>,
-    /// The whole stored date that `year` is cut from. It stays in the native
-    /// process, so a save that only adds or drops the month and day is seen as
-    /// a change.
-    #[serde(skip)]
+    /// The whole stored date that `year` is cut from, so a save that only adds
+    /// or drops the month and day is seen as a change. The app is sent it when
+    /// it says more than `year`, to put it back when an edit is undone.
+    #[serde(skip_serializing_if = "is_year_only")]
     pub date: Option<String>,
     pub genre: Option<String>,
     pub composer: Option<String>,
@@ -1209,6 +1209,10 @@ fn from_tags(
         codec: codec_name(extension),
         duration,
     }
+}
+
+fn is_year_only(date: &Option<String>) -> bool {
+    *date == year_of(date)
 }
 
 fn year_of(date: &Option<String>) -> Option<String> {

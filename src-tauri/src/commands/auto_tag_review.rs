@@ -475,6 +475,10 @@ fn private_directory(path: &Path) -> Result<(), ApiError> {
 pub(crate) fn track_view(path: &Path) -> Result<Value, ApiError> {
     let mut track =
         serde_json::to_value(read_track_metadata(path)?).map_err(|e| failure(e.to_string()))?;
+    // Beside `year` it would read as a second field that the run removed.
+    if let Some(fields) = track.as_object_mut() {
+        fields.remove("date");
+    }
     match try_read_extra_tags(path) {
         Ok(tags) => track["extraTags"] = json!(tags),
         Err(error) => track["extraTagsError"] = json!(error.to_string()),

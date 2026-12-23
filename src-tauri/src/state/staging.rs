@@ -234,6 +234,10 @@ struct Item {
     /// different download.
     #[serde(default)]
     adopted: bool,
+    /// Found on disk after its record was lost, so nobody knows what it is or
+    /// whether the operator had held it back. It never imports without them.
+    #[serde(default)]
+    recovered: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -355,6 +359,7 @@ fn unlisted(
         detail: None,
         releases,
         adopted: true,
+        recovered: true,
     };
     let mut found = Vec::new();
     for id in list_folders(&staging.join(WORK)) {
@@ -1237,6 +1242,7 @@ impl StagingService {
                     detail: None,
                     releases: Vec::new(),
                     adopted: false,
+                    recovered: false,
                 },
             );
             self.persist(&inner);
@@ -1392,7 +1398,7 @@ impl StagingService {
                 other => other,
             };
             match decision {
-                Decision::Import { release, dest } if !self.config.auto_import => {
+                Decision::Import { release, dest } if !self.imports_unasked(id) => {
                     let detail = ready_detail(&dest);
                     let parked = self
                         .park_release(
@@ -1493,6 +1499,13 @@ impl StagingService {
             .await;
         }
         self.finish(id, host, &work, &originals).await;
+    }
+
+    /// Whether a clean release of this item imports without the operator.
+    fn imports_unasked(&self, id: &str) -> bool {
+        let inner = self.inner.lock().expect("staging ledger lock");
+        let recovered = inner.ledger.items.get(id).is_some_and(|i| i.recovered);
+        self.config.auto_import && !recovered
     }
 
     /// Decides each recovered release of the item as `process` does one fresh
@@ -1606,7 +1619,7 @@ impl StagingService {
         kept: PathBuf,
         evidence: Evidence,
     ) -> Option<PathBuf> {
-        let status = if self.config.auto_import {
+        let status = if self.imports_unasked(id) {
             ItemStatus::Duplicate { kept: kept.clone() }
         } else {
             ItemStatus::Review(ReviewReason::DuplicateRelease)
@@ -2258,7 +2271,7 @@ impl StagingService {
         match decision {
             Decision::Import { dest, .. } => {
                 wait(ReviewReason::ReadyToImport, ready_detail(&dest));
-                if self.config.auto_import {
+                if self.imports_unasked(id) {
                     match self.import_parked(id, host, name, &dest).await {
                         Ok(()) => {}
                         Err(ImportFailure::Exists) => {
@@ -2275,7 +2288,7 @@ impl StagingService {
                 wait(reason, detail);
                 name.to_string()
             }
-            Decision::Duplicate { kept, .. } if !self.config.auto_import => {
+            Decision::Duplicate { kept, .. } if !self.imports_unasked(id) => {
                 self.mark_duplicate(id, host, name, &kept, evidence_detail(evidence));
                 name.to_string()
             }
@@ -5469,27 +5482,89 @@ echo \"This archive requires a password (tried [$pw])\" >&2\nexit 1\n"
     }
 
     #[tokio::test]
-    async fn a_release_that_failed_to_import_from_where_it_waits_stays_listed_on_a_retry() {
+    async fn a_recovered_release_waits_for_approval_even_with_auto_import_on() {
+        // Why it matters: after the list is lost, what lies in staging may be
+        // the operator's own folder, or something they had chosen to hold back.
         let rig = rig();
-        let service = rig.service_importing(tools(), false);
-        drop_album(&rig, "1987 - Faith", 2, 16);
-        pass(&service).await;
+        staged_everywhere(&rig).await;
         corrupt_ledger(&rig);
-        // Auto import is on, and a file stands where the artist folder goes.
-        std::fs::write(rig.music.join("George Michael"), "in the way").unwrap();
         let service = rig.service(tools());
         pass(&service).await;
-        check_again(&service, "1987 - Faith").await;
-        let failed = release_named(&service, "1987 - Faith");
-        assert_eq!(failed["status"], "failed", "{failed}");
 
-        std::fs::remove_file(rig.music.join("George Michael")).unwrap();
+        let faith = item_of(&service, "1987 - Faith");
         check_again(&service, "1987 - Faith").await;
+        check_again(&service, "Mystery Album").await;
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        service
+            .set_artist(
+                &item_of(&service, "Mystery Album"),
+                None,
+                "Some Band",
+                &hosting.host(&noop),
+            )
+            .await
+            .unwrap();
+        // The interrupted preparation holds another edition of Faith.
+        host_for(|host| service.retry("abc123abc123", None, host)).unwrap();
+        pass(&service).await;
 
-        let release = release_named(&service, "1987 - Faith");
-        assert_eq!(release["status"], "imported", "{release}");
+        assert!(tree(&rig.music).is_empty(), "{:?}", tree(&rig.music));
+        for folder in ["1987 - Faith", "Mystery Album"] {
+            let release = release_named(&service, folder);
+            assert_eq!(release["reason"], "ready-to-import", "{release}");
+            assert_eq!(release["canApprove"], true, "{release}");
+        }
+        let item = service
+            .list()
+            .into_iter()
+            .find(|item| item.id == "abc123abc123")
+            .unwrap();
+        let item = serde_json::to_value(item).unwrap();
+        assert_eq!(item["status"], "review", "{item}");
+
+        let restarted = rig.service(tools());
+        pass(&restarted).await;
+        assert!(tree(&rig.music).is_empty(), "a restart does not forget it");
+        restarted
+            .approve(&faith, None, &hosting.host(&noop))
+            .await
+            .unwrap();
         assert_eq!(
             tree(&rig.music.join("George Michael/1987 - Faith")),
+            ["01.flac", "02.flac"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_release_that_failed_to_import_from_where_it_waits_stays_listed_on_a_retry() {
+        let rig = rig();
+        let service = rig.service(tools());
+        crate::staging::test_support::track_folder(&rig.inbox().join("Mystery Album"), 2, 16);
+        pass(&service).await;
+        // Auto import is on, and a file stands where the artist folder goes.
+        std::fs::write(rig.music.join("Some Band"), "in the way").unwrap();
+        let hosting = Hosting::new();
+        let noop = |_: &Path| {};
+        service
+            .set_artist(
+                &item_of(&service, "Mystery Album"),
+                None,
+                "Some Band",
+                &hosting.host(&noop),
+            )
+            .await
+            .unwrap();
+        let failed = release_named(&service, "Mystery Album");
+        assert_eq!(failed["status"], "failed", "{failed}");
+
+        std::fs::remove_file(rig.music.join("Some Band")).unwrap();
+        check_again(&service, "Mystery Album").await;
+
+        let release = release_named(&service, "Mystery Album");
+        assert_eq!(release["status"], "imported", "{release}");
+        assert_eq!(
+            tree(&rig.music.join("Some Band/Mystery Album")),
             ["01.flac", "02.flac"]
         );
     }

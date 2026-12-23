@@ -14,6 +14,7 @@ pub enum StateFile {
     BackgroundTagging,
     Staging,
     ArtistAliases,
+    Config,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +71,19 @@ impl StateNotice {
             path: path.to_string_lossy().into_owned(),
             problem: Problem::Held { reason },
         })
+    }
+
+    /// The notice for the settings file, by the kind of error reading it gave.
+    pub fn of_config(path: &Path, error: io::ErrorKind) -> Self {
+        let reason = match error {
+            io::ErrorKind::InvalidData => "it is not UTF-8 text".to_string(),
+            kind => kind.to_string(),
+        };
+        Self {
+            file: StateFile::Config,
+            path: path.to_string_lossy().into_owned(),
+            problem: Problem::Held { reason },
+        }
     }
 }
 

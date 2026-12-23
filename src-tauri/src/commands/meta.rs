@@ -16,14 +16,14 @@ pub struct AppInfo {
 }
 
 /// The state files this app uses that it could not: `window.api.getStateNotices()`.
-/// Only the learned artist names; background tagging and staging belong to the
-/// server.
+/// Only the learned artist names and the settings; background tagging and
+/// staging belong to the server.
 #[tauri::command]
 pub async fn state_notices(
     config: tauri::State<'_, crate::state::config::ConfigState>,
 ) -> Result<Vec<crate::state::notices::StateNotice>, crate::error::ApiError> {
-    let notice = crate::state::notices::StateNotice::of_aliases(&config.alias_file_path());
-    Ok(notice.into_iter().collect())
+    let aliases = crate::state::notices::StateNotice::of_aliases(&config.alias_file_path());
+    Ok(aliases.into_iter().chain(config.notice()).collect())
 }
 
 /// Scaffold health-check: `await window.api.appInfo()` via the adapter, or

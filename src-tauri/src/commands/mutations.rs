@@ -11981,6 +11981,41 @@ mod tests {
         }
     }
 
+    /// The app shows the year alone and undoes an edit by writing back what it
+    /// was sent. Sent only the year, it would cut the stored date short.
+    #[test]
+    fn the_app_is_sent_what_it_needs_to_put_a_full_date_back() {
+        for (label, (root, path)) in [
+            ("mp3", copy_valid_mpeg_fixture()),
+            ("flac", copy_flac_fixture()),
+            ("ogg", copy_ogg_fixture("vorbis.ogg")),
+            (
+                "m4a",
+                copy_to_temp(&media_fixture("minimal.m4a"), "minimal.m4a"),
+            ),
+            (
+                "ape",
+                copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape"),
+            ),
+        ] {
+            let sent = || serde_json::to_value(read_track_metadata(&path).unwrap()).unwrap();
+            for date in ["1999-03-02", "1999-03"] {
+                save(&path, serde_json::json!({ "year": date }));
+                let before = sent();
+                assert_eq!(before["year"], "1999", "{label}");
+                assert_eq!(before["date"], date, "{label}");
+
+                save(&path, serde_json::json!({"year": "2001"}));
+                let year_only = sent();
+                assert!(year_only.get("date").is_none(), "{label}: {year_only}");
+                save(&path, serde_json::json!({ "year": before["date"] }));
+
+                assert_eq!(stored_date(&path).as_deref(), Some(date), "{label}");
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     /// ID3v2.3 has no frame for a month without a day, and its TYER must be
     /// four digits. Saves with lyrics prefer ID3v2.3, so a file with such a
     /// date stays on ID3v2.4, whether the month comes from this save or was

@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::notices::StateNotice;
 use super::paths::{app_dir, canonical_path};
 
 /// Resolved app configuration. Fields mirror `AutoTagConfig`.
@@ -544,8 +545,19 @@ pub fn redacted(config: &AutoTagConfig) -> Value {
 /// Load config from the on-disk YAML at `home/.soundrobe/config.yaml` plus an
 /// env. Missing/unreadable file yields the empty text (defaults), matching
 /// Electron's behavior when no config exists yet.
-fn load_from_disk_in(data_dir: &Path, env: &dyn Env) -> AutoTagConfig {
-    let text = fs::read_to_string(config_file_path_in(data_dir)).unwrap_or_default();
+///
+/// Also returns why the file could not be read, if it could not.
+fn load_from_disk_in(
+    data_dir: &Path,
+    env: &dyn Env,
+) -> (AutoTagConfig, Option<std::io::ErrorKind>) {
+    let (text, unread) = match read_saved_config(&config_file_path_in(data_dir)) {
+        Ok(text) => (text, None),
+        Err(error) => {
+            tracing::error!(%error, "config.yaml cannot be read; using default settings");
+            (String::new(), Some(error.kind()))
+        }
+    };
     let mut config = load_from(&text, env);
     if env_setting(env, "LLM_API_KEY").is_some_and(|key| config.llm_api_key != Some(key)) {
         tracing::warn!(
@@ -560,7 +572,7 @@ fn load_from_disk_in(data_dir: &Path, env: &dyn Env) -> AutoTagConfig {
                 .into_owned(),
         );
     }
-    config
+    (config, unread)
 }
 
 /// Managed state holding the live app config, mirroring the role of
@@ -573,6 +585,8 @@ pub struct ConfigState {
     data_dir: PathBuf,
     env: Arc<dyn Env>,
     inner: Arc<Mutex<AutoTagConfig>>,
+    /// Why the last load could not read the file and used defaults.
+    unread: Arc<Mutex<Option<std::io::ErrorKind>>>,
     /// Serialises concurrent read-modify-write of the YAML file.
     /// `Promise.all` in SettingsModal.handleSave fires every `config_set`
     /// simultaneously; without this lock, independent read-modify-write
@@ -615,12 +629,13 @@ impl ConfigState {
 
     /// Load config from an explicit data directory + injected env (tests).
     pub fn init_in_with_env(data_dir: PathBuf, env: Arc<dyn Env>) -> Self {
-        let config = load_from_disk_in(&data_dir, env.as_ref());
+        let (config, unread) = load_from_disk_in(&data_dir, env.as_ref());
         tracing::info!("config loaded: chinese_script={:?}", config.chinese_script);
         Self {
             data_dir,
             env,
             inner: Arc::new(Mutex::new(config)),
+            unread: Arc::new(Mutex::new(unread)),
             write_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -653,6 +668,15 @@ impl ConfigState {
         }
     }
 
+    /// The notice for a `config.yaml` that the last load could not read, or
+    /// that cannot be read now, which refuses every save.
+    pub fn notice(&self) -> Option<StateNotice> {
+        let path = config_file_path_in(&self.data_dir);
+        let last_load = *self.unread.lock().expect("config load state lock");
+        let kind = last_load.or_else(|| read_saved_config(&path).err().map(|e| e.kind()))?;
+        Some(StateNotice::of_config(&path, kind))
+    }
+
     pub fn alias_file_path(&self) -> PathBuf {
         self.data_dir.join("artist-aliases.json")
     }
@@ -675,7 +699,8 @@ impl ConfigState {
     /// until the app is restarted), never panicking. The on-disk file is still
     /// correct, so a restart picks it up.
     pub fn refresh(&self) {
-        let config = load_from_disk_in(&self.data_dir, self.env.as_ref());
+        let (config, unread) = load_from_disk_in(&self.data_dir, self.env.as_ref());
+        *self.unread.lock().expect("config load state lock") = unread;
         match self.inner.lock() {
             Ok(mut guard) => *guard = config,
             Err(_) => {
@@ -2453,6 +2478,42 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(file_names(&dir), ["config.yaml"]);
+    }
+
+    /// The app then runs on defaults, so lookups the user turned off are on
+    /// again. Repairing the file changes nothing until it is loaded, so the
+    /// notice stays until then, and it quotes nothing from the file.
+    #[test]
+    fn a_config_that_could_not_be_loaded_is_a_notice_until_it_is() {
+        let dir = cfg_home();
+        let start = || ConfigState::init_in_with_env(dir.clone(), Arc::new(EnvMap::new()));
+        assert_eq!(start().notice(), None, "no file yet");
+        fs::create_dir_all(&dir).unwrap();
+        let path = config_file_path_in(&dir);
+        fs::write(&path, b"remote_lookup_enabled: false # \xce\xd2\n").unwrap();
+
+        let state = start();
+
+        assert_eq!(state.raw().remote_lookup_enabled, Some(true));
+        let held = json!({
+            "file": "config",
+            "path": path.to_string_lossy(),
+            "problem": "held",
+            "reason": "it is not UTF-8 text",
+        });
+        assert_eq!(serde_json::to_value(state.notice()).unwrap(), held);
+        fs::write(&path, "remote_lookup_enabled: false\n").unwrap();
+        assert_eq!(serde_json::to_value(state.notice()).unwrap(), held);
+        assert_eq!(start().notice(), None);
+        state.refresh();
+        assert_eq!(state.notice(), None);
+
+        fs::write(&path, b"\xce\xd2").unwrap();
+        assert!(
+            state.notice().is_some(),
+            "it broke while the app was running"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The same holds for `save_config_in`, and for a file that can be

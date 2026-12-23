@@ -22,7 +22,7 @@ export interface AppInfo {
 }
 
 /** One of Soundrobe's own state files. */
-export type StateFile = "background-tagging" | "staging" | "artist-aliases";
+export type StateFile = "background-tagging" | "staging" | "artist-aliases" | "config";
 
 /**
  * A state file the user must know about: one that did not parse, so it was
@@ -95,6 +95,8 @@ export interface TrackData {
   discNumber: number | null;
   discTotal: number | null;
   year: string | null;
+  /** The whole stored date, sent only when it says more than `year`. */
+  date?: string | null;
   genre: string | null;
   composer: string | null;
   comment: string | null;

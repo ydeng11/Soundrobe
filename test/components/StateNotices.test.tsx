@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { StateNotices } from "../../src/web/StateNotices";
 import { StateNoticeBanner } from "../../src/components/StateNoticeBanner";
 import { MonitoringView } from "../../src/web/MonitoringView";
+import { SettingsView } from "../../src/web/SettingsView";
 import { StagingView } from "../../src/web/StagingView";
 import type { StateNotice } from "../../src/shared/desktop-api";
 
@@ -42,6 +43,13 @@ const heldAliases: StateNotice = {
   path: "/data/artist-aliases.json",
   problem: "held",
   reason: "it is not valid JSON",
+};
+
+const heldConfig: StateNotice = {
+  file: "config",
+  path: "/data/config.yaml",
+  problem: "held",
+  reason: "it is not UTF-8 text",
 };
 
 const banners = () => screen.queryAllByTestId("state-notice").map((node) => node.textContent ?? "");
@@ -101,6 +109,17 @@ describe("state notices in the browser workspace", () => {
     expect(banners()[2]).toContain("Learned artist names are not being saved");
   });
 
+  it("says that saved settings may be ignored and new ones are refused", async () => {
+    render(<StateNotices files={["config"]} load={async () => [heldConfig]} />);
+
+    await waitFor(() => expect(banners()).toHaveLength(1));
+    expect(banners()[0]).toContain("Your settings could not be read");
+    expect(banners()[0]).toContain("/data/config.yaml (it is not UTF-8 text)");
+    expect(banners()[0]).toContain("defaults");
+    expect(banners()[0]).toContain("restart");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("drops a notice when the file is repaired and the window gets focus again", async () => {
     let notices: StateNotice[] = [heldAliases];
     render(<StateNotices files={["artist-aliases"]} load={async () => notices} />);
@@ -126,18 +145,35 @@ describe("state notices in the browser workspace", () => {
     logged.mockRestore();
   });
 
-  it("puts tagging and learned names on Monitoring and the ledger on Staging", async () => {
+  it("puts each file on the pages it affects", async () => {
     window.api = {
-      getStateNotices: vi.fn().mockResolvedValue([resetTagging, resetStaging, heldAliases]),
+      getStateNotices: vi.fn().mockResolvedValue([resetTagging, resetStaging, heldAliases, heldConfig]),
     } as unknown as typeof window.api;
     const never = () => new Promise<never>(() => {});
     const monitoring = render(
       <MonitoringView loadStatus={never} loadReleases={never} readLog={never} refreshMs={0} />,
     );
-    await waitFor(() => expect(banners()).toHaveLength(2));
+    await waitFor(() => expect(banners()).toHaveLength(3));
+    expect(banners().join()).toContain("Your settings could not be read");
     expect(banners().join()).toContain("Background tagging was reset");
     expect(banners().join()).toContain("Learned artist names");
     monitoring.unmount();
+
+    const settings = render(
+      <SettingsView
+        loadConfig={never}
+        loadBackground={never}
+        loadAppInfo={never}
+        loadRoots={never}
+        api={{ getConfig: never } as unknown as Window["api"]}
+      />,
+    );
+    await waitFor(() => expect(banners()).toHaveLength(1));
+    expect(banners()[0]).toContain("Your settings could not be read");
+    // Below the section list it would push the settings under an empty gap.
+    const order = screen.getByTestId("state-notice").compareDocumentPosition(screen.getByTestId("settings-nav"));
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    settings.unmount();
 
     render(<StagingView load={never} subscribe={() => () => {}} refreshMs={0} />);
     await waitFor(() => expect(banners()).toHaveLength(1));
