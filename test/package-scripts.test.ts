@@ -229,11 +229,24 @@ describe("package scripts", () => {
     expect(workflow).toContain("push: true");
   });
 
-  it("keeps the renderer build separate for Tauri lifecycle hooks", () => {
+  // Intent: the container serves what build:web writes, so the desktop app must
+  // build its renderer with its own command and its own Vite configuration.
+  it("builds the browser workspace and the desktop renderer separately", () => {
     const { scripts } = readPackageJson();
+    const readTauriBuild = (file: string) =>
+      (JSON.parse(readFileSync(resolve(__dirname, "../src-tauri", file), "utf8")) as {
+        build: { beforeDevCommand?: string; beforeBuildCommand: string };
+      }).build;
 
     expect(scripts["dev:web"]).toBe("vite");
     expect(scripts["build:web"]).toBe("tsc && vite build");
+    expect(scripts["dev:desktop-web"]).toBe("vite --config desktop/vite.config.ts");
+    expect(scripts["build:desktop-web"]).toBe("tsc && vite build --config desktop/vite.config.ts");
+    expect(readTauriBuild("tauri.conf.json").beforeDevCommand).toBe("npm run dev:desktop-web");
+    expect(readTauriBuild("tauri.conf.json").beforeBuildCommand).toBe("npm run build:desktop-web");
+    expect(readTauriBuild("tauri.wdio.conf.json").beforeBuildCommand).toBe(
+      "npm run build:desktop-web -- --mode wdio",
+    );
     expect(scripts["ensure:electron-abi"]).toBeUndefined();
     expect(scripts["rebuild:electron"]).toBeUndefined();
     expect(scripts.postinstall).toBeUndefined();

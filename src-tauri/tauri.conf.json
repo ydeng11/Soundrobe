@@ -4,10 +4,10 @@
   "version": "0.1.11",
   "identifier": "com.ihelio.soundrobe",
   "build": {
-    "frontendDist": "../dist",
+    "frontendDist": "../desktop/dist",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "npm run dev:web",
-    "beforeBuildCommand": "npm run build:web"
+    "beforeDevCommand": "npm run dev:desktop-web",
+    "beforeBuildCommand": "npm run build:desktop-web"
   },
   "app": {
     "macOSPrivateApi": false,

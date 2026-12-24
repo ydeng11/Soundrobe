@@ -1,7 +1,11 @@
 import type { Config } from "tailwindcss";
 
 export default {
-  content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
+  // The browser workspace in src/web has its own stylesheet and no utilities.
+  content: {
+    relative: true,
+    files: ["./index.html", "../src/**/*.{ts,tsx}", "!../src/web/**"],
+  },
   darkMode: "class",
   theme: {
     extend: {

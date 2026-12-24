@@ -1,6 +1,6 @@
 {
   "build": {
-    "beforeBuildCommand": "npm run build:web -- --mode wdio"
+    "beforeBuildCommand": "npm run build:desktop-web -- --mode wdio"
   },
   "app": {
     "withGlobalTauri": true,

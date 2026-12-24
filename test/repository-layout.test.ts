@@ -30,13 +30,13 @@ describe("repository layout", () => {
     expect(existsSync(resolve(repositoryRoot, "frontend"))).toBe(false);
   });
 
-  it("keeps Tauri and Vite paths aligned with the root layout", () => {
+  it("packages the desktop renderer, not the browser workspace, into the desktop app", () => {
     const tauriConfig = JSON.parse(
       readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"),
     ) as { build: { frontendDist: string } };
-    const viteConfig = readFileSync(resolve(repositoryRoot, "vite.config.ts"), "utf8");
+    const viteConfig = readFileSync(resolve(repositoryRoot, "desktop/vite.config.ts"), "utf8");
 
-    expect(tauriConfig.build.frontendDist).toBe("../dist");
+    expect(tauriConfig.build.frontendDist).toBe("../desktop/dist");
     expect(viteConfig).toContain('ignored: ["**/src-tauri/**"]');
   });
 
