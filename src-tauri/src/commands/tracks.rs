@@ -1987,7 +1987,7 @@ fn aiff_audio_properties_from_bytes(data: &[u8], sample_rate: Option<u32>) -> Op
     }
     let duration = sample_frames? as f64 / f64::from(sample_rate?);
     let audio_bytes = audio_bytes?;
-    (duration > 0.0).then(|| (duration, audio_bytes as f64 * 8.0 / duration))
+    (duration > 0.0).then_some((duration, audio_bytes as f64 * 8.0 / duration))
 }
 
 fn aiff_audio_properties_seekable<R: Read + Seek>(
@@ -2023,7 +2023,7 @@ fn aiff_audio_properties_seekable<R: Read + Seek>(
     }
     let duration = sample_frames? as f64 / f64::from(sample_rate?);
     let audio_bytes = audio_bytes?;
-    (duration > 0.0).then(|| (duration, audio_bytes as f64 * 8.0 / duration))
+    (duration > 0.0).then_some((duration, audio_bytes as f64 * 8.0 / duration))
 }
 
 fn wav_bitrate(data: &[u8]) -> Option<u32> {
@@ -2544,7 +2544,7 @@ fn ape_stream_info(data: &[u8]) -> (Option<u32>, Option<f64>) {
         });
     (
         Some(sample_rate),
-        (blocks > 0).then(|| blocks as f64 / sample_rate as f64),
+        (blocks > 0).then_some(blocks as f64 / sample_rate as f64),
     )
 }
 
