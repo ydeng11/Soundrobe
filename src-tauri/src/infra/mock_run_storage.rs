@@ -2723,7 +2723,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "desktop")]
     fn scoped_existence_probe_cannot_hide_a_metadata_error_before_a_later_write() {
         let root = make_root();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -2992,15 +2991,12 @@ mod tests {
                 return;
             }
         }
-        #[cfg(feature = "desktop")]
         if std::env::var("SOUNDROBE_STORAGE_DIAGNOSTIC").as_deref() == Ok("preflight") {
-            assert!(!crate::commands::mutations::file_exists(
-                root.join("expected-absent").to_string_lossy().into_owned()
-            ));
+            assert!(files::metadata(root.join("expected-absent")).is_err());
             files::write(root.join("absence-was-allowed"), b"optional input absent").unwrap();
             let path = root.join("metadata-loop");
             std::os::unix::fs::symlink("metadata-loop", &path).unwrap();
-            let _ = crate::commands::mutations::file_exists(path.to_string_lossy().into_owned());
+            let _ = files::metadata(&path);
             files::write(root.join("after-preflight-error"), b"must not resume").unwrap();
             return;
         }

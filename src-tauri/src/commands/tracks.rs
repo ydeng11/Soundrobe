@@ -5,7 +5,7 @@
 //! remaining formats are enabled only as their differential contracts turn green.
 
 #[cfg(feature = "desktop")]
-use crate::commands::covers::{cover_cache_source, cover_cache_warm};
+use crate::commands::covers::warm_album_cover;
 use crate::commands::library::is_audio_file;
 use crate::commands::lyrics::{id3_lyrics_document, read_embedded_lyrics, LyricsDocument};
 use crate::commands::mutations::possible_date;
@@ -29,12 +29,6 @@ use std::fs;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-
-#[cfg(feature = "server")]
-fn cover_cache_source(_: &str, _: &str, _: &str) {}
-
-#[cfg(feature = "server")]
-fn cover_cache_warm(_: &Path, _: Option<&str>, _: bool) {}
 
 /// Renderer-facing metadata DTO. Field names/null/default behavior match
 /// `src/shared/desktop-api.ts::TrackData` exactly.
@@ -244,20 +238,6 @@ pub fn read_album(album_path: &Path) -> Result<AlbumDetail, ApiError> {
         data_url: None,
     };
 
-    // Populate the cover source cache so cover_data_url_at can skip directory
-    // scanning and go directly to the known source file.
-    let album_path_str = album_path.to_string_lossy();
-    let embedded_cover_track = tracks.iter().find(|track| track.has_cover);
-    if let Some(path) = &external_cover {
-        cover_cache_source(&album_path_str, "external", path);
-    } else if let Some(track) = embedded_cover_track {
-        cover_cache_source(&album_path_str, "embedded", &track.path);
-    }
-    cover_cache_warm(
-        album_path,
-        embedded_cover_track.map(|track| track.path.as_str()),
-        external_cover.is_some() || embedded_cover_track.is_some(),
-    );
     let status = if error_count == 0 {
         "ok"
     } else if error_count < tracks.len() {
@@ -296,9 +276,13 @@ fn detect_external_cover(album_path: &Path) -> Option<String> {
 #[tauri::command]
 pub async fn album_read(album_path: String) -> Result<AlbumDetail, ApiError> {
     let path = PathBuf::from(album_path);
-    tokio::task::spawn_blocking(move || read_album(&path))
-        .await
-        .map_err(|error| ApiError::ReadTask(error.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let album = read_album(&path)?;
+        warm_album_cover(&album);
+        Ok(album)
+    })
+    .await
+    .map_err(|error| ApiError::ReadTask(error.to_string()))?
 }
 
 /// Read multiple albums in parallel by spawning one blocking task per folder.
@@ -2632,7 +2616,7 @@ fn u32_be(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(bytes))
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
@@ -3021,6 +3005,7 @@ mod tests {
     /// Intent: album loading now performs cover decoding and encoding, so the
     /// Tauri command must keep that blocking work off the async runtime thread.
     #[test]
+    #[cfg(feature = "desktop")]
     fn album_read_command_is_async() {
         fn assert_future<F>(_: F)
         where

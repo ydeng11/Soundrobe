@@ -12,7 +12,7 @@ use crate::state::write_queue::WriteQueue;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, BIG5, EUC_KR, GB18030, SHIFT_JIS, WINDOWS_1252};
 use lofty::config::ParseOptions;
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::flac::FlacFile;
@@ -23,7 +23,7 @@ use lofty::mpeg::MpegFile;
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::tag::ItemKey;
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 use lofty::tag::TagExt;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
@@ -1181,7 +1181,7 @@ pub async fn fetch_lyrics_at(
         .and_then(|plain| LyricsDocument::from_plain(&plain, language).ok())
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

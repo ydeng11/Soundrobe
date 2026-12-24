@@ -1090,7 +1090,6 @@ pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
 /// Remove all embedded cover art from a single audio track file. Each format
 /// edits only its own picture storage, through the same validated sibling and
 /// atomic replace as tag writes, so every other tag and the audio stay intact.
-#[cfg(feature = "desktop")]
 pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
     fn found(removed: usize) -> Result<(), ApiError> {
         if removed == 0 {
@@ -1178,7 +1177,6 @@ pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
 
 /// Let `edit` rewrite a sibling copy of `path` through Lofty, and replace the
 /// track only when `audio` finds the same audio in both.
-#[cfg(feature = "desktop")]
 fn rewrite_through_lofty_atomic(
     path: &Path,
     audio: for<'a> fn(&'a [u8]) -> Option<Vec<&'a [u8]>>,
@@ -1208,7 +1206,6 @@ fn rewrite_through_lofty_atomic(
 }
 
 /// A WavPack stream: its blocks, before the trailing APE and ID3v1 tags.
-#[cfg(feature = "desktop")]
 fn wavpack_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     let audio = bytes.get(..ape_trailing_tags_start(bytes)?)?;
     audio.starts_with(b"wvpk").then(|| vec![audio])
@@ -1216,7 +1213,6 @@ fn wavpack_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
 
 /// The chunks of an AIFF or AIFF-C file other than its ID3v2 tag, each with
 /// its id and size.
-#[cfg(feature = "desktop")]
 fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     if bytes.get(..4)? != b"FORM" || !matches!(bytes.get(8..12)?, b"AIFF" | b"AIFC") {
         return None;
@@ -1242,8 +1238,7 @@ fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// Remove embedded cover art from a single track, queued through the global write lock.
-#[cfg(feature = "desktop")]
-pub(crate) async fn remove_embedded_cover_queued(
+pub async fn remove_embedded_cover_queued(
     queue: &WriteQueue,
     path: PathBuf,
 ) -> Result<(), ApiError> {
@@ -1288,11 +1283,10 @@ struct BatchAccumulator {
     failures: Vec<TrackWriteFailure>,
 }
 
-pub(crate) type TrackWriteProgress = Arc<dyn Fn(u64, u64) + Send + Sync>;
+pub type TrackWriteProgress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 #[derive(Debug)]
-#[cfg(feature = "desktop")]
-pub(crate) struct ExclusiveBatchWriteResult {
+pub struct ExclusiveBatchWriteResult {
     pub successes: Vec<String>,
     pub failures: Vec<TrackWriteFailure>,
 }
@@ -1503,8 +1497,7 @@ async fn batch_write_queued(
 /// `WriteQueue::run_exclusive`. Queue locks are intentionally skipped to avoid
 /// recursive coordination-lock acquisition; this function still serializes
 /// same-folder writes and applies configured cross-folder concurrency.
-#[cfg(feature = "desktop")]
-pub(crate) async fn batch_write_with_exclusive_queue_held(
+pub async fn batch_write_with_exclusive_queue_held(
     updates: Vec<TrackUpdate>,
     progress: Option<TrackWriteProgress>,
     max_folder_concurrency: usize,
@@ -1618,8 +1611,7 @@ pub(crate) async fn write_extra_tags_queued(
     Ok(())
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) async fn write_extra_tags_with_exclusive_queue_held(
+pub async fn write_extra_tags_with_exclusive_queue_held(
     path: PathBuf,
     tags: Vec<ExtraTagUpdate>,
 ) -> Result<(), ApiError> {
@@ -5196,7 +5188,7 @@ fn wav_data_ranges(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
     (!ranges.is_empty()).then_some(ranges)
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn wav_data_payloads(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     wav_data_ranges(bytes).map(|ranges| {
         ranges
@@ -5295,7 +5287,7 @@ fn wav_payloads_match<R: Read + Seek>(
 /// Strip the RIFF `LIST` chunk from a WAV byte buffer, returning a new
 /// buffer with the same audio payload but no LIST INFO metadata.
 /// The RIFF total size in the header is updated accordingly.
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn strip_wav_list_chunk(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     if write_wav_without(bytes, &mut out, |chunk| {
@@ -5391,7 +5383,7 @@ fn mp4_mdat_payload_ranges(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
     (offset == bytes.len() && !payloads.is_empty()).then_some(payloads)
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn mp4_mdat_payloads(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     mp4_mdat_payload_ranges(bytes).map(|payloads| {
         payloads
@@ -5434,7 +5426,7 @@ fn ogg_audio_packet_ranges(bytes: &[u8], header_packets: usize) -> Option<Vec<Ve
     Some(packets.into_iter().skip(header_packets).collect())
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn ogg_audio_packets(bytes: &[u8], header_packets: usize) -> Option<Vec<Vec<u8>>> {
     ogg_audio_packet_ranges(bytes, header_packets).map(|packets| {
         packets
@@ -5909,7 +5901,7 @@ fn on_different_filesystem(path: &Path) -> bool {
     }
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use lofty::file::TaggedFileExt;
@@ -6135,7 +6127,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", any(target_os = "macos", target_os = "linux")))]
     async fn marked_profile_refuses_write_probes_before_any_sibling_changes() {
         use crate::state::library_authority::nominate;
         let (root, path) = copy_fixture();
@@ -6189,16 +6181,14 @@ mod tests {
         })
         .await;
         assert!(result.expect("batch lock error must not panic").is_err());
-        #[cfg(feature = "desktop")]
-        {
-            let child_queue = queue.clone();
-            let child_path = path.clone();
-            let result = tokio::spawn(async move {
-                remove_embedded_cover_queued(&child_queue, child_path).await
-            })
+        let child_queue = queue.clone();
+        let child_path = path.clone();
+        let result =
+            tokio::spawn(
+                async move { remove_embedded_cover_queued(&child_queue, child_path).await },
+            )
             .await;
-            assert!(result.expect("cover lock error must not panic").is_err());
-        }
+        assert!(result.expect("cover lock error must not panic").is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         fs::remove_dir_all(root).unwrap();
     }
@@ -8800,7 +8790,6 @@ mod tests {
 
     /// Removing a cover must not cost the file its provider IDs or the tags
     /// Soundrobe has no field for.
-    #[cfg(feature = "desktop")]
     #[test]
     fn mp3_cover_removal_keeps_user_text_and_audio() {
         let (root, path) = copy_valid_mpeg_fixture();
@@ -8835,7 +8824,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn flac_cover_removal_keeps_every_comment_exactly() {
         let (root, path, _) = copy_flac_with_front_cover("remove-cover.flac");
@@ -8872,7 +8860,6 @@ mod tests {
     /// Some rippers put an ID3v2 tag before a FLAC's `fLaC` marker. Lofty
     /// cannot write that tag, so every full rewrite must leave it exactly as
     /// it was, along with the audio and the Vorbis comments.
-    #[cfg(feature = "desktop")]
     #[test]
     fn flac_with_leading_id3v2_survives_full_rewrites_and_cover_removal() {
         let (root, path, _) = copy_flac_with_front_cover("id3-prefixed.flac");
@@ -8928,7 +8915,6 @@ mod tests {
 
     /// Every writable format loses only its pictures: the other tags and the
     /// encoded audio read back the same.
-    #[cfg(feature = "desktop")]
     #[test]
     fn cover_removal_changes_only_pictures_in_every_writable_format() {
         for (source, name) in [
@@ -9010,7 +8996,6 @@ mod tests {
     /// WavPack and AIFF have no Soundrobe tag writer, but removing their cover
     /// worked before and must still work: only the pictures go, and the
     /// audio, the other tags and the file name stay.
-    #[cfg(feature = "desktop")]
     #[test]
     fn cover_removal_supports_wavpack_and_aiff() {
         // The audio as each format stores it, found without the writer's code:
@@ -9114,7 +9099,6 @@ mod tests {
     /// Some rippers leave a few stray bytes after an AIFF's FORM chunk, too few
     /// to be a chunk. Cover removal worked on those files before; it still
     /// must, and the stray bytes stay as they were.
-    #[cfg(feature = "desktop")]
     #[test]
     fn aiff_cover_removal_keeps_stray_trailing_bytes() {
         for stray in [&[0xab][..], &[0xab, 0xcd], &[0xab, 0xcd, 0xef], &[1, 2, 3, 4, 5, 6, 7]] {
@@ -9967,6 +9951,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "desktop")]
     fn file_exists_matches_files_directories_and_missing_paths() {
         let root = std::env::temp_dir().join(format!(
             "soundrobe-exists-{}",

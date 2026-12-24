@@ -3017,7 +3017,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn invalid_cover_selection_does_not_supersede_review() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -3450,7 +3449,7 @@ mod tests {
         assert!(!bytes.is_empty());
         assert_eq!(destination, cover);
         assert_eq!(fs::read(&cover).unwrap(), cover_before);
-        #[cfg(all(feature = "desktop", unix))]
+        #[cfg(unix)]
         {
             let alias_album = root.join("alias");
             fs::create_dir_all(&alias_album).unwrap();
@@ -3480,26 +3479,22 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("pending reversal"), "{error}");
-        #[cfg(feature = "desktop")]
-        {
-            let error =
-                crate::commands::mutations::remove_embedded_cover_queued(&queue, track.clone())
-                    .await
-                    .unwrap_err();
-            assert!(error.to_string().contains("pending reversal"), "{error}");
-            let error = crate::commands::covers::remove_cover_queued(&queue, album.clone())
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains("pending reversal"), "{error}");
-            let error = crate::commands::covers::set_cover_from_path_queued(
-                &queue,
-                album.clone(),
-                cover.clone(),
-            )
+        let error = crate::commands::mutations::remove_embedded_cover_queued(&queue, track.clone())
             .await
             .unwrap_err();
-            assert!(error.to_string().contains("pending reversal"), "{error}");
-        }
+        assert!(error.to_string().contains("pending reversal"), "{error}");
+        let error = crate::commands::covers::remove_cover_queued(&queue, album.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("pending reversal"), "{error}");
+        let error = crate::commands::covers::set_cover_from_path_queued(
+            &queue,
+            album.clone(),
+            cover.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("pending reversal"), "{error}");
         let renamed = root.join("new/folder/renamed.flac");
         let error =
             crate::commands::mutations::rename_track_queued(&queue, track.clone(), renamed.clone())

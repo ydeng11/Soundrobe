@@ -5975,7 +5975,6 @@ async fn resolve_and_apply_album_with_acoustid_override(
         ));
         checkpoint_evidence(serde_json::json!({"providerAttempts":provider_attempts}))
             .map_err(ApiError::Message)?;
-        #[cfg(feature = "desktop")]
         if let Some(review) = super::auto_tag_review::active_review() {
             review.evidence("providerAttempts", serde_json::json!(provider_attempts));
         }
@@ -6046,7 +6045,6 @@ async fn resolve_and_apply_album_with_acoustid_override(
         ));
         checkpoint_evidence(serde_json::json!({"providerAttempts":provider_attempts}))
             .map_err(ApiError::Message)?;
-        #[cfg(feature = "desktop")]
         if let Some(review) = super::auto_tag_review::active_review() {
             review.evidence("providerAttempts", serde_json::json!(provider_attempts));
         }
@@ -6366,7 +6364,6 @@ async fn resolve_and_apply_album_with_acoustid_override(
             if !review_required {
                 review_intent(&basic)?;
             }
-            #[cfg(feature = "desktop")]
             if let Some(review) = super::auto_tag_review::active_review() {
                 review.evidence("providerAttempts", serde_json::json!(provider_attempts));
                 let mut review_diagnostics = provider_diagnostics.clone();
@@ -6808,7 +6805,6 @@ async fn resolve_and_apply_album_with_acoustid_override(
         );
     }
 
-    #[cfg(feature = "desktop")]
     if let Some(review) = super::auto_tag_review::active_review() {
         review.evidence("providerAttempts", serde_json::json!(provider_attempts));
         review.evidence("diagnostics", serde_json::json!(provider_diagnostics));

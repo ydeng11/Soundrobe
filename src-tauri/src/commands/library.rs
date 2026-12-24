@@ -17,6 +17,8 @@
 //! on the Rust audio-tag strategy decided separately.
 
 #[cfg(feature = "desktop")]
+use crate::commands::covers::warm_album_cover;
+#[cfg(feature = "desktop")]
 use crate::commands::tracks::{read_album, AlbumDetail};
 #[cfg(feature = "desktop")]
 use crate::error::ApiError;
@@ -55,13 +57,17 @@ pub fn library_list_roots() -> Result<Vec<LibraryRoot>, ApiError> {
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn album_refresh(album_path: String) -> Result<AlbumDetail, ApiError> {
-    read_album(Path::new(&album_path))
+    let album = read_album(Path::new(&album_path))?;
+    warm_album_cover(&album);
+    Ok(album)
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(not(feature = "desktop"))]
+    use std::path::{Path, PathBuf};
 
     fn tmp() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,6 +93,7 @@ mod tests {
     /// Intent: desktop keeps its native folder picker and therefore exposes no
     /// container-mounted roots through the cross-runtime API.
     #[test]
+    #[cfg(feature = "desktop")]
     fn desktop_library_roots_are_empty() {
         assert!(library_list_roots()
             .expect("desktop root listing should resolve")
@@ -202,6 +209,7 @@ mod tests {
     /// Intent: a missing library path surfaces an error (Electron throws), so
     /// the renderer can show "library not found" rather than an empty grid.
     #[test]
+    #[cfg(feature = "desktop")]
     fn library_scan_missing_path_errors() {
         let res = library_scan("/nonexistent/does-not-exist-12345".to_string());
         assert!(res.is_err());
@@ -275,6 +283,7 @@ mod tests {
     /// delegates it to readAlbum. Keep that single source of truth so refresh
     /// never drifts from album:read's hints, covers, statuses, or fallbacks.
     #[test]
+    #[cfg(feature = "desktop")]
     fn album_refresh_delegates_to_album_reader() {
         let root = tmp();
         let album = root.join("Artist").join("Album");
