@@ -9,19 +9,23 @@ const repositoryRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
 }).trim();
 
 describe("repository layout", () => {
-  it("keeps the active Tauri application on the repository root golden path", () => {
+  it("keeps the web service at the repository root and the desktop app in its own folder", () => {
     const requiredRootPaths = [
       "package.json",
       "package-lock.json",
       "index.html",
       "vite.config.ts",
       "tsconfig.json",
-      "src",
+      "src/web",
+      "src/shared",
       "src-tauri",
-      "desktop/src-tauri",
       "test",
-      "e2e-tauri",
       "data/artist-aliases.json",
+      "desktop/package.json",
+      "desktop/package-lock.json",
+      "desktop/src/App.tsx",
+      "desktop/src-tauri",
+      "desktop/e2e-tauri",
     ];
 
     for (const requiredPath of requiredRootPaths) {
@@ -31,14 +35,47 @@ describe("repository layout", () => {
     expect(existsSync(resolve(repositoryRoot, "frontend"))).toBe(false);
   });
 
-  it("packages the desktop renderer, not the browser workspace, into the desktop app", () => {
-    const tauriConfig = JSON.parse(
-      readFileSync(resolve(repositoryRoot, "desktop/src-tauri/tauri.conf.json"), "utf8"),
-    ) as { build: { frontendDist: string } };
-    const viteConfig = readFileSync(resolve(repositoryRoot, "desktop/vite.config.ts"), "utf8");
+  // The container installs the root packages, so a desktop package here is one
+  // more download, and one more advisory, for an image that never runs it.
+  it("keeps the desktop app's packages out of the service's package", () => {
+    const read = (path: string) =>
+      JSON.parse(readFileSync(resolve(repositoryRoot, path), "utf8")) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+        packages: Record<string, unknown>;
+      };
+    const declared = (path: string) => {
+      const { dependencies, devDependencies } = read(path);
+      return Object.keys({ ...dependencies, ...devDependencies });
+    };
+    const locked = (path: string) =>
+      Object.keys(read(path).packages).map((entry) => entry.split("node_modules/").at(-1)!);
+    const desktopOnly = (name: string) =>
+      /^(@tauri-apps\/|@wdio\/|webdriver|mocha$|tailwindcss$|autoprefixer$)/.test(name);
 
-    expect(tauriConfig.build.frontendDist).toBe("../dist");
-    expect(viteConfig).toContain('ignored: ["**/src-tauri/**"]');
+    expect(declared("package.json").filter(desktopOnly)).toEqual([]);
+    expect(locked("package-lock.json").filter(desktopOnly)).toEqual([]);
+    expect(declared("desktop/package.json")).toEqual(
+      expect.arrayContaining(["@tauri-apps/api", "@tauri-apps/cli", "@wdio/cli", "tailwindcss"]),
+    );
+    // Shared code uses React hooks, and hooks break when two copies of React
+    // are loaded, so the desktop app must use the one installed at the root.
+    expect(locked("desktop/package-lock.json").filter((name) => /^react(-dom)?$/.test(name))).toEqual([]);
+  });
+
+  // The dependency runs one way: desktop code may load what the service has.
+  it("keeps desktop code out of the service's source", () => {
+    const sources = readdirSync(resolve(repositoryRoot, "src"), { recursive: true })
+      .map((file) => `src/${file}`)
+      .filter((file) => /\.tsx?$/.test(file));
+    expect(sources.length).toBeGreaterThan(30);
+    expect(
+      sources.filter((file) =>
+        /from "(@tauri-apps|@wdio)\/|\/desktop\/src\//.test(
+          readFileSync(resolve(repositoryRoot, file), "utf8"),
+        ),
+      ),
+    ).toEqual([]);
   });
 
   // The container builds this crate, so anything the desktop app needs from
@@ -90,31 +127,6 @@ describe("repository layout", () => {
     expect(installs).toHaveLength(2);
     expect(replaces).toHaveLength(1);
     expect(mutations).not.toMatch(/#\[cfg\([^\]]*\)\]\npub\(crate\) fn replace_file_atomic\(/);
-  });
-
-  it("wires auto-tag review state and commands into the desktop runtime", () => {
-    const desktop = readFileSync(
-      resolve(repositoryRoot, "desktop/src-tauri/src/lib.rs"),
-      "utf8",
-    );
-
-    // Opening a library clears the previous review session, and auto-tagging
-    // records review snapshots. Missing either the store or a handler prevents
-    // the native library workflow from starting.
-    expect(desktop).toContain(
-      "app.manage(ReviewStore::default());",
-    );
-
-    for (const command of [
-      "auto_tag_reviews_clear",
-      "auto_tag_reviews_list",
-      "auto_tag_review_get",
-      "auto_tag_review_keep",
-      "auto_tag_review_revert",
-      "auto_tag_review_artwork",
-    ]) {
-      expect(desktop).toContain(`commands::auto_tag_review::${command},`);
-    }
   });
 });
 

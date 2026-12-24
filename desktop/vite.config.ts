@@ -4,9 +4,15 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   root: import.meta.dirname,
   server: {
+    // Vite serves only this folder by default, and the shared code is above it.
+    fs: { allow: [".."] },
     watch: {
       ignored: ["**/src-tauri/**"],
     },
+  },
+  test: {
+    testTimeout: 15000,
+    include: ["test/**/*.test.{ts,tsx}"],
   },
   plugins: [react()],
   build: {

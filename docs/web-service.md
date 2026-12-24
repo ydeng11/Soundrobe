@@ -130,10 +130,10 @@ For a repeatable two-profile check, the server Rust suite runs
 with:
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features server --test library_authority_processes
+cargo test --manifest-path src-tauri/Cargo.toml --test library_authority_processes
 ```
 
-On macOS and Linux, `npm run test:e2e` also runs the desktop authority
+On macOS and Linux, `npm run test:e2e` in `desktop/` also runs the desktop authority
 scenario. To repeat just that scenario after building the embedded WebDriver
 app with `npm run build:e2e`, run `npm run test:e2e:authority`. On headless
 Linux, run it under `xvfb-run`. Both checks use temporary profiles, copied media,

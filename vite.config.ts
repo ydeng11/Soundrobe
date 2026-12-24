@@ -4,14 +4,15 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   server: {
     watch: {
-      ignored: ["**/src-tauri/**"],
+      ignored: ["**/src-tauri/**", "**/desktop/**"],
     },
   },
   test: {
     testTimeout: 15000,
     // .claude/ and .amp/ hold agent worktrees and snapshots: whole copies of
     // this repository whose tests are not this checkout's.
-    exclude: ["node_modules/**", "dist/**", "e2e/**", ".claude/**", ".amp/**"],
+    // desktop/ runs its own tests.
+    exclude: ["node_modules/**", "dist/**", "desktop/**", ".claude/**", ".amp/**"],
   },
   plugins: [react()],
   build: {

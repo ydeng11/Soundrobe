@@ -73,7 +73,7 @@ not Developer ID signing or notarization, so the README Gatekeeper warning
 still applies.
 
 After all matrix artifacts are downloaded, the workflow runs
-`scripts/generate-updater-manifest.mjs` once. The generator rejects missing or
+`desktop/scripts/generate-updater-manifest.mjs` once. The generator rejects missing or
 duplicate artifacts/signatures, rejects non-stable release tags, copies the
 matching version section from `docs/CHANGELOG.md` into the in-app prompt as
 plain text, and creates seven installer-aware entries:

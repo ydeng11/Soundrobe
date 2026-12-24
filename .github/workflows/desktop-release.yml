@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUSHED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
-          package_version="$(node -p "require('./package.json').version")"
+          package_version="$(node -p "require('./desktop/package.json').version")"
           tauri_version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
           cargo_version="$(sed -n 's/^version = \"\([^\"]*\)\"/\1/p' desktop/src-tauri/Cargo.toml | head -n 1)"
           release_tag="desktop-v$package_version"
@@ -96,13 +96,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
       - name: Install app dependencies
         run: npm ci
+      # The desktop app uses React and Vite from the root install.
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
       - name: Require updater signing key
         shell: bash
         env:
@@ -119,14 +125,16 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: ${{ matrix.command }} -- --config desktop/src-tauri/tauri.updater.conf.json
+        run: ${{ matrix.command }} -- --config src-tauri/tauri.updater.conf.json
+        working-directory: desktop
       - name: Build signed updater release bundles
         if: runner.os != 'macOS'
         env:
           CI: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: ${{ matrix.command }} -- --config desktop/src-tauri/tauri.updater.conf.json
+        run: ${{ matrix.command }} -- --config src-tauri/tauri.updater.conf.json
+        working-directory: desktop
       - name: Rename macOS release bundles
         if: runner.os == 'macOS'
         shell: bash
@@ -248,7 +256,7 @@ jobs:
       - name: Generate and verify updater manifest
         run: |
           pub_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          node scripts/generate-updater-manifest.mjs \
+          node desktop/scripts/generate-updater-manifest.mjs \
             --assets release-assets \
             --tag "${{ needs.version.outputs.release_tag }}" \
             --pub-date "$pub_date" \

@@ -2,9 +2,9 @@
  * Soundrobe browser application.
  *
  * This is the entry point for the self-hosted web runtime. It is deliberately
- * independent of the standalone desktop composition in `src/App.tsx`: the two
- * share the Rust backend, the `DesktopAPI` contract and the token/state
- * helpers, but not the window chrome, layout or navigation.
+ * independent of the desktop app in `desktop/src/App.tsx`: the two share the
+ * Rust library, the `DesktopAPI` contract and a few helpers, but not the
+ * window chrome, layout or navigation.
  */
 
 import React from "react";

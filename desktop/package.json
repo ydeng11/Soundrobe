@@ -1,0 +1,58 @@
+{
+  "name": "soundrobe-desktop",
+  "version": "0.1.11",
+  "private": true,
+  "description": "Desktop audio tag editor",
+  "author": "Soundrobe Contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/ydeng11/Soundrobe",
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build": "tauri build",
+    "build:web": "tsc && vite build",
+    "build:e2e": "tauri build --no-bundle --features wdio --config src-tauri/tauri.wdio.conf.json",
+    "dist": "tauri build",
+    "dist:mac": "tauri build --bundles app,dmg",
+    "dist:win": "tauri build --bundles nsis",
+    "dist:linux": "tauri build --bundles appimage,deb",
+    "test": "vitest run",
+    "test:rust": "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml",
+    "test:e2e": "npm run build:e2e && node e2e-tauri/run-checks.mjs",
+    "test:e2e:authority": "node --experimental-strip-types e2e-tauri/library-authority.mts",
+    "test:e2e:auto-tag": "node --experimental-strip-types e2e-tauri/auto-tag-smoke.mts",
+    "test:e2e:auto-tag:build": "npm run build:e2e -- --debug",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@wdio/cli": "^10.2.0",
+    "@wdio/local-runner": "^10.2.0",
+    "@wdio/mocha-framework": "^10.2.0",
+    "@wdio/native-utils": "^3.0.0",
+    "@wdio/spec-reporter": "^10.2.0",
+    "@wdio/tauri-plugin": "^2.0.0",
+    "@wdio/tauri-service": "^2.0.0",
+    "autoprefixer": "^10.4.0",
+    "postcss": "^8.5.0",
+    "tailwindcss": "^3.4.0"
+  },
+  "overrides": {
+    "@wdio/native-utils": "$@wdio/native-utils",
+    "mocha": {
+      "glob": "^14.0.9",
+      "minimatch": "^11.0.22"
+    },
+    "readdir-glob": {
+      "minimatch": "^11.0.22"
+    },
+    "cheerio": {
+      "parse5": "^8.1.1",
+      "css-what": "^8.1.0"
+    }
+  }
+}

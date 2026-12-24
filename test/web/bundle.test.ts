@@ -35,13 +35,7 @@ describe("web bundle", () => {
 
   it("contains no Tauri package and no desktop source", () => {
     const desktop = modules.filter(
-      (id) =>
-        id.includes("@tauri-apps") ||
-        id.includes("@wdio") ||
-        id.startsWith("desktop/") ||
-        id === "src/App.tsx" ||
-        id.startsWith("src/components/") ||
-        id.includes("tauri-adapter"),
+      (id) => id.includes("@tauri-apps") || id.includes("@wdio") || id.startsWith("desktop/"),
     );
     expect(desktop).toEqual([]);
   });

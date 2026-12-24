@@ -45,7 +45,7 @@ locks[path.relative(root, corpusFile)] = hash(corpusFile);
 locks[path.relative(root, selectionFile)] = hash(selectionFile);
 locks[path.relative(root, metadataFile)] = hash(metadataFile);
 locks[path.relative(root, negativeQueriesFile)] = hash(negativeQueriesFile);
-const sourceFiles = execFileSync('rg', ['--files', 'src-tauri/src', 'src/components', 'src/shared'], { encoding: 'utf8' }).trim().split('\n')
+const sourceFiles = execFileSync('rg', ['--files', 'src-tauri/src', 'desktop/src/components', 'src/shared'], { encoding: 'utf8' }).trim().split('\n')
   .concat(['src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'data/provider-title-aliases.json',
     'scripts/mock-provider-service.cjs', 'scripts/review_auto_tag_subset.py',
     'scripts/auto-tag-eval-replay/run-safety.cjs', 'scripts/auto-tag-eval-replay/audit-safety.py',
@@ -71,7 +71,7 @@ for (const [file, expected] of Object.entries(locks)) if (hash(file) !== expecte
 if (preserved) fs.copyFileSync(path.join(buildFile, 'source.tgz'), path.join(output, 'source.tgz'), fs.constants.COPYFILE_EXCL);
 else execFileSync('tar', ['-czf', path.join(output, 'source.tgz'), ...sourceFiles], { cwd: root });
 execFileSync('tar', ['-czf', path.join(output, 'harness.tgz'), ...sourceFiles], { cwd: root });
-fs.writeFileSync(path.join(output, 'source.diff'), execFileSync('git', ['diff', '--', 'src-tauri', 'scripts', 'src/components']));
+fs.writeFileSync(path.join(output, 'source.diff'), execFileSync('git', ['diff', '--', 'src-tauri', 'scripts', 'desktop/src/components']));
 const manifestFile = path.join(output, 'providers.json');
 importPools(path.join(fixtures, 'candidate-pools.json'), manifestFile);
 const providers = read(manifestFile);

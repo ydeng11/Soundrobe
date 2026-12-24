@@ -49,12 +49,23 @@ _deps-check:
         echo "✓ App dependencies installed"
     fi
 
-install:
-    npm install
-
-dev: _deps-check
+_desktop-deps-check: _deps-check
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ ! -x desktop/node_modules/.bin/tauri ]; then
+        echo "→ Desktop dependencies not found, installing..."
+        (cd desktop && npm install)
+        echo "✓ Desktop dependencies installed"
+    fi
+
+install:
+    npm install
+    cd desktop && npm install
+
+dev: _desktop-deps-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd desktop
     : "${LLM_API_KEY:?LLM_API_KEY missing — add it to .env.local}"
     : "${LLM_MODEL:?LLM_MODEL missing — add it to .env.local}"
     exec env \
@@ -110,13 +121,13 @@ web-library library: _deps-check
         SOUNDROBE_DATA_DIR="$data_dir" \
         cargo run --manifest-path src-tauri/Cargo.toml --bin soundrobe-server
 
-build: _deps-check
-    npm run build
+build: _desktop-deps-check
+    cd desktop && npm run build
 
 # The local gate. Every suite runs and is reported separately, so one failing
-# suite cannot hide the rest. It adds the desktop crate's suite to `npm test`.
+# suite cannot hide the rest. It adds the desktop app's suites to `npm test`.
 # CI runs the same set, as separate legs and steps, for the same reason.
-test: _deps-check
+test: _desktop-deps-check
     #!/usr/bin/env bash
     set -uo pipefail
     status=0
@@ -124,11 +135,13 @@ test: _deps-check
     npm run test:rust || status=1
     npm run test:mock-provider || status=1
     npm run test:review-eval || status=1
-    npm run test:rust:desktop || status=1
+    (cd desktop && npm test) || status=1
+    (cd desktop && npm run test:rust) || status=1
     exit "$status"
 
-typecheck: _deps-check
+typecheck: _desktop-deps-check
     npm run typecheck
+    cd desktop && npm run typecheck
 
 check: typecheck test
     echo "✓ All checks passed"
@@ -146,11 +159,11 @@ smoke-assistant-ai:
 smoke-group-albums:
     cd desktop/src-tauri && cargo test -- --ignored --nocapture live_group_by_base_title_reaches_schema_valid_mutation
 
-smoke-assistant: _deps-check
-    npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-openrouter.spec.ts
+smoke-assistant: _desktop-deps-check
+    cd desktop && npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-openrouter.spec.ts
 
-smoke-cover-picker: _deps-check
-    npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-cover-picker.spec.ts
+smoke-cover-picker: _desktop-deps-check
+    cd desktop && npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-cover-picker.spec.ts
 
 # Offline and deterministic: generated FLACs from the reviewed synthetic album,
 # resolved through a stubbed provider. No credentials, no real media, no network.
@@ -362,11 +375,11 @@ model model_name="":
         fi
     fi
 
-dist target="":
-    npm run dist:{{ target }}
+dist target="": _desktop-deps-check
+    cd desktop && npm run dist:{{ target }}
 
-dist-mac-intel: _deps-check
-    CI=true npm run dist:mac -- --target x86_64-apple-darwin
+dist-mac-intel: _desktop-deps-check
+    cd desktop && CI=true npm run dist:mac -- --target x86_64-apple-darwin
 
 fe-install:
     @echo "DEPRECATED: use 'just install'"

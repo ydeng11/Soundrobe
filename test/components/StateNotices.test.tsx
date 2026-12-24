@@ -8,7 +8,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StateNotices } from "../../src/web/StateNotices";
-import { StateNoticeBanner } from "../../src/components/StateNoticeBanner";
 import { MonitoringView } from "../../src/web/MonitoringView";
 import { SettingsView } from "../../src/web/SettingsView";
 import { StagingView } from "../../src/web/StagingView";
@@ -178,21 +177,5 @@ describe("state notices in the browser workspace", () => {
     render(<StagingView load={never} subscribe={() => () => {}} refreshMs={0} />);
     await waitFor(() => expect(banners()).toHaveLength(1));
     expect(banners()[0]).toContain("staged releases was reset");
-  });
-});
-
-describe("the state notice in the desktop app", () => {
-  it("shows what the desktop reports, and nothing when all is well", async () => {
-    const getStateNotices = vi.fn().mockResolvedValue([heldAliases]);
-    window.api = { getStateNotices } as unknown as typeof window.api;
-    render(<StateNoticeBanner />);
-
-    expect((await screen.findByRole("status")).textContent).toContain(
-      "Learned artist names are not being saved",
-    );
-
-    getStateNotices.mockResolvedValue([]);
-    fireEvent.focus(window);
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   });
 });
