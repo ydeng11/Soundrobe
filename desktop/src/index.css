@@ -1,52 +1,74 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Everything here is deliberately outside @layer. In Tailwind 3 it was ordinary CSS, and
+ * the dark overrides rely on specificity and order against it. */
+@import "tailwindcss/theme.css";
+@import "./preflight.css";
+@config "../tailwind.config.ts";
 
-@layer base {
-  html,
-  body,
-  #root {
-    width: 100%;
-    height: 100%;
-    margin: 0;
-  }
+/* The Tailwind 3 selectors. Tailwind 4 limits hover: to devices whose primary pointer can
+ * hover, and lowers the specificity of group-*: below the .dark overrides. */
+@custom-variant hover (&:hover);
+@custom-variant group-hover (.group:hover &);
+@custom-variant group-focus-within (.group:focus-within &);
 
-  body {
-    overflow: hidden;
-    font-family:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
-      "Segoe UI", sans-serif;
-    background-color: theme("colors.surface.DEFAULT");
-    color: theme("colors.text.primary");
-  }
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
 
-  button,
-  input,
-  textarea,
-  select {
-    font: inherit;
+body {
+  overflow: hidden;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Segoe UI", sans-serif;
+  background-color: theme("colors.surface.DEFAULT");
+  color: theme("colors.text.primary");
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+/* The Tailwind 3 space-y-*. Tailwind 4 puts the gap below each child instead of above the
+ * next one, which changes the layout when a child has a margin of its own. */
+@utility stack-y-* {
+  & > :not([hidden]) ~ :not([hidden]) {
+    margin-top: calc(var(--spacing) * --value(number));
+    margin-bottom: 0;
   }
 }
 
-@layer utilities {
-  .drag-region {
-    -webkit-app-region: drag;
-  }
+/* The Tailwind 3 outline-none. The Tailwind 4 outline-none and outline-hidden set the style to
+ * none, which draws the edges of focused fields slightly differently. */
+@utility outline-clear {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
 
-  .no-drag {
-    -webkit-app-region: no-drag;
-  }
+@utility drag-region {
+  -webkit-app-region: drag;
+}
 
-  .scrollbar-thin::-webkit-scrollbar {
+@utility no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@utility scrollbar-thin {
+  &::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
 
-  .scrollbar-thin::-webkit-scrollbar-track {
+  &::-webkit-scrollbar-track {
     background: transparent;
   }
 
-  .scrollbar-thin::-webkit-scrollbar-thumb {
+  &::-webkit-scrollbar-thumb {
     background: rgba(0, 0, 0, 0.18);
     border-radius: 4px;
   }
@@ -212,3 +234,7 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Last, so that hover:, focus: and disabled: utilities still win over the equally
+ * specific .dark overrides above. */
+@tailwind utilities source(none);

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Tailwind 4 needs the web view of macOS 13.3 (Safari 16.4). Tauri merges this file into
+       the app's own. Its minimumSystemVersion setting would also compile for 13.3, and macOS 27
+       refuses to load the build's stripped macro libraries when they target 12 or later. -->
+  <key>LSMinimumSystemVersion</key>
+  <string>13.3</string>
+</dict>
+</plist>

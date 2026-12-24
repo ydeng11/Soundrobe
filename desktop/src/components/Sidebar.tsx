@@ -20,7 +20,7 @@ export function Sidebar({
     <div className="w-[220px] min-w-[180px] h-full flex flex-col bg-sidebar-DEFAULT backdrop-blur-xl border-r border-sidebar-border select-none overflow-hidden">
       {/* App header */}
       <div className="px-4 pt-3 pb-2 flex items-center gap-2.5">
-        <div className="w-6 h-6 rounded-lg bg-accent flex items-center justify-center shadow-sm shadow-accent/20 transition-all duration-300 group">
+        <div className="w-6 h-6 rounded-lg bg-accent flex items-center justify-center shadow-xs shadow-accent/20 transition-all duration-300 group">
           <svg
             width="14"
             height="14"
@@ -63,7 +63,7 @@ export function Sidebar({
             </div>
             <button
               onClick={onOpenLibrary}
-              className="mt-3 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-accent text-white hover:bg-accent/90 transition-colors shadow-sm"
+              className="mt-3 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-accent text-white hover:bg-accent/90 transition-colors shadow-xs"
             >
               Open Library…
             </button>
@@ -73,7 +73,7 @@ export function Sidebar({
             No albums found
           </div>
         ) : (
-          <div className="space-y-0.5">
+          <div className="stack-y-0.5">
             {/* "All Files" item */}
             <AlbumRow
               name="All Files"

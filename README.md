@@ -267,6 +267,8 @@ succeeds.
 
 ### Opening it on macOS
 
+Builds after 0.1.12 need macOS 13.3 or later.
+
 The desktop app is tested on macOS only; Windows and Linux builds are not
 verified. When you open a downloaded build, macOS Gatekeeper may refuse it and
 only offer "Move to Trash". First try Control-click (right-click) the app in Finder and choose

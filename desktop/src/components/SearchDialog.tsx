@@ -479,7 +479,7 @@ export function SearchDialog({
     <div
       role="dialog"
       aria-label="Search releases"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs"
       onClick={handleClose}
     >
       <div
@@ -551,7 +551,7 @@ export function SearchDialog({
 
           {/* Phase: Form */}
           {phase === "form" && (
-            <div className="space-y-3">
+            <div className="stack-y-3">
               <div>
                 <label className="block text-[11px] font-medium text-text-muted mb-1">Provider</label>
                 <div className="flex gap-2">
@@ -586,7 +586,7 @@ export function SearchDialog({
                     value={artist}
                     onChange={(e) => setArtist(e.target.value)}
                     placeholder="Artist name"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 focus:shadow-[0_0_0_2px_rgba(0,122,255,0.12)] bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 focus:shadow-[0_0_0_2px_rgba(0,122,255,0.12)] bg-white"
                     onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
                   />
                 </div>
@@ -597,7 +597,7 @@ export function SearchDialog({
                     value={album}
                     onChange={(e) => setAlbum(e.target.value)}
                     placeholder="Album title"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 focus:shadow-[0_0_0_2px_rgba(0,122,255,0.12)] bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 focus:shadow-[0_0_0_2px_rgba(0,122,255,0.12)] bg-white"
                     onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
                   />
                 </div>
@@ -613,7 +613,7 @@ export function SearchDialog({
                     value={year}
                     onChange={(e) => setYear(e.target.value)}
                     placeholder="e.g. 2004"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white"
                   />
                 </div>
                 <div>
@@ -623,7 +623,7 @@ export function SearchDialog({
                     value={country}
                     onChange={(e) => setCountry(e.target.value)}
                     placeholder="e.g. US"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white"
                   />
                 </div>
                 <div>
@@ -633,7 +633,7 @@ export function SearchDialog({
                     value={format}
                     onChange={(e) => setFormat(e.target.value)}
                     placeholder="e.g. CD"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white"
                   />
                 </div>
               </div>
@@ -646,7 +646,7 @@ export function SearchDialog({
                     value={catalogNumber}
                     onChange={(e) => setCatalogNumber(e.target.value)}
                     placeholder="e.g. CDP 7243..."
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white"
                   />
                 </div>
                 <div>
@@ -656,7 +656,7 @@ export function SearchDialog({
                     value={barcode}
                     onChange={(e) => setBarcode(e.target.value)}
                     placeholder="UPC/EAN"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white"
                   />
                 </div>
               </div>
@@ -683,23 +683,23 @@ export function SearchDialog({
 
           {/* Phase: Results */}
           {phase === "results" && searchPage && (
-            <div className="space-y-2">
+            <div className="stack-y-2">
               {searchPage.results.length > 0 && (
-                <div className="space-y-2 mb-3">
+                <div className="stack-y-2 mb-3">
                   <input
                     type="search"
                     value={resultFilter}
                     onChange={(event) => handleResultFilterChange(event.target.value)}
                     placeholder="Filter title, artist, catalog number or barcode"
                     aria-label="Filter title, artist, catalog number or barcode"
-                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-none focus:border-accent/60 focus:shadow-[0_0_0_2px_rgba(0,122,255,0.12)] bg-white"
+                    className="w-full h-8 px-2.5 text-[12px] border border-border rounded-lg outline-clear focus:border-accent/60 focus:shadow-[0_0_0_2px_rgba(0,122,255,0.12)] bg-white"
                   />
                   <div className="grid grid-cols-3 gap-2">
                     <select
                       value={resultYear}
                       onChange={(event) => handleResultYearChange(event.target.value)}
                       aria-label="Filter year"
-                      className="h-8 px-2 text-[11px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white text-text-secondary"
+                      className="h-8 px-2 text-[11px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white text-text-secondary"
                     >
                       <option value="">All years</option>
                       {resultYears.map((value) => <option key={value} value={value}>{value}</option>)}
@@ -709,7 +709,7 @@ export function SearchDialog({
                       onChange={(event) => handleResultTrackCountChange(event.target.value)}
                       aria-label="Filter track count"
                       disabled={resultTrackCounts.length === 0 && !resultTrackCount}
-                      className="h-8 px-2 text-[11px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white text-text-secondary disabled:bg-gray-50 disabled:text-text-muted/60"
+                      className="h-8 px-2 text-[11px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white text-text-secondary disabled:bg-gray-50 disabled:text-text-muted/60"
                     >
                       <option value="">All track counts</option>
                       {resultTrackCount && !resultTrackCounts.includes(Number(resultTrackCount)) && (
@@ -721,7 +721,7 @@ export function SearchDialog({
                       value={resultSort}
                       onChange={(event) => handleResultSortChange(event.target.value as ResultSort)}
                       aria-label="Sort results"
-                      className="h-8 px-2 text-[11px] border border-border rounded-lg outline-none focus:border-accent/60 bg-white text-text-secondary"
+                      className="h-8 px-2 text-[11px] border border-border rounded-lg outline-clear focus:border-accent/60 bg-white text-text-secondary"
                     >
                       <option value="relevance">Sort: relevance</option>
                       {localTrackCount !== null && <option value="closest">Tracks: closest to local album</option>}
@@ -814,7 +814,7 @@ export function SearchDialog({
                           {result.formats.length > 0 && (
                             <div className="flex gap-1 mt-1 flex-wrap">
                               {result.formats.map((fmt, i) => (
-                                <span key={i} className="text-[10px] px-1.5 py-0.5 bg-surface-alt rounded text-text-muted">
+                                <span key={i} className="text-[10px] px-1.5 py-0.5 bg-surface-alt rounded-sm text-text-muted">
                                   {fmt}
                                 </span>
                               ))}
@@ -858,7 +858,7 @@ export function SearchDialog({
 
           {/* Phase: Detail */}
           {phase === "detail" && detailAlbum && (
-            <div className="space-y-4">
+            <div className="stack-y-4">
               <div>
                 <h3 className="text-[15px] font-semibold text-text-primary">{detailAlbum.title}</h3>
                 <p className="text-[12px] text-text-muted">
@@ -867,7 +867,7 @@ export function SearchDialog({
                   {detailAlbum.year}
                 </p>
                 {detailAlbum.genre && (
-                  <span className="inline-block mt-1 text-[10px] px-2 py-0.5 bg-surface-alt rounded text-text-muted">
+                  <span className="inline-block mt-1 text-[10px] px-2 py-0.5 bg-surface-alt rounded-sm text-text-muted">
                     {detailAlbum.genre}
                   </span>
                 )}
@@ -875,9 +875,9 @@ export function SearchDialog({
 
               <div className="border-t border-border pt-3">
                 <h4 className="text-[11px] font-semibold text-text-muted uppercase tracking-wide mb-2">Tracks ({detailTrackCount ?? detailAlbum.tracks.length})</h4>
-                <div className="space-y-1">
+                <div className="stack-y-1">
                   {detailAlbum.tracks.map((track, i) => (
-                    <div key={i} className="flex items-center gap-3 text-[12px] text-text-secondary py-1 px-2 rounded hover:bg-surface-hover">
+                    <div key={i} className="flex items-center gap-3 text-[12px] text-text-secondary py-1 px-2 rounded-sm hover:bg-surface-hover">
                       <span className="w-6 text-right text-text-muted tabular-nums">
                         {track.trackNumber ?? i + 1}
                       </span>

@@ -321,7 +321,7 @@ function BatchExtraTagRow({
           ref={newKeyRef}
           value={row.key}
           onChange={(event) => onUpdate({ key: event.target.value })}
-          className="h-8 bg-transparent border border-transparent rounded-md px-2 text-[12px] font-medium outline-none focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)] flex-1 min-w-0"
+          className="h-8 bg-transparent border border-transparent rounded-md px-2 text-[12px] font-medium outline-clear focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)] flex-1 min-w-0"
           placeholder="Tag key (e.g. MUSICBRAINZ_ALBUMID)"
           list={keyId}
         />
@@ -337,7 +337,7 @@ function BatchExtraTagRow({
       <input
         value={row.value}
         onChange={(event) => onUpdate({ value: event.target.value })}
-        className="h-8 bg-transparent border border-transparent rounded-md px-2 text-[12px] outline-none focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)]"
+        className="h-8 bg-transparent border border-transparent rounded-md px-2 text-[12px] outline-clear focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)]"
         placeholder="Value"
       />
       <button

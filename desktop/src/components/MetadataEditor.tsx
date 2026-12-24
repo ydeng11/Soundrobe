@@ -185,10 +185,10 @@ export function MetadataEditor({
         </div>
       </div>
 
-      <div className="flex-1 px-5 py-4 space-y-5">
+      <div className="flex-1 px-5 py-4 stack-y-5">
         {/* Album Art */}
         <div className="group">
-          <div className="w-full aspect-square max-w-[220px] mx-auto rounded-xl overflow-hidden bg-surface-alt border border-border shadow-sm transition-all duration-300 group-hover:shadow-md group-hover:-translate-y-0.5">
+          <div className="w-full aspect-square max-w-[220px] mx-auto rounded-xl overflow-hidden bg-surface-alt border border-border shadow-xs transition-all duration-300 group-hover:shadow-md group-hover:-translate-y-0.5">
             {coverDataUrl ? (
               <img
                 src={coverDataUrl}
@@ -211,7 +211,7 @@ export function MetadataEditor({
           <div className="flex gap-2 mt-2.5 justify-center flex-wrap">
             <button
               onClick={onChangeCover}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-accent text-white hover:bg-accent/90 transition-all shadow-sm hover:shadow-md active:scale-[0.97]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-accent text-white hover:bg-accent/90 transition-all shadow-xs hover:shadow-md active:scale-[0.97]"
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
@@ -222,7 +222,7 @@ export function MetadataEditor({
             {onDownloadCover && (
               <button
                 onClick={onDownloadCover}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#34c759] text-white hover:bg-[#30b753] transition-all shadow-sm hover:shadow-md active:scale-[0.97]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#34c759] text-white hover:bg-[#30b753] transition-all shadow-xs hover:shadow-md active:scale-[0.97]"
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -235,7 +235,7 @@ export function MetadataEditor({
             {onDownloadArtistArt && (
               <button
                 onClick={onDownloadArtistArt}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#34c759] text-white hover:bg-[#30b753] transition-all shadow-sm hover:shadow-md active:scale-[0.97]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-[#34c759] text-white hover:bg-[#30b753] transition-all shadow-xs hover:shadow-md active:scale-[0.97]"
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
@@ -260,7 +260,7 @@ export function MetadataEditor({
         </div>
 
         {/* Metadata Fields */}
-        <div className="space-y-3">
+        <div className="stack-y-3">
           <InspectorField
             label="Title"
             value={value("title")}
@@ -341,7 +341,7 @@ export function MetadataEditor({
         {/* Format Details */}
         <div className="pt-1">
           <SectionHeader title="Format Details" />
-          <div className="space-y-1.5 mt-2">
+          <div className="stack-y-1.5 mt-2">
             <DetailRow label="Codec" value={track.codec || "—"} />
             <DetailRow
               label="Sample Rate"
@@ -401,7 +401,7 @@ function InspectorField({
   dirty?: boolean;
 }) {
   const id = useId();
-  const inputClass = "w-full bg-white border rounded-lg px-3 py-1.5 text-[12px] text-text-primary placeholder-text-muted/40 outline-none transition-all duration-200";
+  const inputClass = "w-full bg-white border rounded-lg px-3 py-1.5 text-[12px] text-text-primary placeholder-text-muted/40 outline-clear transition-all duration-200";
   const borderClass = dirty
     ? "border-[#ff9f0a]/60 focus:border-[#ff9f0a] focus:shadow-[0_0_0_3px_rgba(255,159,10,0.15)]"
     : "border-border focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.2)]";

@@ -170,7 +170,7 @@ export function ConfirmWriteDialog({
     <div
       role="dialog"
       aria-label="Confirm track mapping"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs"
       onClick={onCancel}
     >
       <div
@@ -260,7 +260,7 @@ export function ConfirmWriteDialog({
                             <select
                               value={row.selectedRemoteIndex != null ? String(row.selectedRemoteIndex) : ""}
                               onChange={(e) => handleRemoteSelect(row.localIndex, e.target.value)}
-                              className={`w-full h-7 px-2 text-[11px] border rounded-md outline-none bg-white ${
+                              className={`w-full h-7 px-2 text-[11px] border rounded-md outline-clear bg-white ${
                                 dupe ? "border-amber-400 bg-amber-50" : "border-border focus:border-accent/60"
                               }`}
                             >
@@ -282,7 +282,7 @@ export function ConfirmWriteDialog({
                               onChange={(e) => handleFieldEdit(row.localIndex, "editedTitle", e.target.value)}
                               disabled={row.selectedRemoteIndex == null}
                               placeholder="Title"
-                              className="w-full h-7 px-2 text-[11px] border border-border rounded-md outline-none focus:border-accent/60 bg-white disabled:opacity-40"
+                              className="w-full h-7 px-2 text-[11px] border border-border rounded-md outline-clear focus:border-accent/60 bg-white disabled:opacity-40"
                             />
                           </td>
                           <td className="py-2 px-2">
@@ -292,7 +292,7 @@ export function ConfirmWriteDialog({
                               onChange={(e) => handleFieldEdit(row.localIndex, "editedArtist", e.target.value)}
                               disabled={row.selectedRemoteIndex == null}
                               placeholder="Artist"
-                              className="w-full h-7 px-2 text-[11px] border border-border rounded-md outline-none focus:border-accent/60 bg-white disabled:opacity-40"
+                              className="w-full h-7 px-2 text-[11px] border border-border rounded-md outline-clear focus:border-accent/60 bg-white disabled:opacity-40"
                             />
                           </td>
                           <td className="py-2 px-2">
@@ -302,7 +302,7 @@ export function ConfirmWriteDialog({
                               onChange={(e) => handleFieldEdit(row.localIndex, "editedTrackNumber", e.target.value)}
                               disabled={row.selectedRemoteIndex == null}
                               placeholder="#"
-                              className="w-12 h-7 px-2 text-[11px] border border-border rounded-md outline-none focus:border-accent/60 bg-white disabled:opacity-40"
+                              className="w-12 h-7 px-2 text-[11px] border border-border rounded-md outline-clear focus:border-accent/60 bg-white disabled:opacity-40"
                             />
                           </td>
                           <td className="py-2 px-2">
@@ -312,7 +312,7 @@ export function ConfirmWriteDialog({
                               onChange={(e) => handleFieldEdit(row.localIndex, "editedTrackTotal", e.target.value)}
                               disabled={row.selectedRemoteIndex == null}
                               placeholder="Total"
-                              className="w-12 h-7 px-2 text-[11px] border border-border rounded-md outline-none focus:border-accent/60 bg-white disabled:opacity-40"
+                              className="w-12 h-7 px-2 text-[11px] border border-border rounded-md outline-clear focus:border-accent/60 bg-white disabled:opacity-40"
                             />
                           </td>
                           <td className="py-2 px-2">
@@ -322,7 +322,7 @@ export function ConfirmWriteDialog({
                               onChange={(e) => handleFieldEdit(row.localIndex, "editedDiscNumber", e.target.value)}
                               disabled={row.selectedRemoteIndex == null}
                               placeholder="#"
-                              className="w-12 h-7 px-2 text-[11px] border border-border rounded-md outline-none focus:border-accent/60 bg-white disabled:opacity-40"
+                              className="w-12 h-7 px-2 text-[11px] border border-border rounded-md outline-clear focus:border-accent/60 bg-white disabled:opacity-40"
                             />
                           </td>
                         </tr>
@@ -337,7 +337,7 @@ export function ConfirmWriteDialog({
                   <summary className="text-[11px] text-text-muted cursor-pointer hover:text-text-secondary">
                     Unused remote tracks ({unusedRemoteTracks.length})
                   </summary>
-                  <ul className="mt-1 space-y-0.5 pl-4">
+                  <ul className="mt-1 stack-y-0.5 pl-4">
                     {unusedRemoteTracks.map((idx) => {
                       const t = previewResult.release.tracks[idx];
                       return (

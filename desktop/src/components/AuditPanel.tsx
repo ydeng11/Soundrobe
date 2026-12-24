@@ -107,7 +107,7 @@ export function SelectedTrackAuditFindings({
             type="button"
             onClick={onApplyFixes}
             disabled={applying}
-            className="rounded border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-2 py-1 text-[10.5px] font-medium text-[#b36200] disabled:opacity-50"
+            className="rounded-sm border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-2 py-1 text-[10.5px] font-medium text-[#b36200] disabled:opacity-50"
           >
             {applying ? "Applying..." : "Apply Audit Fixes"}
           </button>
@@ -128,7 +128,7 @@ export function SelectedTrackAuditFindings({
               : colors.label;
           const planned = plannedValue(result);
           return (
-            <div key={`${result.field}-${index}`} className="rounded border border-border/60 bg-white/70 px-2.5 py-2">
+            <div key={`${result.field}-${index}`} className="rounded-sm border border-border/60 bg-white/70 px-2.5 py-2">
               <div className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full shrink-0 ${colors.dot}`} />
                 <span className={`text-[10.5px] font-medium ${colors.text}`}>
@@ -141,7 +141,7 @@ export function SelectedTrackAuditFindings({
                     type="button"
                     onClick={() => onApplyFix(result)}
                     disabled={applying}
-                    className="rounded border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#b36200] disabled:opacity-50"
+                    className="rounded-sm border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#b36200] disabled:opacity-50"
                   >
                     Apply
                   </button>
@@ -186,7 +186,7 @@ export function AuditPanel({ results, albumName, onApplyFixes, onApplyFix, apply
         <div className="text-[11px] text-text-muted mt-0.5">
           {results.length} issue(s) across {groups.length} track(s) in {albumName}
         </div>
-        <div className="mt-2 rounded border border-[#ff9f0a]/20 bg-[#ff9f0a]/5 px-2.5 py-2">
+        <div className="mt-2 rounded-sm border border-[#ff9f0a]/20 bg-[#ff9f0a]/5 px-2.5 py-2">
           <div className="text-[11px] font-medium text-text-primary">Fix Plan</div>
           <div className="mt-1 text-[10.5px] text-text-muted">
             {totalFixable} fixable field(s), {manualCount} manual-review field(s)
@@ -196,7 +196,7 @@ export function AuditPanel({ results, albumName, onApplyFixes, onApplyFix, apply
               type="button"
               onClick={onApplyFixes}
               disabled={applying}
-              className="mt-2 rounded border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-2 py-1 text-[10.5px] font-medium text-[#b36200] disabled:opacity-50"
+              className="mt-2 rounded-sm border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-2 py-1 text-[10.5px] font-medium text-[#b36200] disabled:opacity-50"
             >
               {applying ? "Applying..." : "Apply Audit Fixes"}
             </button>
@@ -244,7 +244,7 @@ export function AuditPanel({ results, albumName, onApplyFixes, onApplyFix, apply
                         type="button"
                         onClick={() => onApplyFix(r)}
                         disabled={applying}
-                        className="rounded border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#b36200] disabled:opacity-50"
+                        className="rounded-sm border border-[#ff9f0a]/30 bg-[#ff9f0a]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#b36200] disabled:opacity-50"
                       >
                         Apply
                       </button>

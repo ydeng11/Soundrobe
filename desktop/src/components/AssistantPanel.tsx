@@ -782,7 +782,7 @@ export function AssistantPanel({
               </h2>
               {sessionNumber && (
                 <span
-                  className="max-w-[116px] truncate rounded bg-surface-alt px-1.5 py-0.5 font-mono text-[9.5px] text-text-muted"
+                  className="max-w-[116px] truncate rounded-sm bg-surface-alt px-1.5 py-0.5 font-mono text-[9.5px] text-text-muted"
                   title={`Session: ${sessionNumber}`}
                 >
                   #{sessionNumber}
@@ -800,7 +800,7 @@ export function AssistantPanel({
             onClick={handleNewConversation}
             disabled={sending || applying || clearing}
             title="Start a new conversation"
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[10.5px] font-medium text-text-secondary transition-all hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[10.5px] font-medium text-text-secondary transition-all hover:bg-surface-hover hover:text-text-primary focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <path d="M8 3v10M3 8h10" strokeLinecap="round" />
@@ -811,7 +811,7 @@ export function AssistantPanel({
             type="button"
             onClick={onClose}
             aria-label="Close AI Assistant"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition-all hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition-all hover:bg-surface-hover hover:text-text-primary focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40"
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <path d="M12 4L4 12M4 4l8 8" strokeLinecap="round" />
@@ -827,10 +827,10 @@ export function AssistantPanel({
       />
 
       {/* Messages */}
-      <div className="scrollbar-thin flex-1 space-y-3 overflow-y-auto px-4 py-4">
+      <div className="scrollbar-thin flex-1 stack-y-3 overflow-y-auto px-4 py-4">
         {messages.length === 0 && pendingBatches.length === 0 && (
           <div className="flex min-h-full flex-col items-center justify-center py-8 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-accent/20 bg-accent/10 text-accent shadow-sm">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-accent/20 bg-accent/10 text-accent shadow-xs">
               <AssistantMark size={22} />
             </div>
             <h3 className="mt-3 text-[13px] font-semibold text-text-primary">
@@ -847,7 +847,7 @@ export function AssistantPanel({
                     key={prompt}
                     type="button"
                     onClick={() => handleSuggestion(prompt)}
-                    className="group flex w-full items-center justify-between rounded-lg border border-border/70 bg-white px-3 py-2 text-left text-[11px] text-text-secondary shadow-sm transition-all hover:border-accent/30 hover:bg-accent/5 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    className="group flex w-full items-center justify-between rounded-lg border border-border/70 bg-white px-3 py-2 text-left text-[11px] text-text-secondary shadow-xs transition-all hover:border-accent/30 hover:bg-accent/5 hover:text-text-primary focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
                     <span>{prompt}</span>
                     <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent" aria-hidden="true">
@@ -867,7 +867,7 @@ export function AssistantPanel({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="mt-3 inline-flex items-center rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition-all hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2"
+                  className="mt-3 inline-flex items-center rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white shadow-xs transition-all hover:bg-accent/90 focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2"
                 >
                   Configure AI in Settings
                 </button>
@@ -897,7 +897,7 @@ export function AssistantPanel({
 
         {/* Pending action batches */}
         {pendingBatches.length > 0 && (
-          <div className="space-y-2 pt-1">
+          <div className="stack-y-2 pt-1">
             <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-widest text-text-muted">
               <span className="h-px flex-1 bg-border/60" />
               Review changes
@@ -917,7 +917,7 @@ export function AssistantPanel({
                   : "border-[#34c759]/30 bg-[#34c759]/5 text-[#34c759]";
               const riskLabel = `${batch.riskLevel[0].toUpperCase()}${batch.riskLevel.slice(1)} risk`;
               return (
-                <div key={batch.id} className={`rounded-xl border p-3 shadow-sm ${riskStyles}`}>
+                <div key={batch.id} className={`rounded-xl border p-3 shadow-xs ${riskStyles}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="truncate text-[12px] font-semibold text-text-primary">
@@ -927,7 +927,7 @@ export function AssistantPanel({
                         {batch.summary}
                       </div>
                     </div>
-                    <span className="shrink-0 rounded-full border border-current/20 bg-white px-2 py-0.5 text-[9.5px] font-medium">
+                    <span className="shrink-0 rounded-full border bg-white px-2 py-0.5 text-[9.5px] font-medium">
                       {riskLabel}
                     </span>
                   </div>
@@ -939,7 +939,7 @@ export function AssistantPanel({
                   </div>
 
                   {batch.actions.length > 0 && (
-                    <div className="scrollbar-thin mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-border/60 bg-white p-2 text-[10.5px] text-text-secondary">
+                    <div className="scrollbar-thin mt-2 max-h-36 stack-y-1 overflow-y-auto rounded-lg border border-border/60 bg-white p-2 text-[10.5px] text-text-secondary">
                       {batch.actions.slice(0, 10).map((action, actionIndex) => (
                         <div key={actionIndex} className="truncate">
                           {action.sourcePath && action.destinationPath && (
@@ -979,7 +979,7 @@ export function AssistantPanel({
                       type="button"
                       onClick={() => handleApply(batch.id)}
                       disabled={applying || mutationsDisabled}
-                      className="flex-1 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white shadow-sm transition-all hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+                      className="flex-1 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white shadow-xs transition-all hover:bg-accent/90 focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
                     >
                       {applying ? "Applying…" : "Apply changes"}
                     </button>
@@ -987,7 +987,7 @@ export function AssistantPanel({
                       type="button"
                       onClick={() => handleReject(batch.id)}
                       disabled={applying}
-                      className="flex-1 rounded-lg border border-border bg-white px-3 py-1.5 text-[11px] font-medium text-text-secondary transition-all hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+                      className="flex-1 rounded-lg border border-border bg-white px-3 py-1.5 text-[11px] font-medium text-text-secondary transition-all hover:bg-surface-hover hover:text-text-primary focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
                     >
                       Reject
                     </button>
@@ -1010,7 +1010,7 @@ export function AssistantPanel({
           </svg>
           <span>{contextLabel}</span>
         </div>
-        <div className="flex items-end gap-2 rounded-xl border border-border bg-white p-1.5 shadow-sm transition-all focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgba(0,122,255,0.12)]">
+        <div className="flex items-end gap-2 rounded-xl border border-border bg-white p-1.5 shadow-xs transition-all focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgba(0,122,255,0.12)]">
           <textarea
             ref={inputRef}
             value={inputText}
@@ -1021,7 +1021,7 @@ export function AssistantPanel({
             disabled={sending || clearing || !keyConfigured}
             rows={1}
             aria-label="Assistant message"
-            className="min-h-10 max-h-28 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2 text-[12px] leading-5 text-text-primary outline-none placeholder:text-text-muted/60 disabled:opacity-50"
+            className="min-h-10 max-h-28 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2 text-[12px] leading-5 text-text-primary outline-clear placeholder:text-text-muted/60 disabled:opacity-50"
             style={{ height: "40px" }}
           />
           {sending ? (
@@ -1029,7 +1029,7 @@ export function AssistantPanel({
               type="button"
               onClick={handleCancel}
               aria-label="Stop response"
-              className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#ff3b30] text-white shadow-sm transition-all hover:bg-[#d92d25] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
+              className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#ff3b30] text-white shadow-xs transition-all hover:bg-[#d92d25] focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-red-500/40"
             >
               <span className="h-2.5 w-2.5 rounded-[2px] bg-current" aria-hidden="true" />
             </button>
@@ -1039,7 +1039,7 @@ export function AssistantPanel({
               onClick={handleSend}
               disabled={!inputText.trim() || clearing || !keyConfigured}
               aria-label="Send message"
-              className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white shadow-sm transition-all hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:bg-surface-alt disabled:text-text-muted disabled:shadow-none"
+              className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white shadow-xs transition-all hover:bg-accent/90 focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:bg-surface-alt disabled:text-text-muted disabled:shadow-none"
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                 <path d="M8 12V4M4.5 7.5 8 4l3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -1161,10 +1161,10 @@ function MessageBubble({
           isSystem
             ? `w-full border ${msg.type === "error" ? "border-red-500/20 bg-red-500/5 text-[#ff3b30]" : "border-border/60 bg-surface-alt/60 text-text-secondary"}`
             : msg.role === "user"
-              ? "max-w-[85%] bg-accent text-white shadow-sm"
+              ? "max-w-[85%] bg-accent text-white shadow-xs"
               : isFailed
                 ? "max-w-[92%] border border-red-500/20 bg-red-500/5 text-text-primary"
-                : "max-w-[92%] border border-border/60 bg-surface-alt/60 text-text-primary shadow-sm"
+                : "max-w-[92%] border border-border/60 bg-surface-alt/60 text-text-primary shadow-xs"
         }`}
         aria-busy={isPending || undefined}
       >
@@ -1195,7 +1195,7 @@ function MessageBubble({
             <button
               type="button"
               onClick={onToggleExpand}
-              className="flex select-none items-center gap-1 text-[10px] text-text-muted transition-colors hover:text-text-secondary focus-visible:outline-none focus-visible:text-accent"
+              className="flex select-none items-center gap-1 text-[10px] text-text-muted transition-colors hover:text-text-secondary focus-visible:outline-clear focus-visible:text-accent"
             >
               <svg
                 width="10"
@@ -1214,7 +1214,7 @@ function MessageBubble({
               </span>
             </button>
             {expanded && (
-              <div className="mt-1.5 space-y-1">
+              <div className="mt-1.5 stack-y-1">
                 {msg.details.map((d, di) => (
                   <div key={di} className="flex items-start gap-1.5 text-[10px] leading-relaxed text-text-muted">
                     <span className="w-2 shrink-0 text-center text-text-muted" aria-hidden="true">{d.icon}</span>
@@ -1234,7 +1234,7 @@ function MessageBubble({
               type="button"
               onClick={onCopy}
               aria-label={copiedIndex === index ? "Message copied" : "Copy message"}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-white text-text-muted shadow-sm transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-white text-text-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               {copiedIndex === index ? (
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -1254,7 +1254,7 @@ function MessageBubble({
               type="button"
               onClick={onEdit}
               aria-label={isFailed ? "Retry by editing the original prompt" : "Edit and resend"}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-white text-text-muted shadow-sm transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-white text-text-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                 <path d="M11 2L14 5L6 13H3V10L11 2Z" />
