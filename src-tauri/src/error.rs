@@ -1,16 +1,13 @@
-//! Structured command-error mapping for the renderer facade.
+//! The error every command returns.
 //!
-//! Electron handlers throw `new Error(message)`; Tauri 2 rejects `invoke`
-//! with the serialized `Err` value. The [`Serialize`](impl Serialize-for-ApiError)
-//! impl serializes each error to its [`Display`](std::fmt::Display) string so
-//! the Tauri renderer adapter can construct the equivalent `new Error(message)`
-//! and preserve the renderer's existing `try/catch` behavior.
+//! [`Serialize`](impl Serialize-for-ApiError) writes each error as its
+//! [`Display`](std::fmt::Display) string, so a renderer bridge can reject with
+//! `new Error(message)`.
 
 use serde::{Serialize, Serializer};
 
-/// All Tauri command failures. New variants are added per slice; each one
-/// keeps the Electron-facing message stable while exposing a structured kind
-/// for the adapter where parity demands it.
+/// All command failures. Each variant keeps its renderer-facing message stable
+/// while exposing a structured kind to callers in Rust.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     /// A slice that is not yet ported. Surfaced loudly (never silently skipped)
@@ -24,13 +21,8 @@ pub enum ApiError {
     #[error("write queue unavailable: {0}")]
     WriteQueue(#[source] std::io::Error),
 
-    #[cfg(any(feature = "desktop", feature = "server"))]
     #[error("Library is browse-only for this profile: {0}")]
     LibraryAuthority(#[from] crate::state::library_authority::AuthorityError),
-
-    #[cfg(feature = "desktop")]
-    #[error("tauri error: {0}")]
-    Tauri(#[from] tauri::Error),
 
     /// Lofty names only the file type in its own message and keeps why it
     /// failed in the error's sources, so this holds the whole chain.
@@ -52,15 +44,6 @@ pub enum ApiError {
 
     #[error("{0}")]
     Message(String),
-
-    /// A second modal context menu would overwrite the first request's labels
-    /// and resolve the wrong renderer promise, so reject it loudly.
-    #[error("track context menu already active")]
-    ContextMenuAlreadyActive,
-
-    /// A poisoned native-menu state cannot safely route click events.
-    #[error("track context menu state unavailable")]
-    ContextMenuStatePoisoned,
 }
 
 macro_rules! lofty_error_from {

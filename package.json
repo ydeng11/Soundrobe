@@ -1,75 +1,37 @@
 {
   "name": "soundrobe",
-  "version": "0.1.11",
-  "description": "Desktop audio tag editor",
+  "version": "0.1.12",
+  "description": "Self-hosted audio tag editor",
   "author": "Soundrobe Contributors",
   "license": "MIT",
   "homepage": "https://github.com/ydeng11/Soundrobe",
   "type": "module",
   "scripts": {
-    "dev": "tauri dev",
-    "dev:web": "vite",
-    "build": "tauri build",
-    "build:web": "tsc && vite build",
-    "build:e2e": "tauri build --no-bundle --features wdio --config src-tauri/tauri.wdio.conf.json",
-    "dist": "tauri build",
-    "dist:mac": "tauri build --bundles app,dmg",
-    "dist:win": "tauri build --bundles nsis",
-    "dist:linux": "tauri build --bundles appimage,deb",
+    "dev": "vite",
+    "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "failed=; for suite in test:web test:rust test:mock-provider test:review-eval; do npm run $suite || failed=\"$failed $suite\"; done; test -z \"$failed\" || { echo \"Failed suites:$failed\" >&2; exit 1; }",
-    "test:web": "vitest run test/components test/state test/shared test/utils test/e2e-fixtures.test.ts test/package-scripts.test.ts test/repository-layout.test.ts",
+    "test:web": "vitest run test/web test/components test/shared test/package-scripts.test.ts test/repository-layout.test.ts",
     "test:rust": "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml",
-    "test:rust:server": "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml --no-default-features --features server",
     "test:mock-provider": "vitest run test/scripts/mock-provider-service.test.ts",
     "test:review-eval": "status=0; vitest run test/scripts/review-auto-tag-subset.test.ts test/scripts/build-auto-tag-eval-suite.test.ts || status=1; python3 -B scripts/auto-tag-eval-replay/test_paired.py || status=1; node --test scripts/auto-tag-eval-replay/test_paired_cli.cjs || status=1; exit $status",
-    "test:e2e": "npm run build:e2e && node e2e-tauri/run-checks.mjs",
-    "test:e2e:authority": "node --experimental-strip-types e2e-tauri/library-authority.mts",
-    "test:watch": "vitest test/components test/state test/shared test/utils",
-    "typecheck": "tsc --noEmit",
-    "test:e2e:auto-tag": "node --experimental-strip-types e2e-tauri/auto-tag-smoke.mts",
-    "test:e2e:auto-tag:build": "npm run build:e2e -- --debug"
+    "test:watch": "vitest test/components test/shared",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
-    "@wdio/cli": "^10.2.0",
-    "@wdio/local-runner": "^10.2.0",
-    "@wdio/mocha-framework": "^10.2.0",
-    "@wdio/native-utils": "^3.0.0",
-    "@wdio/spec-reporter": "^10.2.0",
-    "@wdio/tauri-plugin": "^2.0.0",
-    "@wdio/tauri-service": "^2.0.0",
-    "autoprefixer": "^10.4.0",
     "jsdom": "^31.3.0",
-    "postcss": "^8.5.0",
-    "tailwindcss": "^3.4.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2",
     "yaml": "^2.9.0"
-  },
-  "overrides": {
-    "@wdio/native-utils": "$@wdio/native-utils",
-    "mocha": {
-      "glob": "^14.0.9",
-      "minimatch": "^11.0.22"
-    },
-    "readdir-glob": {
-      "minimatch": "^11.0.22"
-    },
-    "cheerio": {
-      "parse5": "^8.1.1",
-      "css-what": "^8.1.0"
-    }
   }
 }

@@ -1,14 +1,8 @@
 //! Read-only local dataset status.
 
-#[cfg(feature = "desktop")]
-use crate::state::config::ConfigState;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::path::Path;
-#[cfg(any(feature = "desktop", test))]
-use std::path::PathBuf;
-#[cfg(feature = "desktop")]
-use tauri::State;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,17 +22,6 @@ impl DatasetStatus {
             last_updated: None,
         }
     }
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn dataset_status(config: State<'_, ConfigState>) -> DatasetStatus {
-    let raw = config.raw();
-    let path = raw
-        .dataset_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config.data_file("dataset-index.sqlite"));
-    dataset_status_at(&path)
 }
 
 pub fn dataset_status_at(path: &Path) -> DatasetStatus {
@@ -69,6 +52,7 @@ pub fn dataset_status_at(path: &Path) -> DatasetStatus {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);

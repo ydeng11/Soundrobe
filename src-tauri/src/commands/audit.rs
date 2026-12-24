@@ -26,8 +26,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-#[cfg(feature = "desktop")]
-use tauri::{AppHandle, State};
 use unicode_normalization::UnicodeNormalization;
 
 const DETERMINISTIC_CONFIDENCE: f64 = 0.98;
@@ -102,7 +100,7 @@ pub struct AuditRunSummary {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AuditEvent {
+pub struct AuditEvent {
     #[serde(rename = "type")]
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1084,7 +1082,7 @@ async fn review_audit_context(
     Ok(merge_audit_findings(context.deterministic_findings, llm))
 }
 
-pub(crate) async fn audit_album_with_services(
+pub async fn audit_album_with_services(
     album_path: &Path,
     cancelled: &AtomicBool,
     client: Option<&OpenRouterClient>,
@@ -1426,7 +1424,7 @@ fn track_patch_has_field(fields: &TrackPatch) -> bool {
         || !fields.disc_total.is_omitted()
 }
 
-pub(crate) fn emit_audit<S: EventSink>(sink: &S, event: AuditEvent) {
+pub fn emit_audit<S: EventSink>(sink: &S, event: AuditEvent) {
     emit_event(sink, "audit:event", &event);
 }
 
@@ -1441,7 +1439,7 @@ fn audit_event(kind: &'static str, message: Option<String>) -> AuditEvent {
     }
 }
 
-pub(crate) fn audit_clients(
+pub fn audit_clients(
     providers: &ProviderState,
     config: &ConfigState,
 ) -> (
@@ -1536,7 +1534,7 @@ async fn audit_pool_worker(pool: &AuditPool<'_>) {
     }
 }
 
-pub(crate) async fn audit_specific_albums(
+pub async fn audit_specific_albums(
     emit: &(dyn Fn(AuditEvent) + Sync),
     paths: Vec<String>,
     client: Option<Arc<OpenRouterClient>>,
@@ -1580,7 +1578,7 @@ pub(crate) async fn audit_specific_albums(
     })
 }
 
-pub(crate) async fn finish_audit_run<F>(
+pub async fn finish_audit_run<F>(
     emit: &(dyn Fn(AuditEvent) + Sync),
     state: &AuditState,
     token: Arc<AtomicBool>,
@@ -1624,122 +1622,11 @@ where
     output
 }
 
-pub(crate) fn start_audit(state: &AuditState) -> Result<Arc<AtomicBool>, ApiError> {
+pub fn start_audit(state: &AuditState) -> Result<Arc<AtomicBool>, ApiError> {
     state.cancel();
     state
         .start()
         .ok_or_else(|| ApiError::Message("Audit state unavailable".into()))
-}
-
-#[cfg(any(feature = "desktop", test))]
-fn specified_album_paths(
-    track_paths: Option<Vec<String>>,
-    album_paths: Option<Vec<String>>,
-) -> Result<Vec<String>, ApiError> {
-    if let Some(track_paths) = track_paths.filter(|paths| !paths.is_empty()) {
-        let mut seen = HashSet::new();
-        return Ok(track_paths
-            .into_iter()
-            .filter_map(|path| Path::new(&path).parent().map(Path::to_path_buf))
-            .filter(|path| seen.insert(path.clone()))
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect());
-    }
-    album_paths
-        .filter(|paths| !paths.is_empty())
-        .ok_or_else(|| ApiError::Message("No tracks or albums specified for audit".into()))
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn audit_run(
-    library_path: String,
-    app: AppHandle,
-    audit: State<'_, AuditState>,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-) -> Result<AuditRunSummary, ApiError> {
-    let token = start_audit(&audit)?;
-    let paths = discover_album_dirs(Path::new(&library_path))
-        .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
-    let (client, remote) = audit_clients(&providers, &config);
-    let emit = |event| emit_audit(&app, event);
-    let operation = audit_specific_albums(
-        &emit,
-        paths,
-        client,
-        remote,
-        config.alias_file_path(),
-        &token,
-    );
-    finish_audit_run(&emit, &audit, token.clone(), operation).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn audit_run_specified(
-    track_paths: Option<Vec<String>>,
-    album_paths: Option<Vec<String>>,
-    app: AppHandle,
-    audit: State<'_, AuditState>,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-) -> Result<AuditRunSummary, ApiError> {
-    let token = start_audit(&audit)?;
-    let paths = match specified_album_paths(track_paths, album_paths) {
-        Ok(paths) => paths,
-        Err(error) => {
-            audit.finish(&token);
-            return Err(error);
-        }
-    };
-    let (client, remote) = audit_clients(&providers, &config);
-    let emit = |event| emit_audit(&app, event);
-    let operation = audit_specific_albums(
-        &emit,
-        paths,
-        client,
-        remote,
-        config.alias_file_path(),
-        &token,
-    );
-    finish_audit_run(&emit, &audit, token.clone(), operation).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn audit_run_album(
-    album_path: String,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-) -> Result<Vec<AuditFinding>, ApiError> {
-    let cancelled = AtomicBool::new(false);
-    let (client, remote) = audit_clients(&providers, &config);
-    Ok(audit_album_with_services(
-        Path::new(&album_path),
-        &cancelled,
-        client.as_deref(),
-        remote.as_deref(),
-        &config.alias_file_path(),
-    )
-    .await)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn audit_apply_fixes(
-    album_results: Vec<AuditAlbumResult>,
-    queue: State<'_, WriteQueue>,
-) -> Result<AuditApplyFixesSummary, ApiError> {
-    apply_audit_fixes_for_album_results(&queue, album_results).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn audit_cancel(state: State<'_, AuditState>) {
-    state.cancel();
 }
 
 #[cfg(test)]
@@ -2044,24 +1931,6 @@ mod deterministic_contract_tests {
         assert!(discovered.contains(&direct));
         assert!(discovered.contains(&nested));
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn specified_tracks_group_by_parent_in_first_seen_order_and_take_precedence() {
-        let paths = specified_album_paths(
-            Some(vec![
-                "/music/A/one.flac".into(),
-                "/music/B/two.flac".into(),
-                "/music/A/three.flac".into(),
-            ]),
-            Some(vec!["/ignored".into()]),
-        )
-        .unwrap();
-        assert_eq!(paths, vec!["/music/A", "/music/B"]);
-        assert_eq!(
-            specified_album_paths(None, None).unwrap_err().to_string(),
-            "No tracks or albums specified for audit"
-        );
     }
 
     #[tokio::test]

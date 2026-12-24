@@ -4,17 +4,16 @@ WORKDIR /workspace
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-RUN npm run build:web
+RUN npm run build
 
 FROM rust:1.97-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97 AS server-build
 
 WORKDIR /workspace
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
-COPY src-tauri/build.rs ./src-tauri/build.rs
 COPY src-tauri/src ./src-tauri/src
 COPY data/provider-title-aliases.json ./data/provider-title-aliases.json
 RUN cargo build --release --manifest-path src-tauri/Cargo.toml \
-    --locked --no-default-features --features server --bin soundrobe-server
+    --locked --bin soundrobe-server
 
 FROM debian:bookworm-slim
 

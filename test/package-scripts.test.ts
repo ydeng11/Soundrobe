@@ -1,11 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
+import { namedStep, runShell, type ReleaseWorkflow } from "./helpers/workflow";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -16,57 +15,16 @@ interface PackageJson {
   scripts: Record<string, string>;
 }
 
-interface WorkflowStep {
-  id?: string;
-  name?: string;
-  if?: string;
-  uses?: string;
-  run?: string;
-  env?: Record<string, string>;
-  with?: Record<string, string | number | boolean>;
-}
-
-interface ReleaseWorkflow {
-  jobs: Record<
-    string,
-    {
-      if?: string;
-      "runs-on"?: string;
-      permissions?: Record<string, string>;
-      steps: WorkflowStep[];
-    }
-  >;
-}
-
-function namedStep(workflow: ReleaseWorkflow, job: string, name: string): WorkflowStep {
-  const step = workflow.jobs[job]?.steps.find((candidate) => candidate.name === name);
-  expect(step, `${job} step ${name}`).toBeDefined();
-  return step!;
+/** A recipe of the Justfile: its header line and the indented lines under it. */
+function readRecipe(name: string): string {
+  const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
+  const recipe = justfile.match(new RegExp(`^${name}(?: [^:\\n]*)?:.*\\n(?:(?:[ \\t].*)?\\n)*`, "m"));
+  expect(recipe, `recipe ${name}`).not.toBeNull();
+  return recipe![0];
 }
 
 function readTestsWorkflow(): ReleaseWorkflow {
   return parse(readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8"));
-}
-
-/** Runs a shell script with stand-in executables first on PATH, as npm and CI do. */
-function runShell(
-  script: string,
-  executables: Record<string, string>,
-  env: Record<string, string> = {},
-) {
-  const bin = mkdtempSync(join(tmpdir(), "package-scripts-"));
-  try {
-    for (const [name, body] of Object.entries(executables)) {
-      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    }
-    const result = spawnSync("bash", ["-e", "-c", script], {
-      encoding: "utf8",
-      env: { ...process.env, ...env, PATH: `${bin}${delimiter}${process.env.PATH}` },
-    });
-    return { status: result.status, output: result.stdout + result.stderr };
-  } finally {
-    rmSync(bin, { recursive: true, force: true });
-  }
 }
 
 function readPackageJson(): PackageJson {
@@ -86,16 +44,8 @@ describe("package scripts", () => {
     );
   });
 
-  it("keeps the Soundrobe identity synchronized across app manifests", () => {
+  it("keeps the Soundrobe identity synchronized across the service's manifests", () => {
     const packageJson = readPackageJson();
-    const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
-    ) as {
-      productName: string;
-      identifier: string;
-      app: { windows: Array<{ title: string }> };
-      bundle: { publisher: string; longDescription: string };
-    };
     const cargoToml = readFileSync(
       resolve(__dirname, "../src-tauri/Cargo.toml"),
       "utf8",
@@ -104,18 +54,13 @@ describe("package scripts", () => {
     expect(packageJson.name).toBe("soundrobe");
     expect(packageJson.author).toBe("Soundrobe Contributors");
     expect(packageJson.homepage).toBe("https://github.com/ydeng11/Soundrobe");
-    expect(tauriConfig.productName).toBe("Soundrobe");
-    expect(tauriConfig.identifier).toBe("com.ihelio.soundrobe");
-    expect(tauriConfig.app.windows[0]?.title).toBe("Soundrobe");
-    expect(tauriConfig.bundle.publisher).toBe("Soundrobe Contributors");
-    expect(tauriConfig.bundle.longDescription).toMatch(/^Soundrobe is /);
     expect(cargoToml).toMatch(/^name = "soundrobe"$/m);
     expect(cargoToml).toMatch(/^name = "soundrobe_lib"$/m);
     expect(cargoToml).toMatch(/^authors = \["Soundrobe Contributors"\]$/m);
     expect(cargoToml).toMatch(/^homepage = "https:\/\/github\.com\/ydeng11\/Soundrobe"$/m);
   });
 
-  it("keeps Tauri as the only application and packaging backend", () => {
+  it("does not bring back the Python or Electron application", () => {
     const legacyPaths = [
       "tests",
       "pyproject.toml",
@@ -132,12 +77,9 @@ describe("package scripts", () => {
     }
   });
 
-  it("keeps the app version synchronized across Tauri, Rust, and npm", () => {
+  it("keeps the service version synchronized between Rust and npm", () => {
     const packageJson = readFileSync(resolve(__dirname, "../package.json"), "utf8");
     const { version } = JSON.parse(packageJson) as { version: string };
-    const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
-    ) as { version: string };
     const cargoToml = readFileSync(
       resolve(__dirname, "../src-tauri/Cargo.toml"),
       "utf8",
@@ -152,7 +94,6 @@ describe("package scripts", () => {
     );
 
     expect(version).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(tauriConfig.version).toBe(version);
     expect(cargoToml).toMatch(
       new RegExp(`^version = "${version.replaceAll(".", "\\.")}"$`, "m"),
     );
@@ -160,26 +101,13 @@ describe("package scripts", () => {
     expect(lyrics).toContain('env!("CARGO_PKG_VERSION")');
   });
 
-  it("uses Tauri as the desktop development and distribution runtime", () => {
-    const { scripts } = readPackageJson();
-
-    expect(scripts.dev).toBe("tauri dev");
-    expect(scripts.build).toBe("tauri build");
-    expect(scripts.dist).toBe("tauri build");
-  });
-
-  it("keeps the headless server behind an opt-in Cargo feature", () => {
+  it("builds the service by default and lets the desktop app leave it out", () => {
     const cargoToml = readFileSync(
       resolve(__dirname, "../src-tauri/Cargo.toml"),
       "utf8",
     );
-    const rustLib = readFileSync(
-      resolve(__dirname, "../src-tauri/src/lib.rs"),
-      "utf8",
-    );
 
-    expect(cargoToml).toMatch(/^default = \["desktop"\]$/m);
-    expect(cargoToml).toMatch(/^desktop = \[/m);
+    expect(cargoToml).toMatch(/^default = \["server"\]$/m);
     const serverFeature = cargoToml.match(/^server = \[([^\]]*)\]$/m)?.[1];
     expect(serverFeature).toBeDefined();
     expect(
@@ -198,9 +126,6 @@ describe("package scripts", () => {
     ]);
     expect(cargoToml).toMatch(/^name = "soundrobe-server"$/m);
     expect(cargoToml).toMatch(/^required-features = \["server"\]$/m);
-    expect(cargoToml).toMatch(/^tauri = \{[^\n]*optional = true[^\n]*\}$/m);
-    expect(rustLib).toContain('cfg(all(feature = "desktop", feature = "server"))');
-    expect(rustLib).toContain('compile_error!("desktop and server features are mutually exclusive")');
   });
 
   it("publishes only smoke-tested multi-architecture web images", () => {
@@ -220,15 +145,18 @@ describe("package scripts", () => {
     expect(workflow).toContain("Smoke-test the image before publication");
     expect(workflow).toContain("--read-only");
     expect(workflow).toContain("--cap-drop ALL");
+    // The runner owns the folders it mounts, and the image's own account may not
+    // write to them: the server would stop before it answers.
+    expect(workflow).toContain('--user "$(id -u):$(id -g)"');
     expect(workflow).toContain("Publish multi-architecture image");
     expect(workflow).toContain("push: true");
   });
 
-  it("keeps the renderer build separate for Tauri lifecycle hooks", () => {
+  it("builds the browser workspace without a native Node step", () => {
     const { scripts } = readPackageJson();
 
-    expect(scripts["dev:web"]).toBe("vite");
-    expect(scripts["build:web"]).toBe("tsc && vite build");
+    expect(scripts.dev).toBe("vite");
+    expect(scripts.build).toBe("tsc && vite build");
     expect(scripts["ensure:electron-abi"]).toBeUndefined();
     expect(scripts["rebuild:electron"]).toBeUndefined();
     expect(scripts.postinstall).toBeUndefined();
@@ -286,41 +214,6 @@ describe("package scripts", () => {
     ).toBe(0);
   });
 
-  it("runs both native app checks after one fails, and still fails", () => {
-    const { scripts } = readPackageJson();
-    const executables = {
-      npm: `echo "ran npm $*"; test "$2" != "$FAILING"`,
-      wdio: `echo "ran wdio $*"; test wdio != "$FAILING"`,
-    };
-    const run = (failing: string) => {
-      const { status, output } = runShell(scripts["test:e2e"], executables, { FAILING: failing });
-      return { status, output, ran: output.match(/^ran .*$/gm) };
-    };
-    const build = "ran npm run build:e2e";
-    const everything = [build, "ran wdio run wdio.conf.ts", "ran npm run test:e2e:authority"];
-
-    for (const [failing, command] of [
-      ["wdio", "wdio run wdio.conf.ts"],
-      ["test:e2e:authority", "npm run test:e2e:authority"],
-    ]) {
-      const { status, output, ran } = run(failing);
-      expect(ran, failing).toEqual(everything);
-      expect(status, failing).not.toBe(0);
-      expect(output.trimEnd().split("\n").at(-1), "the last line names what failed").toBe(
-        `Failed checks: ${command}`,
-      );
-    }
-
-    const passing = run("none");
-    expect(passing.ran).toEqual(everything);
-    expect(passing.status).toBe(0);
-
-    // Neither check means anything against an app that did not build.
-    const unbuilt = run("build:e2e");
-    expect(unbuilt.ran).toEqual([build]);
-    expect(unbuilt.status).not.toBe(0);
-  });
-
   it("checks out the history that the evaluation tests read", () => {
     // test_paired_cli.cjs compares provider sources at two pinned commits, which
     // a depth-1 checkout does not contain.
@@ -331,40 +224,40 @@ describe("package scripts", () => {
     expect(checkout?.with?.["fetch-depth"], "unit checkout depth").toBe(0);
   });
 
-  it("gates the headless server runtime, not only the desktop feature", () => {
-    // The server runtime is behind a mutually exclusive feature, so the desktop
-    // gate never compiles it: 466 tests lived outside every check. A guardrail
-    // is only real if both configurations run and report independently, because
-    // a suite that is skipped when its sibling fails cannot fail loudly.
+  // Someone who works on the service should need neither Tauri nor WebdriverIO,
+  // and a failure in the paused desktop app should not stop them.
+  it("runs the service by default, and the desktop app only by name", () => {
+    const everyday = ["_deps-check", "install", "dev", "build", "test", "typecheck", "check"];
+    for (const name of everyday) expect(readRecipe(name), name).not.toMatch(/desktop/);
+    for (const name of ["dev", "build", "test", "typecheck", "check", "dist"]) {
+      expect(readRecipe(`desktop-${name}`), name).toMatch(/desktop/);
+    }
+    expect(readRecipe("check")).toMatch(/^check: typecheck test$/m);
+    expect(readRecipe("desktop-check")).toMatch(/^desktop-check: desktop-typecheck desktop-test$/m);
+  });
+
+  it("gates the service on its Rust suite and the offline tagging run", () => {
     const { scripts } = readPackageJson();
-    const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
     const workflow = readFileSync(
       resolve(__dirname, "../.github/workflows/tests.yml"),
       "utf8",
     );
 
-    expect(scripts["test:rust:server"]).toBe(
-      "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml --no-default-features --features server",
+    expect(scripts["test:rust"]).toBe(
+      "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml",
     );
 
-    // The local gate names each suite so every one runs and reports, as
-    // `npm test` does, and adds the server suite.
-    const testRecipe = justfile.slice(justfile.indexOf("test: _deps-check"));
-    expect(testRecipe).toContain("status=0");
-    for (const suite of [
-      "test:web",
-      "test:rust",
-      "test:mock-provider",
-      "test:review-eval",
-      "test:rust:server",
-    ]) {
-      expect(testRecipe).toContain(`npm run ${suite} || status=1`);
+    // `npm test` runs every suite and reports each; see the test above it.
+    expect(readRecipe("test")).toContain("npm test");
+    const desktopTests = readRecipe("desktop-test");
+    expect(desktopTests).toContain("status=0");
+    for (const suite of ["npm test", "npm run test:rust"]) {
+      expect(desktopTests).toContain(`${suite} || status=1`);
     }
 
-    // CI reports each configuration as its own leg, and runs the one check that
-    // follows a provider answer through a real write into the run ledger.
-    expect(workflow).toContain("fail-fast: false");
-    expect(workflow).toContain("args: --no-default-features --features server");
+    // The smoke is the one check that follows a provider answer through a real
+    // write into the run ledger, and it is ignored unless a step asks for it.
+    expect(workflow).toContain("--manifest-path src-tauri/Cargo.toml");
     expect(workflow).toContain("server::tests::background_smoke");
     expect(workflow).toContain("--ignored --nocapture");
     // Synthetic-media controls need both an encoder and an independent decoder.
@@ -374,7 +267,7 @@ describe("package scripts", () => {
       expect(dependencies.run, `${job} media encoder`).toMatch(/\bffmpeg\b/);
       expect(dependencies.run, `${job} independent FLAC decoder`).toMatch(/\bflac\b/);
     }
-    // `npm test` in the unit job runs the desktop Rust suite too, so it needs
+    // `npm test` in the unit job runs the service's Rust suite too, so it needs
     // the Rust job's runner and tools: 22.04's flac 1.3 passes a FLAC with
     // trailing junk that the staging checks must reject, and the
     // version-competition test needs fpcalc. Kept by hand, the two drifted.
@@ -386,22 +279,19 @@ describe("package scripts", () => {
     );
   });
 
-  it("lints the server feature on Linux and its macOS-only code on macOS", () => {
-    // Clippy sees only what the feature and the platform compile. The desktop
-    // lint covers neither the server runtime nor its macOS-only supervisor.
+  it("lints the service on Linux and its macOS-only code on macOS", () => {
+    // Clippy sees only what the platform compiles, and the service's process
+    // supervisor compiles only on macOS.
     const workflow = readTestsWorkflow();
-    const serverLint =
-      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --features server -- -D warnings";
+    const lint = "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings";
 
-    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(
-      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
-    );
-    expect(namedStep(workflow, "lint", "Run Rust linter (server)").run).toBe(serverLint);
-    const macLint = namedStep(workflow, "desktop", "Run Rust linter (server, macOS)");
-    expect(macLint.run).toContain(serverLint);
-    // Only the ARM leg: the Intel leg already decides how long the run takes.
-    expect(macLint.if).toContain("matrix.os == 'macos-latest'");
+    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(lint);
+    expect(namedStep(workflow, "lint-macos", "Run Rust linter").run).toContain(lint);
+    // GitHub had no ARM runner for a third of the runs in December 2026, and a
+    // required job that never starts fails the whole run.
+    expect(workflow.jobs["lint-macos"]["runs-on"]).toBe("macos-15-intel");
   });
+
 
   it("runs each CI check even when an earlier one failed", () => {
     // A step without a condition is skipped after a failure. Each check waits
@@ -409,9 +299,8 @@ describe("package scripts", () => {
     const workflow = readTestsWorkflow();
     const checks: Array<[job: string, after: string, steps: string[]]> = [
       ["unit", "install", ["Run unit tests", "Run type tests", "Build renderer"]],
-      ["lint", "install", ["Run Rust linter", "Run Rust linter (server)", "Run TypeScript checks"]],
+      ["lint", "install", ["Run Rust linter", "Run TypeScript checks"]],
       ["rust-tests", "tests", ["Run the offline background-tagging smoke"]],
-      ["desktop", "install", ["Run Rust linter (server, macOS)"]],
     ];
     for (const [job, after, names] of checks) {
       const { steps } = workflow.jobs[job];
@@ -433,8 +322,8 @@ describe("package scripts", () => {
     const script = namedStep(workflow, "required", "Confirm all tests passed").run!;
     const passed = {
       UNIT_RESULT: "success",
-      DESKTOP_RESULT: "success",
       LINT_RESULT: "success",
+      LINT_MACOS_RESULT: "success",
       RUST_TESTS_RESULT: "success",
     };
     const jobs = (...entries: object[]) => ({
@@ -442,15 +331,15 @@ describe("package scripts", () => {
     });
     const lint = { name: "Lint", conclusion: "success", runner_id: 7, steps: [] };
     // As GitHub reported it for run 51237804513.
-    const unstarted = { name: "Desktop (macOS ARM)", conclusion: "cancelled", runner_id: 0, steps: [] };
-    const interrupted = { ...unstarted, name: "Desktop (Linux)", runner_id: 8 };
+    const unstarted = { name: "Lint (macOS)", conclusion: "cancelled", runner_id: 0, steps: [] };
+    const interrupted = { ...unstarted, name: "Rust tests", runner_id: 8 };
     const broken = {
-      name: "Desktop (Windows)",
+      name: "Unit checks",
       conclusion: "failure",
       runner_id: 9,
       steps: [
         { name: "Install app dependencies", conclusion: "success" },
-        { name: "Run desktop tests", conclusion: "failure" },
+        { name: "Run unit tests", conclusion: "failure" },
       ],
     };
     const itself = { name: "Required tests", conclusion: null, runner_id: 10, steps: [] };
@@ -465,31 +354,32 @@ describe("package scripts", () => {
 
     const mixed = runShell(script, jobs(lint, unstarted, interrupted, broken, itself), {
       ...passed,
-      DESKTOP_RESULT: "failure",
+      UNIT_RESULT: "failure",
     });
     expect(mixed.status).not.toBe(0);
     expect(mixed.output).toContain("Lint: success");
-    expect(mixed.output).toMatch(/Desktop \(macOS ARM\): never started.*no runner/);
-    expect(mixed.output).toMatch(/Desktop \(Linux\): cancelled$/m);
-    expect(mixed.output).toMatch(/Desktop \(Windows\): failure in "Run desktop tests"/);
+    expect(mixed.output).toMatch(/Lint \(macOS\): never started.*no runner/);
+    expect(mixed.output).toMatch(/Rust tests: cancelled$/m);
+    expect(mixed.output).toMatch(/Unit checks: failure in "Run unit tests"/);
     expect(mixed.output).not.toContain("Required tests:");
 
     // The list only explains the verdict: losing it must not change the verdict.
     const unlisted = { gh: "echo unavailable >&2; exit 1" };
     expect(runShell(script, unlisted, passed).status).toBe(0);
-    const blind = runShell(script, unlisted, { ...passed, DESKTOP_RESULT: "cancelled" });
+    const blind = runShell(script, unlisted, { ...passed, LINT_MACOS_RESULT: "cancelled" });
     expect(blind.status).not.toBe(0);
     expect(blind.output).toContain("Could not list the jobs");
-    expect(blind.output).toContain("desktop: cancelled");
+    expect(blind.output).toContain("lint-macos: cancelled");
   });
 
   it("loads the local dotenv file for the credentialed OpenRouter release gate", () => {
     const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
 
     expect(justfile).toContain('set dotenv-path := ".env.local"');
+    // The old aliases date from when the desktop app was the only product.
     for (const recipe of ["install", "dev", "build", "test", "typecheck", "check", "dist"]) {
-      expect(justfile).toMatch(new RegExp(`^${recipe}(?: [^:]*)?:`, "m"));
-      expect(justfile).toContain(`DEPRECATED: use 'just ${recipe}'`);
+      expect(readRecipe(`fe-${recipe}`)).toContain(`DEPRECATED: use 'just desktop-${recipe}'`);
+      expect(readRecipe(`fe-${recipe}`)).toMatch(new RegExp(`^ +just desktop-${recipe}\\b`, "m"));
     }
     expect(justfile).toContain("smoke-openrouter:");
     expect(justfile).toMatch(/^web-local library_root: _deps-check$/m);
@@ -500,7 +390,7 @@ describe("package scripts", () => {
     expect(justfile).toContain(
       'SOUNDROBE_ADDITIONAL_ORIGINS="${SOUNDROBE_ADDITIONAL_ORIGINS:-http://localhost:8080}"',
     );
-    expect(justfile).toContain("--features server --bin soundrobe-server");
+    expect(justfile).toContain("--manifest-path src-tauri/Cargo.toml --bin soundrobe-server");
     expect(justfile).toContain("fe-smoke-openrouter:");
     expect(justfile).toContain("live_openrouter_returns_schema_constrained_json");
     expect(justfile).toContain("fe-smoke-assistant:");
@@ -512,227 +402,69 @@ describe("package scripts", () => {
   // Intent: development runs exercise AcoustID recognition by default, while
   // the shipped config default stays off and .env.local can still opt out.
   it("enables AcoustID by default for local dev runs without forcing it", () => {
-    const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
-    for (const header of [
-      /^dev: _deps-check$/m,
-      /^web-local library_root: _deps-check$/m,
-      /^web-library library: _deps-check$/m,
-    ]) {
-      const start = justfile.search(header);
-      expect(start, String(header)).toBeGreaterThanOrEqual(0);
-      const recipe = justfile.slice(start, justfile.indexOf("\n\n", start));
-      expect(recipe, String(header)).toContain(
+    for (const name of ["desktop-dev", "web-local", "web-library"]) {
+      expect(readRecipe(name), name).toContain(
         'AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}"',
       );
     }
+    expect(readRecipe("dev")).toMatch(/\bjust web-library\b/);
 
     // A template that copies into .env.local must not silently disable it.
     const envExample = readFileSync(resolve(__dirname, "../.env.example"), "utf8");
     expect(envExample).not.toMatch(/^AUTO_TAG_ACOUSTID_ENABLED=false$/m);
   });
 
-  it("declares every required unsigned Tauri bundle target", () => {
-    const { scripts } = readPackageJson();
-    const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
-    const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
-    ) as { bundle: { category: string } };
+  it("requires every check of the service, and none of the desktop app", () => {
+    // The branch rule on main asks for "Required tests" alone, so a job that it
+    // does not wait for can fail unseen. The desktop app's releases are paused:
+    // it has its own workflow, which must not hold up a change to the service.
+    const source = readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8");
+    const { required, ...checks } = readTestsWorkflow().jobs;
 
-    expect(scripts["dist:mac"]).toBe("tauri build --bundles app,dmg");
-    expect(scripts["dist:win"]).toBe("tauri build --bundles nsis");
-    expect(scripts["dist:linux"]).toBe("tauri build --bundles appimage,deb");
-    expect(justfile).toContain("fe-dist-mac-intel:");
-    expect(justfile).toContain("--target x86_64-apple-darwin");
-    expect(tauriConfig.bundle.category).toBe("Music");
+    expect(required.name).toBe("Required tests");
+    expect([...required.needs!].sort()).toEqual(Object.keys(checks).sort());
+    expect(source).not.toMatch(/desktop\/|webkit2gtk|appindicator/);
+    expect(source).toContain("run: npm test\n");
+    expect(source).toContain("run: npm run typecheck\n");
+    expect(source).not.toContain("createCommitStatus");
   });
 
-  it("keeps updater signing release-only and renderer access behind app commands", () => {
-    const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
-    ) as {
-      bundle: { createUpdaterArtifacts?: boolean };
-      plugins: { updater: { endpoints: string[]; pubkey: string } };
-    };
-    const releaseConfig = JSON.parse(
-      readFileSync(
-        resolve(__dirname, "../src-tauri/tauri.updater.conf.json"),
-        "utf8",
-      ),
-    ) as { bundle: { createUpdaterArtifacts: boolean } };
-    const capability = readFileSync(
-      resolve(__dirname, "../src-tauri/capabilities/default.json"),
-      "utf8",
-    );
-    const cargoToml = readFileSync(
-      resolve(__dirname, "../src-tauri/Cargo.toml"),
-      "utf8",
-    );
 
-    expect(tauriConfig.bundle.createUpdaterArtifacts).toBeUndefined();
-    expect(releaseConfig.bundle.createUpdaterArtifacts).toBe(true);
-    expect(tauriConfig.plugins.updater.endpoints).toEqual([
-      "https://github.com/ydeng11/Soundrobe/releases/latest/download/latest.json",
-    ]);
-    const temporaryKeyMarker = ["__SOUNDROBE", "UPDATER_PUBLIC_KEY__"].join("_");
-    expect(tauriConfig.plugins.updater.pubkey).not.toContain(temporaryKeyMarker);
-    expect(tauriConfig.plugins.updater.pubkey.length).toBeGreaterThan(80);
-    expect(cargoToml).toMatch(
-      /^tauri-plugin-updater = \{ version = "2\.10\.1", optional = true \}$/m,
-    );
-    expect(capability).not.toContain("updater:");
+  // The web service and the desktop app are versioned apart. Before, a nightly
+  // run published desktop bundles whenever the version on main was new, and a
+  // `v*` tag published both, so releasing the service shipped the desktop app.
+  it("releases each product from its own tag, and the desktop app never on a schedule", () => {
+    const read = (name: string): ReleaseWorkflow =>
+      parse(readFileSync(resolve(__dirname, "../.github/workflows", name), "utf8"));
+    const service = read("web-service.yml");
+    const desktop = read("desktop-release.yml");
+
+    expect(service.on.push?.tags).toEqual(["v*.*.*"]);
+    expect(desktop.on.push?.tags).toEqual(["desktop-v*.*.*"]);
+    expect(Object.keys(desktop.on).sort()).toEqual(["push", "workflow_dispatch"]);
+    expect(existsSync(resolve(__dirname, "../.github/workflows/release.yml"))).toBe(false);
+
+    // Installed apps read releases/latest/download/latest.json, so the desktop
+    // release has to be the latest one, and the service must not publish one.
+    const publish = namedStep(desktop, "publish", "Create GitHub release and upload installers");
+    expect(publish.with?.make_latest).toBe(true);
+    expect(JSON.stringify(service)).not.toContain("action-gh-release");
   });
 
-  it("keeps pull request status checks limited to tests", () => {
-    const workflow = readFileSync(
-      resolve(__dirname, "../.github/workflows/tests.yml"),
-      "utf8",
+  it("refuses a service tag that does not match the service version", () => {
+    const service: ReleaseWorkflow = parse(
+      readFileSync(resolve(__dirname, "../.github/workflows/web-service.yml"), "utf8"),
     );
+    const check = namedStep(service, "publish", "Check that the tag matches the service version");
+    const { version } = readPackageJson() as unknown as { version: string };
+    const run = (tag: string) =>
+      runShell(`cd ${JSON.stringify(resolve(__dirname, ".."))}\n${check.run}`, {}, { PUSHED_TAG: tag });
 
-    expect(workflow).toMatch(/^name: Tests$/m);
-    expect(workflow).toContain("macOS ARM");
-    expect(workflow).toContain("macos-latest");
-    expect(workflow).toContain("windows-latest");
-    expect(workflow).toContain("ubuntu-22.04");
-    expect(workflow).toContain("run: npm test\n");
-    expect(workflow).toContain("run: npm run typecheck\n");
-    expect(workflow).toContain("npm run test:e2e");
-    expect(workflow).toContain("name: Required tests");
-    expect(workflow).not.toContain("npm run dist:");
-    expect(workflow).not.toContain("createCommitStatus");
+    expect(check.if).toBe("startsWith(github.ref, 'refs/tags/v')");
+    expect(run(`v${version}`).status).toBe(0);
+    const wrong = run("v999.0.0");
+    expect(wrong.status).not.toBe(0);
+    expect(wrong.output).toContain("v999.0.0");
   });
 
-  it("checks nightly for a new app version before publishing release bundles", () => {
-    const releaseWorkflow = readFileSync(
-      resolve(__dirname, "../.github/workflows/release.yml"),
-      "utf8",
-    );
-    const parsedWorkflow = parse(releaseWorkflow) as ReleaseWorkflow;
-    const macBuild = namedStep(
-      parsedWorkflow,
-      "bundle",
-      "Build signed macOS updater release bundles",
-    );
-    const otherBuild = namedStep(
-      parsedWorkflow,
-      "bundle",
-      "Build signed updater release bundles",
-    );
-    const manifest = namedStep(
-      parsedWorkflow,
-      "publish",
-      "Generate and verify updater manifest",
-    );
-    const publish = namedStep(
-      parsedWorkflow,
-      "publish",
-      "Create GitHub release and upload installers",
-    );
-
-    expect(releaseWorkflow).toMatch(/^name: Release$/m);
-    expect(releaseWorkflow).toContain('tags:\n      - "v*.*.*"');
-    expect(releaseWorkflow).toContain("schedule:");
-    expect(releaseWorkflow).toContain('cron: "');
-    expect(releaseWorkflow).toContain("workflow_dispatch:");
-    expect(releaseWorkflow).toContain("contents: write");
-    expect(releaseWorkflow).toContain("PUSHED_TAG");
-    expect(releaseWorkflow).toContain("package_version");
-    expect(releaseWorkflow).toContain("gh release view");
-    expect(releaseWorkflow).toContain("release_needed=true");
-    expect(releaseWorkflow).toContain("needs.version.outputs.release_needed == 'true'");
-    expect(parsedWorkflow.jobs.bundle?.if).toBe(
-      "needs.version.outputs.release_needed == 'true'",
-    );
-    expect(releaseWorkflow).toContain("macos-arm64");
-    expect(releaseWorkflow).toContain("macos-intel");
-    expect(releaseWorkflow).toContain("windows-x64");
-    expect(releaseWorkflow).toContain("linux-x64");
-    expect(releaseWorkflow).toContain("linux-arm64");
-    expect(releaseWorkflow).toContain("release_os: macos");
-    expect(releaseWorkflow).toContain("release_os: linux");
-    expect(releaseWorkflow).toContain("release_arch: arm64");
-    expect(releaseWorkflow).toContain("release_arch: intel");
-    expect(releaseWorkflow).toContain("release_arch: x64");
-    expect(releaseWorkflow).toContain("ubuntu-24.04-arm");
-    expect(releaseWorkflow).toContain("Rename macOS release bundles");
-    expect(releaseWorkflow).toContain("Rename Windows release bundles");
-    expect(releaseWorkflow).toContain("Rename Linux release bundles");
-    expect(releaseWorkflow).toContain(
-      "soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.dmg",
-    );
-    expect(releaseWorkflow).toContain(
-      "soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.AppImage",
-    );
-    expect(releaseWorkflow).toContain(
-      "soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.deb",
-    );
-    expect(releaseWorkflow).toContain("release-${{ matrix.artifact }}");
-    for (const build of [macBuild, otherBuild]) {
-      expect(build.env?.TAURI_SIGNING_PRIVATE_KEY).toBe(
-        "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
-      );
-      expect(build.env?.TAURI_SIGNING_PRIVATE_KEY_PASSWORD).toBe("");
-      expect(build.run).toContain("--config src-tauri/tauri.updater.conf.json");
-    }
-    expect(macBuild.env?.APPLE_SIGNING_IDENTITY).toBe("-");
-    expect(macBuild.if).toBe("runner.os == 'macOS'");
-    expect(otherBuild.if).toBe("runner.os != 'macOS'");
-    expect(releaseWorkflow).toContain("codesign --verify --deep --strict");
-    expect(releaseWorkflow).toContain("actions/download-artifact@v4");
-    expect(manifest.run).toContain("generate-updater-manifest.mjs");
-    expect(manifest.run).toContain("date -u +%Y-%m-%dT%H:%M:%SZ");
-    expect(manifest.run).toContain("--changelog docs/CHANGELOG.md");
-    expect(manifest.run).not.toContain("--notes \"");
-    expect(manifest.run).toContain("--output release-assets/latest.json");
-    expect(publish.uses).toBe("softprops/action-gh-release@v2");
-    expect(publish.with?.files).toContain("release-assets/**/*.dmg");
-    expect(publish.with?.files).toContain("release-assets/**/*-setup.exe");
-    expect(publish.with?.files).toContain("release-assets/**/*.AppImage");
-    expect(publish.with?.files).toContain("release-assets/**/*.deb");
-    expect(publish.with?.files).toContain("release-assets/**/*.sig");
-    expect(publish.with?.files).toContain("release-assets/**/*.app.tar.gz");
-    expect(publish.with?.files).toContain("release-assets/latest.json");
-    expect(publish.with?.fail_on_unmatched_files).toBe(true);
-  });
-
-  it("runs test-only embedded WebdriverIO coverage on every desktop platform", () => {
-    const { scripts } = readPackageJson();
-    const workflow = readFileSync(
-      resolve(__dirname, "../.github/workflows/tests.yml"),
-      "utf8",
-    );
-    const wdioConfig = readFileSync(resolve(__dirname, "../wdio.conf.ts"), "utf8");
-    const workflowSpec = readFileSync(
-      resolve(__dirname, "../e2e-tauri/workflows.spec.ts"),
-      "utf8",
-    );
-
-    expect(scripts["build:e2e"]).toContain("--features wdio");
-    expect(scripts["test:e2e:authority"]).toContain("e2e-tauri/library-authority.mts");
-    expect(wdioConfig).toContain("driverProvider: \"embedded\"");
-    expect(wdioConfig).toContain("./e2e-tauri/workflows.spec.ts");
-    expect(wdioConfig).toContain("./e2e-tauri/library-authority.spec.ts");
-    expect(wdioConfig).toContain("prepareE2eWorkspace");
-    expect(workflowSpec).toContain("reveals the native main window after renderer boot");
-    expect(workflowSpec).toContain("preserves absolute paths through the native library pipeline");
-    expect(workflowSpec).toContain("previews and applies deterministic assistant organization");
-    expect(workflowSpec).toContain("audits and applies deterministic metadata fixes");
-    expect(workflowSpec).toContain(
-      "leaves an offline album unchanged when no authority is available",
-    );
-    // Windows CI can take longer than five seconds to finish the native task;
-    // keep the terminal-state wait bounded without making it an unbounded hang.
-    expect(workflowSpec).toContain("timeout: 30_000");
-    expect(workflowSpec).toContain("converts a title into artist and title tags through the renderer");
-    expect(workflowSpec).toContain("numbers tracks through the renderer and native batch writer");
-    expect(workflow).toContain("npm run test:e2e");
-    expect(workflow).toContain("Desktop (${{ matrix.platform }})");
-    expect(workflow).toContain("macOS ARM");
-    expect(workflow).toContain("macOS Intel");
-    expect(workflow).toContain("Windows");
-    expect(workflow).toContain("Linux");
-    expect(workflow).not.toContain("Smoke macOS app bundle and DMG");
-    expect(workflow).not.toContain("Smoke Windows NSIS installer");
-    expect(workflow).not.toContain("Smoke Linux AppImage bundle");
-    expect(workflow).not.toContain("Smoke Linux deb installer");
-  });
 });

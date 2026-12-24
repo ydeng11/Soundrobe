@@ -2,43 +2,53 @@
 
 [![License: MIT](https://img.shields.io/github/license/ydeng11/Soundrobe)](LICENSE)
 [![Tests](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/tests.yml?branch=main&label=Tests&logo=github)](https://github.com/ydeng11/Soundrobe/actions/workflows/tests.yml)
-[![Release](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/release.yml?branch=main&label=Release&logo=github)](https://github.com/ydeng11/Soundrobe/actions/workflows/release.yml)
+[![Web service image](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/web-service.yml?label=Image&logo=docker)](https://github.com/ydeng11/Soundrobe/actions/workflows/web-service.yml)
 [![CodeQL](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/codeql.yml?branch=main&label=CodeQL&logo=github)](https://github.com/ydeng11/Soundrobe/actions/workflows/codeql.yml)
 [![Commit activity](https://img.shields.io/github/commit-activity/m/ydeng11/Soundrobe)](https://github.com/ydeng11/Soundrobe/commits/main)
 
-Soundrobe is a Tauri 2 desktop application for preparing and maintaining
-Navidrome-friendly music libraries. It combines metadata automation, an AI
-assistant, path-aware metadata auditing, and album/artist artwork downloading
-in one workflow.
+Soundrobe is a self-hosted web service for preparing and maintaining
+Navidrome-friendly music libraries. It runs in a container next to your music
+and you use it in the browser: edit tags, let it tag new albums in the
+background, check new downloads before they enter the library, and fetch missing
+artwork.
 
 > **Status: under heavy development.** Soundrobe is useful today, but its UI,
 > provider behavior, and supported workflows are still changing. Always work
 > on a backup or copy of your music library and review changes before asking
 > Navidrome to rescan it.
 
-> **Note: opening Soundrobe on macOS.** Soundrobe is currently tested on macOS
-> only; Windows and Linux builds are not verified yet. When opening a
-> downloaded build, macOS Gatekeeper may refuse it and only offer "Move to
-> Trash". First try Control-click (right-click) the app in Finder and choose
-> **Open**. If that option is not available, clear the quarantine flag and
-> re-sign the app locally:
->
-> ```bash
-> xattr -dr com.apple.quarantine /Applications/Soundrobe.app
-> codesign --force --deep -s - /Applications/Soundrobe.app
-> open /Applications/Soundrobe.app
-> ```
->
-> If `open` still fails, re-register the app with LaunchServices and try again:
->
-> ```bash
-> /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Soundrobe.app
-> open /Applications/Soundrobe.app
-> ```
->
-> Adjust the path if the app is stored elsewhere. This trusts the app only on
-> your own Mac; distributing it to other users requires Developer ID signing
-> and notarization.
+## Run it
+
+Soundrobe needs Docker with Compose, a music folder it may write to, and a folder
+for its own data. No image is published yet, so build it from this repository:
+
+```bash
+docker build -t soundrobe:local .
+cp .env.web.example .env.web
+mkdir -p data/soundrobe
+```
+
+In `.env.web`, set:
+
+- `SOUNDROBE_IMAGE` to `soundrobe:local`
+- `SOUNDROBE_PUBLIC_URL` to the exact address you will open in the browser, such
+  as `http://localhost:8080`
+- `SOUNDROBE_LIBRARY_1_PATH` to your music folder
+- `SOUNDROBE_UID` and `SOUNDROBE_GID` to the account that owns that folder; on that
+  account, `id -u` and `id -g` show them. If it is not the account you are using
+  now, also give it the data folder: `sudo chown <uid>:<gid> data/soundrobe`
+
+A library is read-only until you allow this copy of Soundrobe to write to it. Do
+that once, then start the service:
+
+```bash
+docker compose --env-file .env.web run --rm soundrobe --nominate-library /libraries/music
+docker compose --env-file .env.web up -d
+```
+
+The service has no login of its own, so keep it on a private network or behind a
+reverse proxy that asks for one. [Web service](docs/web-service.md) covers this,
+HTTPS, more libraries, updates, the staging area and background tagging.
 
 ## Documentation
 
@@ -47,26 +57,23 @@ in one workflow.
   vulnerability.
 - [Contributing](docs/CONTRIBUTING.md) — development setup, testing, and
   contribution guidelines.
-- [Updater releases](docs/updater-releases.md) — signing-key custody, release
-  automation, and artifact/manifest verification.
-
-![Soundrobe desktop workflow](docs/assets/Soundrobe-1.gif)
+- [Web service](docs/web-service.md) — running, updating and operating the
+  container.
+- [Updater releases](docs/updater-releases.md) — how the desktop app is released.
 
 ## What makes Soundrobe different
 
-- **Automation:** Scan an album or library, derive hints from the folder,
-  existing tags, and filenames, then resolve candidates through the local
-  cache/dataset and enabled MusicBrainz, Discogs, and optional LLM providers.
-  Accepted candidates can update tags, lyrics, and artwork as one workflow.
-- **AI assistant:** Ask for supported operations in natural language, such as
-  inspecting a selection, editing metadata, running auto-tagging, or auditing
-  it. Mutating assistant actions are presented as an approval preview and are
-  verified with readback after they are applied.
-- **Audit:** Check whether tags agree with the album folder, artist folder,
-  filename, track/disc numbering, and other local evidence. Deterministic
-  checks run first; the LLM is used only for targeted review where judgment is
-  useful. Findings are classified as correct, warning, or error, and only
-  eligible high-confidence fixes can be applied automatically.
+- **Automation:** Soundrobe derives hints from the folder, existing tags, and
+  filenames, then resolves the release through its local cache/dataset and the
+  enabled MusicBrainz, Discogs, and optional LLM providers. It can do this for an
+  album you pick or, on a schedule, for new albums in the background. Accepted
+  candidates can update tags, lyrics, and artwork as one workflow.
+- **Monitoring:** Every album the background run touched is listed with what
+  happened to it. Albums it was not sure about wait there for you, with the
+  reason and the tags to check.
+- **Staging:** Drop raw downloads, archives or disc images into an inbox outside
+  the library. Soundrobe unpacks and checks them, points out damaged audio and
+  duplicates, tags them, and moves them into the library once approved.
 - **Artwork downloading:** Prefer artwork already in the album folder or
   embedded in a track. When it is missing, Soundrobe can use configured remote
   providers to save normalized album artwork as `cover.jpg` and artist
@@ -94,8 +101,7 @@ folder names and multi-disc folders such as `CD1` or `Disc 2`, but a regular
 
 This structure is a workflow convention, not a replacement for tags:
 [Navidrome organizes music from embedded metadata rather than from folders](https://www.navidrome.org/docs/usage/library/tagging/).
-Soundrobe uses the folders as strong evidence when preparing and auditing
-those tags.
+Soundrobe uses the folders as strong evidence when preparing those tags.
 
 ## Navidrome-oriented tags
 
@@ -145,18 +151,14 @@ rewrites metadata in the format shown below.
 
 ## A safe workflow
 
-1. Put new music into the `Artist/Album/` structure above and keep a backup.
-2. Open the library in Soundrobe and inspect the discovered tracks and folder
-   hints.
-3. Run auto-tagging on a selected album first. Review the selected candidate
-   and progress messages before processing a larger library.
-4. Run **Audit** after tagging to find path/tag mismatches and ambiguous
-   fields. Apply only the fixes you understand.
-5. Use **AI Assistant** for bounded, specific operations. Approve its preview
-   before any mutation; use the verification/readback result as the completion
-   signal.
-6. Download missing album or artist artwork and optionally fetch missing
-   lyrics. Then rescan the library in Navidrome.
+1. Keep a backup. Put new music into the `Artist/Album/` structure above, or
+   into the staging inbox if you use one.
+2. Open the album in the workspace and check the tracks Soundrobe found.
+3. Use **Find album metadata** on one album first. Check the release it proposes
+   and the match for each track before you apply it.
+4. Turn on background tagging in **Settings > Automation** when you are happy
+   with the results. Then look at **Monitoring** for albums that need a check.
+5. Add missing album or artist artwork. Then rescan the library in Navidrome.
 
 ## Current limits and expectations
 
@@ -189,22 +191,25 @@ Prerequisites:
 
 - Node.js 22 and npm
 - A stable Rust toolchain
-- The platform dependencies required by Tauri 2
 - `just` for the repository commands
 
-Install dependencies and start the desktop app:
+Install the dependencies and serve a copy of a library with live reload:
 
 ```bash
 just install
-just dev
+SOUNDROBE_DATA_DIR=/tmp/soundrobe-dev just dev "/path/to/a copy of a library"
 ```
 
-The Rust backend is in `src-tauri`, the React renderer is in `src`, and
-renderer/Rust tests live in `test` and beside the Rust modules they cover.
+Then open <http://localhost:5173>. Without `SOUNDROBE_DATA_DIR` the server uses
+your own settings and records in `~/.soundrobe`.
+
+The Rust service is in `src-tauri` (the folder kept its name when the desktop app
+moved out), the React workspace is in `src`, and tests live in `test` and beside
+the Rust modules they cover. The desktop app is in `desktop`.
 
 ## Verification
 
-Run the complete local quality gate:
+Run the complete local quality gate of the service:
 
 ```bash
 just check
@@ -218,6 +223,9 @@ just test
 cd src-tauri && cargo clippy --all-targets -- -D warnings
 ```
 
+A change to `src-tauri` or `src/shared` also reaches the desktop app. Check it with
+`just desktop-check`, which needs the platform dependencies of Tauri 2.
+
 Credentialed provider smoke tests are separate from the default offline suite;
 see `just --list` for the available gates.
 
@@ -226,15 +234,13 @@ see `just --list` for the available gates.
 Copy `config.example.yaml` to `~/.soundrobe/config.yaml` and set only the
 providers and behavior you use. Secrets can instead be supplied through the
 environment variables documented in that example. Environment values take
-precedence over the config file, and secrets remain in the native process.
-Existing settings under `~/.auto-tagger` are migrated into `~/.soundrobe` on
-startup. The old directory is removed only after the migration succeeds.
+precedence over the config file, and secrets are never sent to the browser. In
+the container the file is `/config/config.yaml`.
 
 The optional local dataset is read from `dataset_path`. If it is absent or
-invalid, the app reports it as unavailable and continues with enabled remote
+invalid, Soundrobe reports it as unavailable and continues with enabled remote
 providers. Useful settings include `remote_lookup_enabled`, `discogs_enabled`,
-`lyrics_download_enabled`, `lyrics_api_url`, `chinese_script`, and
-`write_concurrency`.
+`lyrics_download_enabled`, `lyrics_api_url`, and `chinese_script`.
 
 For a low-cost OpenRouter setup, start with
 `deepseek/deepseek-v4-flash`. OpenRouter currently lists it at
@@ -242,28 +248,46 @@ For a low-cost OpenRouter setup, start with
 pricing and availability can change, so check the provider page before making
 large runs.
 
-## Distribution
+## Desktop app
 
-Build the current platform bundle:
+Soundrobe began as a Tauri desktop app. It lives in `desktop` and uses the same
+tagging code as the service. **Its releases are paused:** installed copies keep
+working and find no newer version. An AI assistant, a tag audit, undo, and
+restoring an album after auto-tagging exist only there; Monitoring and Staging
+exist only in the web service.
+
+Build it with `just desktop-build`, or for one platform with
+`just desktop-dist mac`, `win` or `linux`. These builds are not signed for
+in-app updates; see [Updater releases](docs/updater-releases.md).
+
+The app keeps its settings in `~/.soundrobe`. On startup it moves settings from
+`~/.auto-tagger`, their old place, and removes that folder only after the move
+succeeds.
+
+### Opening it on macOS
+
+The desktop app is tested on macOS only; Windows and Linux builds are not
+verified. When you open a downloaded build, macOS Gatekeeper may refuse it and
+only offer "Move to Trash". First try Control-click (right-click) the app in Finder and choose
+**Open**. If that option is not available, clear the quarantine flag and
+re-sign the app locally:
 
 ```bash
-just fe-build
+xattr -dr com.apple.quarantine /Applications/Soundrobe.app
+codesign --force --deep -s - /Applications/Soundrobe.app
+open /Applications/Soundrobe.app
 ```
 
-Build an explicit local distribution target. These ordinary builds do not
-create signed updater artifacts or require updater signing credentials:
+If `open` still fails, re-register the app with LaunchServices and try again:
 
 ```bash
-just fe-dist mac
-just fe-dist win
-just fe-dist linux
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Soundrobe.app
+open /Applications/Soundrobe.app
 ```
 
-The GitHub release workflow separately creates signed updater artifacts. See
-[Updater releases](docs/updater-releases.md) for the bootstrap limitation,
-required secret, and post-release verification. macOS release bundles are
-ad-hoc signed, so the Gatekeeper warning and recovery steps near the beginning
-of this README still apply.
+Adjust the path if the app is stored elsewhere. This trusts the app only on
+your own Mac; distributing it to other users requires Developer ID signing
+and notarization.
 
 ## License
 

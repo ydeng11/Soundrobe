@@ -1,22 +1,15 @@
 [package]
 name = "soundrobe"
-version = "0.1.11"
-description = "Audio metadata editor with desktop and headless web runtimes"
+version = "0.1.12"
+description = "Audio metadata web service, and the library its desktop app is built on"
 authors = ["Soundrobe Contributors"]
 license = "MIT"
 homepage = "https://github.com/ydeng11/Soundrobe"
-# Tauri 2.13's dialog and fs plugins require Rust 1.94.
 rust-version = "1.94"
 edition = "2021"
 
 [lib]
 name = "soundrobe_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
-
-[[bin]]
-name = "soundrobe"
-path = "src/main.rs"
-required-features = ["desktop"]
 
 [[bin]]
 name = "soundrobe-server"
@@ -28,14 +21,7 @@ name = "soundrobe-inventory"
 path = "src/bin/soundrobe-inventory.rs"
 required-features = ["server"]
 
-[build-dependencies]
-tauri-build = { version = "2.8", features = [], optional = true }
-
 [dependencies]
-tauri = { version = "2.13", features = [], optional = true }
-tauri-plugin-dialog = { version = "2.7", optional = true }
-tauri-plugin-clipboard-manager = { version = "2.3", optional = true }
-tauri-plugin-updater = { version = "2.10.1", optional = true }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
@@ -70,14 +56,11 @@ sha2 = "0.11"
 # FLAC STREAMINFO uses MD5 to verify lossless decoded PCM, not authentication.
 md-5 = "0.11"
 regex = "1"
-semver = { version = "1", optional = true }
 subtle = { version = "2", optional = true }
 tokio-util = { version = "0.7", optional = true }
 futures-util = { version = "0.3", optional = true }
 url = { version = "2", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
-tauri-plugin-wdio = { version = "2", optional = true }
-tauri-plugin-wdio-webdriver = { version = "2", optional = true }
 html-escape = "0.3"
 dom_query = { version = "0.30", default-features = false }
 jsonschema = { version = "0.33", default-features = false }
@@ -101,19 +84,11 @@ ring = "0.17.14"
 tokio = { version = "1", features = ["test-util"] }
 
 [features]
-# Desktop remains the default for Tauri CLI compatibility. The server feature
-# deliberately excludes Tauri/WebKit and builds only the headless binary.
-default = ["desktop"]
-desktop = [
-  "dep:semver",
-  "dep:tauri-build",
-  "dep:tauri",
-  "dep:tauri-plugin-dialog",
-  "dep:tauri-plugin-clipboard-manager",
-  "dep:tauri-plugin-updater",
-]
+# The web service. ../desktop/src-tauri turns it off and uses only the library.
+default = ["server"]
 server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:tokio-util", "dep:futures-util", "dep:url", "dep:percent-encoding"]
-wdio = ["desktop", "dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+# Lets the desktop end-to-end build answer provider requests from a loopback replay.
+provider-replay = []
 
 # Keep native test executables within the offline owner's 512 MiB source bound.
 # Retain file/line information without the full dependency type debug data.

@@ -48,7 +48,7 @@ save(path.join(output, 'snapshot.json'), { schemaVersion: 1, caseId, profiles, s
   budget: { modelRequestsPerProcess: 2, providerBudgets: 'unchanged production coordinator' },
   gitHead: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   binarySha256: hash(binary), locks });
-fs.writeFileSync(path.join(output, 'source.diff'), execFileSync('git', ['diff', '--', 'src-tauri', 'scripts', 'src/components']));
+fs.writeFileSync(path.join(output, 'source.diff'), execFileSync('git', ['diff', '--', 'src-tauri', 'scripts', 'desktop/src/components']));
 async function run() {
   const executions = [];
   const jobs = scenarios.flatMap(scenario => profiles.map(profile => ({ scenario, profile })));

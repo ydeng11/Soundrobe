@@ -60,7 +60,7 @@ pub struct AutoTagConfig {
 /// supply [`EnvMap`]; the runtime uses [`ProcessEnv`] so `HOME` and
 /// `AUTO_TAG_*` precedence is honored without touching the global process env
 /// from unit tests. `Send + Sync` so `ConfigState` can hold an `Arc<dyn Env>`
-/// and be `tauri::manage`d across threads.
+/// and be shared across threads.
 pub trait Env: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
 }
@@ -578,7 +578,7 @@ fn load_from_disk_in(
 /// Managed state holding the live app config, mirroring the role of
 /// `TaskManager`'s config in `electron/handlers/auto-tag.ts`: loaded once at
 /// startup from `config.yaml` + the process environment, and refreshed after a
-/// `set_config` write. Held behind a `Mutex` so Tauri commands read it
+/// `set_config` write. Held behind a `Mutex` so commands read it
 /// concurrently without holding a SQLite/network lock.
 #[derive(Clone)]
 pub struct ConfigState {
@@ -1418,7 +1418,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "desktop")]
     fn migrated_aliases_are_saved_in_soundrobe() {
         let home = cfg_home();
         fs::create_dir_all(home.join(".auto-tagger")).unwrap();

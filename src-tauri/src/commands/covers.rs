@@ -1,7 +1,7 @@
 //! Local cover-art commands and suppression parity (`electron/handlers/cover.ts`).
 //! Provider downloads remain in the later provider slice.
 
-use crate::commands::tracks::read_track_metadata;
+use crate::commands::tracks::{read_track_metadata, AlbumDetail};
 use crate::error::ApiError;
 use crate::infra::hash::Sha256;
 use crate::state::config::ConfigState;
@@ -19,10 +19,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::Mutex;
-#[cfg(feature = "desktop")]
-use tauri::{AppHandle, State};
-#[cfg(feature = "desktop")]
-use tauri_plugin_dialog::{DialogExt, FilePath};
 
 /// Prepared cover results live on local disk rather than accumulating one
 /// base64 string per album in memory. The renderer keeps its own hot cache
@@ -77,20 +73,20 @@ pub(crate) fn cover_cache_invalidate(album_path: &str) {
     }
 }
 
-/// Source-path cache keyed by album path. Populated eagerly during
-/// `read_album` so `cover_data_url_at` can skip directory scanning and go
+/// Source-path cache keyed by album path. Populated by `warm_album_cover`
+/// so `cover_data_url_at` can skip directory scanning and go
 /// directly to the known cover source file. The tuple is (kind, path)
 /// where kind is "external" or "embedded".
 static COVER_SOURCE_CACHE: LazyLock<Mutex<HashMap<String, (String, String)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Populated eagerly by `read_album` so that cover scans can skip the
+/// Populated by `warm_album_cover` so that cover scans can skip the
 /// album directory entirely. Returns `(kind, source_path)`.
 pub fn cover_source_cached(album_path: &str) -> Option<(String, String)> {
     COVER_SOURCE_CACHE.lock().ok()?.get(album_path).cloned()
 }
 
-/// Called by `read_album` to record where the cover art lives for this album.
+/// Called by `warm_album_cover` to record where the cover art lives for this album.
 /// `kind` is "external" (standalone image file) or "embedded" (audio file
 /// containing embedded art). Pass the actual path to the source file.
 pub fn cover_cache_source(album_path: &str, kind: &str, source_path: &str) {
@@ -102,23 +98,32 @@ pub fn cover_cache_source(album_path: &str, kind: &str, source_path: &str) {
     }
 }
 
-/// Materialize the selection-time cover result while an album is loading.
-/// `has_cover` comes from the metadata/external-cover work `read_album` has
-/// already completed, so known misses avoid a redundant full audio-file scan.
-pub fn cover_cache_warm(album_path: &Path, preferred_track: Option<&str>, has_cover: bool) {
-    let album_path_str = album_path.to_string_lossy().into_owned();
-    if cover_cache_get(&album_path_str).is_some() {
+/// Prepare the cover of an album that was just loaded, so that selecting one of
+/// its tracks does not scan or decode anything. `album` already says whether
+/// there is a cover, so a known miss avoids a full audio-file scan. The web
+/// service sends covers as files and does not call this.
+pub fn warm_album_cover(album: &AlbumDetail) {
+    let embedded = album.tracks.iter().find(|track| track.has_cover);
+    if let Some(path) = &album.cover_info.path {
+        cover_cache_source(&album.path, "external", path);
+    } else if let Some(track) = embedded {
+        cover_cache_source(&album.path, "embedded", &track.path);
+    }
+    if cover_cache_get(&album.path).is_some() {
         return;
     }
-    let data_url = if has_cover {
-        cover_data_url_at(album_path, preferred_track)
+    let data_url = if album.cover_info.path.is_some() || embedded.is_some() {
+        cover_data_url_at(
+            Path::new(&album.path),
+            embedded.map(|track| track.path.as_str()),
+        )
     } else {
         if let Ok(mut cache) = COVER_SOURCE_CACHE.lock() {
-            cache.remove(&album_path_str);
+            cache.remove(&album.path);
         }
         None
     };
-    cover_cache_set(&album_path_str, data_url);
+    cover_cache_set(&album.path, data_url);
 }
 
 const COVER_REMOVED_MARKER: &str = ".auto-tagger-cover-removed";
@@ -129,48 +134,17 @@ const COVER_NAMES: &[&str] = &[
 const COVER_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "mp4", "wav", "ogg", "opus", "ape"];
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn cover_data_url(album_path: String, preferred_track: Option<String>) -> Option<String> {
+pub fn cached_cover_data_url(album_path: &str, preferred_track: Option<&str>) -> Option<String> {
     // Fast path: return the prepared local-cache result, including a known
     // missing cover, without rescanning media or transforming an image.
-    if let Some(url) = cover_cache_get(&album_path) {
+    if let Some(url) = cover_cache_get(album_path) {
         return url;
     }
 
     // Slow path: scan the album directory and cache the result.
-    let url = cover_data_url_at(Path::new(&album_path), preferred_track.as_deref());
-    cover_cache_set(&album_path, url.clone());
+    let url = cover_data_url_at(Path::new(album_path), preferred_track);
+    cover_cache_set(album_path, url.clone());
     url
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_set(
-    app: AppHandle,
-    album_path: String,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<String>, ApiError> {
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("Choose Cover Artwork")
-        .set_directory(&album_path)
-        .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
-        .blocking_pick_file();
-    let Some(source) = picked.as_ref().and_then(FilePath::as_path) else {
-        return Ok(None);
-    };
-    Ok(set_cover_from_path_queued(&queue, PathBuf::from(album_path), source.to_path_buf()).await?)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_remove(
-    album_path: String,
-    queue: State<'_, WriteQueue>,
-) -> Result<bool, ApiError> {
-    Ok(remove_cover_queued(&queue, PathBuf::from(album_path)).await?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -187,47 +161,7 @@ enum ArtworkKind {
 
 pub(crate) type ArtworkDownload = (Vec<u8>, &'static str, PathBuf);
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_download(
-    album_path: String,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<String>, ApiError> {
-    let remote = remote_client(&providers, &config);
-    let Some((bytes, _source, _path)) =
-        download_album_artwork_with_policy(Path::new(&album_path), &remote, &queue, false).await?
-    else {
-        return Ok(None);
-    };
-    let url = format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    );
-    Ok(Some(url))
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_download_artist_art(
-    album_path: String,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<ArtistArtResult>, ApiError> {
-    let remote = remote_client(&providers, &config);
-    Ok(
-        download_artist_artwork_at(Path::new(&album_path), &remote, &queue)
-            .await?
-            .map(|(_bytes, source, path)| ArtistArtResult {
-                path: path.to_string_lossy().into_owned(),
-                source: source.to_string(),
-            }),
-    )
-}
-
-pub(crate) fn remote_client(
+pub fn remote_client(
     providers: &ProviderState,
     config: &ConfigState,
 ) -> RemoteArtworkClient {
@@ -399,7 +333,7 @@ async fn download_artwork_at(
     Ok(written.then_some((bytes, source, destination)))
 }
 
-async fn download_album_artwork_with_policy(
+pub async fn download_album_artwork_with_policy(
     album_path: &Path,
     remote: &RemoteArtworkClient,
     queue: &WriteQueue,
@@ -428,7 +362,7 @@ pub(crate) async fn download_album_artwork_at(
     download_album_artwork_with_policy(album_path, remote, queue, true).await
 }
 
-pub(crate) async fn download_artist_artwork_at(
+pub async fn download_artist_artwork_at(
     album_path: &Path,
     remote: &RemoteArtworkClient,
     queue: &WriteQueue,
@@ -488,7 +422,7 @@ fn read_local_artwork(kind: ArtworkKind, album_path: &Path) -> Option<(PathBuf, 
 /// Read cover art for an album dir.
 ///
 /// Priority:
-///   0. Source-path cache (populated eagerly by `read_album`) — skip
+///   0. Source-path cache (populated by `warm_album_cover`) — skip
 ///      directory scanning entirely and go directly to the known source.
 ///   1. External cover file (cover.jpg etc.) — single-pass directory scan.
 ///   2. Preferred track hint — probe only that one file for embedded art.
@@ -501,7 +435,7 @@ pub fn cover_data_url_at(album_path: &Path, preferred_track: Option<&str>) -> Op
         return None;
     }
 
-    // 0. Source-path cache — populated eagerly by `read_album`.
+    // 0. Source-path cache — populated by `warm_album_cover`.
     // This skips directory scanning and goes directly to the known cover source.
     // If the cached source file is missing (e.g. externally deleted), fall through
     // to the scan paths below rather than returning None.
@@ -668,8 +602,7 @@ fn set_cover_from_jpeg(album_path: &Path, jpeg: &[u8]) -> Option<String> {
     image_data_url(jpeg, 500, 85)
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) async fn set_cover_from_path_queued(
+pub async fn set_cover_from_path_queued(
     queue: &WriteQueue,
     album_path: PathBuf,
     source: PathBuf,
@@ -739,11 +672,7 @@ fn remove_cover_at_selected(album_path: &Path, selected: Option<&Path>) -> bool 
     result.is_ok()
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) async fn remove_cover_queued(
-    queue: &WriteQueue,
-    album_path: PathBuf,
-) -> std::io::Result<bool> {
+pub async fn remove_cover_queued(queue: &WriteQueue, album_path: PathBuf) -> std::io::Result<bool> {
     let recovery = queue.recovery_worker();
     queue
         .run_checked(async move {
@@ -889,7 +818,7 @@ fn image_data_url(bytes: &[u8], max_dimension: u32, quality: u8) -> Option<Strin
     ))
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::tracks::read_album;
@@ -902,7 +831,11 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::{Barrier, Notify};
 
-    #[cfg(feature = "desktop")]
+    /// What the desktop app does when it opens an album.
+    fn load_album(album: &Path) {
+        warm_album_cover(&read_album(album).expect("library loading should read the album"));
+    }
+
     #[tokio::test]
     async fn unavailable_queue_preserves_cover_and_cache() {
         let album = root();
@@ -922,7 +855,6 @@ mod tests {
         fs::remove_dir_all(album).unwrap();
     }
 
-    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn unavailable_queue_does_not_set_cover() {
         let album = root();
@@ -1015,10 +947,10 @@ mod tests {
     fn album_read_warms_cover_data_before_first_selection() {
         let (root, album, cover) = album_with_external_cover();
 
-        read_album(&album).expect("library loading should read the album");
+        load_album(&album);
         fs::remove_file(cover).unwrap();
 
-        let url = cover_data_url(album.to_string_lossy().into_owned(), None)
+        let url = cached_cover_data_url(&album.to_string_lossy(), None)
             .expect("selection should use the cover warmed during album loading");
         assert!(url.starts_with("data:image/jpeg;base64,"));
         fs::remove_dir_all(root).unwrap();
@@ -1030,12 +962,12 @@ mod tests {
     fn repeated_album_read_reuses_prepared_cover() {
         let (root, album, cover) = album_with_external_cover();
 
-        read_album(&album).expect("library loading should prepare the cover");
+        load_album(&album);
         fs::remove_file(cover).unwrap();
-        read_album(&album).expect("metadata-only reread should still succeed");
+        load_album(&album);
 
         assert!(
-            cover_data_url(album.to_string_lossy().into_owned(), None).is_some(),
+            cached_cover_data_url(&album.to_string_lossy(), None).is_some(),
             "rereading album metadata should not replace the prepared cover result"
         );
         fs::remove_dir_all(root).unwrap();
@@ -1046,13 +978,10 @@ mod tests {
     #[test]
     fn cover_removal_invalidates_prepared_disk_result() {
         let (root, album, _cover) = album_with_external_cover();
-        read_album(&album).expect("library loading should prepare the cover");
+        load_album(&album);
 
         assert!(remove_cover_at(&album));
-        assert_eq!(
-            cover_data_url(album.to_string_lossy().into_owned(), None),
-            None
-        );
+        assert_eq!(cached_cover_data_url(&album.to_string_lossy(), None), None);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1070,11 +999,11 @@ mod tests {
         )
         .unwrap();
 
-        read_album(&album).expect("library loading should read the album");
+        load_album(&album);
         fs::write(album.join("cover.png"), png(8, 8)).unwrap();
 
         assert_eq!(
-            cover_data_url(album.to_string_lossy().into_owned(), None),
+            cached_cover_data_url(&album.to_string_lossy(), None),
             None,
             "selection should use the missing-cover result warmed during album loading"
         );
@@ -1222,7 +1151,7 @@ mod tests {
         assert_eq!(fs::read(&sidecar).unwrap(), original);
         assert!(root.join("cover.jpg").exists());
         assert!(
-            cover_data_url(root.to_string_lossy().into_owned(), None).is_some(),
+            cached_cover_data_url(&root.to_string_lossy(), None).is_some(),
             "auto-tag must replace a prewarmed missing-cover cache entry"
         );
         fs::remove_dir_all(root).unwrap();

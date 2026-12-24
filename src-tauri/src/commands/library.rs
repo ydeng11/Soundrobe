@@ -16,52 +16,17 @@
 //! reads per-track metadata via the `music-metadata` Node library; that depends
 //! on the Rust audio-tag strategy decided separately.
 
-#[cfg(feature = "desktop")]
-use crate::commands::tracks::{read_album, AlbumDetail};
-#[cfg(feature = "desktop")]
-use crate::error::ApiError;
 pub use crate::state::library::LibraryRoot;
-#[cfg(feature = "desktop")]
-use std::path::{Path, PathBuf};
 
 pub use crate::state::library::{
     collect_audio_files, is_audio_file, parse_artist_album_hint, scan_directory, AlbumInfo,
 };
 
-/// `library:scan` command. Mirrors Electron: throws on a missing library path,
-/// otherwise returns the album list. We surface the missing-path error to keep
-/// renderer-visible behavior identical (Electron's `scanDirectory` throws and
-/// the handler propagates it).
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn library_scan(dir_path: String) -> Result<Vec<AlbumInfo>, String> {
-    let path = PathBuf::from(&dir_path);
-    if !path.exists() {
-        return Err(format!("Library path not found: {dir_path}"));
-    }
-    Ok(scan_directory(&path))
-}
-
-/// `library:list-roots` command. Mounted roots are supplied only by the web
-/// service; the desktop shell continues to select arbitrary folders natively.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn library_list_roots() -> Result<Vec<LibraryRoot>, ApiError> {
-    Ok(Vec::new())
-}
-
-/// `album:refresh` / `refreshAlbum()`: Electron delegates directly to
-/// `readAlbum`, so use the same read-only implementation and error behavior.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn album_refresh(album_path: String) -> Result<AlbumDetail, ApiError> {
-    read_album(Path::new(&album_path))
-}
-
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::{Path, PathBuf};
 
     fn tmp() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,15 +47,6 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(p, bytes).unwrap();
-    }
-
-    /// Intent: desktop keeps its native folder picker and therefore exposes no
-    /// container-mounted roots through the cross-runtime API.
-    #[test]
-    fn desktop_library_roots_are_empty() {
-        assert!(library_list_roots()
-            .expect("desktop root listing should resolve")
-            .is_empty());
     }
 
     /// Intent: only supported extensions count as audio so non-media files
@@ -199,15 +155,6 @@ mod tests {
         fs::remove_dir_all(&lib).ok();
     }
 
-    /// Intent: a missing library path surfaces an error (Electron throws), so
-    /// the renderer can show "library not found" rather than an empty grid.
-    #[test]
-    fn library_scan_missing_path_errors() {
-        let res = library_scan("/nonexistent/does-not-exist-12345".to_string());
-        assert!(res.is_err());
-        assert!(res.unwrap_err().contains("not found"));
-    }
-
     /// Intent: a single audio file (not a dir) is wrapped as one album whose
     /// path is its parent dir, matching the single-file library branch.
     #[test]
@@ -271,20 +218,4 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    /// Intent: album:refresh is not a separate metadata algorithm; Electron
-    /// delegates it to readAlbum. Keep that single source of truth so refresh
-    /// never drifts from album:read's hints, covers, statuses, or fallbacks.
-    #[test]
-    fn album_refresh_delegates_to_album_reader() {
-        let root = tmp();
-        let album = root.join("Artist").join("Album");
-        fs::create_dir_all(&album).unwrap();
-        let result = album_refresh(album.to_string_lossy().into_owned())
-            .expect("readable album refresh should resolve");
-        assert_eq!(result.name, "Album");
-        assert_eq!(result.artist_hint, "Artist");
-        assert_eq!(result.status, "ok");
-        assert!(result.tracks.is_empty());
-        fs::remove_dir_all(&root).unwrap();
-    }
 }

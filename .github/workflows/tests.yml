@@ -1,5 +1,7 @@
 name: Tests
 
+# The web service. The desktop app has its own checks in desktop.yml, which do
+# not decide whether a change to the service can be merged.
 on:
   push:
     branches: [main]
@@ -12,7 +14,7 @@ permissions:
 jobs:
   unit:
     name: Unit, type, and build checks
-    # `npm test` runs the desktop Rust suite too, so this job uses the Rust
+    # `npm test` runs the service's Rust suite too, so this job uses the Rust
     # job's runner and packages (flac 1.4, fpcalc).
     runs-on: ubuntu-24.04
     steps:
@@ -27,7 +29,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg flac libchromaprint-tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg flac libchromaprint-tools
       - name: Install app dependencies
         id: install
         run: npm ci
@@ -41,7 +43,7 @@ jobs:
         run: npm run typecheck
       - name: Build renderer
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run build:web
+        run: npm run build
 
   lint:
     name: Lint (Rust and TypeScript)
@@ -54,37 +56,35 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Install app dependencies
         id: install
         run: npm ci
       - name: Run Rust linter
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - name: Run Rust linter (server)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --features server -- -D warnings
       - name: Run TypeScript checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run typecheck
 
+  # The service's process supervisor compiles only on macOS, so the job above
+  # never sees it. Intel, as GitHub often has no ARM runner to give, and a
+  # required job that never starts fails the run.
+  lint-macos:
+    name: Lint (Rust, macOS)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run Rust linter
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
   rust-tests:
-    name: Rust tests (${{ matrix.features }})
+    name: Rust tests
     # 22.04's flac 1.3 passes a FLAC with bytes after its last frame, which the
     # server image's flac 1.4 (and 24.04's) rejects, so the staging checks run here.
     runs-on: ubuntu-24.04
-    strategy:
-      # desktop and server are mutually exclusive features, so each is its own
-      # leg, and neither may cancel the other: a check that is skipped because a
-      # sibling failed cannot fail loudly.
-      fail-fast: false
-      matrix:
-        include:
-          - features: desktop
-            args: ""
-          - features: server
-            args: --no-default-features --features server
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -94,65 +94,21 @@ jobs:
       - name: Install Linux dependencies
         # Synthetic-media controls use ffmpeg to encode and flac to verify.
         # fpcalc tells local versions of one song apart, as in the server image.
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg flac libchromaprint-tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg flac libchromaprint-tools
       - name: Run Rust tests
         id: tests
-        run: cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml ${{ matrix.args }}
+        run: cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml
       # The only check that follows a release from a provider answer through a
       # real write and into the run ledger. It is offline and deterministic, so
       # it is an explicit step rather than an ignored test nobody runs.
       - name: Run the offline background-tagging smoke
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && matrix.features == 'server' }}
-        run: cargo test --manifest-path src-tauri/Cargo.toml ${{ matrix.args }} --lib server::tests::background_smoke -- --ignored --nocapture
-
-  desktop:
-    name: Desktop (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macOS ARM
-            os: macos-latest
-          - platform: macOS Intel
-            os: macos-15-intel
-          - platform: Windows
-            os: windows-latest
-          - platform: Linux
-            os: ubuntu-22.04
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Linux display dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
-      - name: Install app dependencies
-        id: install
-        run: npm ci
-      - name: Run desktop tests
-        if: runner.os != 'Linux'
-        run: npm run test:e2e
-      - name: Run desktop tests (Linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run npm run test:e2e
-      # The server feature's process supervisor compiles only on macOS, so the
-      # Linux lint job never sees it. The Intel leg is the slowest job of the
-      # run, so only the ARM leg spends the extra minutes.
-      - name: Run Rust linter (server, macOS)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.os == 'macos-latest' }}
-        run: |
-          rustup component add clippy
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --features server -- -D warnings
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib server::tests::background_smoke -- --ignored --nocapture
 
   required:
     name: Required tests
     if: always()
-    needs: [unit, desktop, lint, rust-tests]
+    needs: [unit, lint, lint-macos, rust-tests]
     runs-on: ubuntu-22.04
     permissions:
       actions: read
@@ -160,17 +116,17 @@ jobs:
       - name: Confirm all tests passed
         env:
           UNIT_RESULT: ${{ needs.unit.result }}
-          DESKTOP_RESULT: ${{ needs.desktop.result }}
           LINT_RESULT: ${{ needs.lint.result }}
+          LINT_MACOS_RESULT: ${{ needs.lint-macos.result }}
           RUST_TESTS_RESULT: ${{ needs.rust-tests.result }}
           GH_TOKEN: ${{ github.token }}
           JOBS_PATH: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100
-        # The four results alone decide. The job list explains them: a matrix
-        # reports one result for all its legs, and a job that GitHub never gave
-        # a runner (runner_id 0) ends `cancelled`, as an interrupted one does.
+        # The four results alone decide. The job list explains them: a job that
+        # GitHub never gave a runner (runner_id 0) ends `cancelled`, as an
+        # interrupted one does.
         run: |
           set -o pipefail
-          printf '%s\n' "unit: $UNIT_RESULT" "desktop: $DESKTOP_RESULT" "lint: $LINT_RESULT" "rust-tests: $RUST_TESTS_RESULT"
+          printf '%s\n' "unit: $UNIT_RESULT" "lint: $LINT_RESULT" "lint-macos: $LINT_MACOS_RESULT" "rust-tests: $RUST_TESTS_RESULT"
           gh api "$JOBS_PATH" | jq -r '
             .jobs[] | select(.conclusion != null) |
             if .conclusion == "success" then "\(.name): success"
@@ -180,4 +136,4 @@ jobs:
               "::error::\(.name): failure in " + ([.steps[] | select(.conclusion == "failure") | "\"\(.name)\""] | join(", "))
             else "::error::\(.name): \(.conclusion)" end
           ' || echo "::warning::Could not list the jobs of this run. The results above still decide."
-          test "$UNIT_RESULT" = success && test "$DESKTOP_RESULT" = success && test "$LINT_RESULT" = success && test "$RUST_TESTS_RESULT" = success
+          test "$UNIT_RESULT" = success && test "$LINT_RESULT" = success && test "$LINT_MACOS_RESULT" = success && test "$RUST_TESTS_RESULT" = success

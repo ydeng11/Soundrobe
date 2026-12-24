@@ -1,0 +1,59 @@
+[package]
+name = "soundrobe-desktop"
+version = "0.1.12"
+description = "Tauri desktop app over the Soundrobe library crate"
+authors = ["Soundrobe Contributors"]
+license = "MIT"
+homepage = "https://github.com/ydeng11/Soundrobe"
+# Tauri 2.13's dialog and fs plugins require Rust 1.94.
+rust-version = "1.94"
+edition = "2021"
+default-run = "soundrobe"
+
+[lib]
+name = "soundrobe_desktop"
+
+# Installed apps are updated in place, so the executable keeps its name.
+[[bin]]
+name = "soundrobe"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+soundrobe = { path = "../../src-tauri", default-features = false }
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.7"
+tauri-plugin-clipboard-manager = "2.3"
+tauri-plugin-updater = "2.10.1"
+tauri-plugin-wdio = { version = "2", optional = true }
+tauri-plugin-wdio-webdriver = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+dirs = "7"
+lofty = "0.26.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+base64 = "0.23"
+time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+semver = "1"
+
+[features]
+# Test-only WebdriverIO plugins, never in a release build.
+wdio = ["soundrobe/provider-replay", "dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+
+# The same profile overrides as ../../src-tauri, which cargo reads only from the
+# crate being built.
+[profile.test]
+debug = "line-tables-only"
+
+[profile.dev.package.memchr]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

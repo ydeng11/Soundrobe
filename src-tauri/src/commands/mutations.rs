@@ -39,8 +39,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "desktop")]
-use tauri::State;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -66,12 +64,11 @@ where
 }
 
 impl<T> Patch<T> {
-    pub(crate) fn is_omitted(&self) -> bool {
+    pub fn is_omitted(&self) -> bool {
         matches!(self, Self::Omitted)
     }
 
-    #[cfg(test)]
-    pub(crate) fn value(&self) -> Option<&T> {
+    pub fn value(&self) -> Option<&T> {
         match self {
             Self::Value(value) => Some(value),
             Self::Omitted | Self::Null => None,
@@ -238,25 +235,6 @@ pub struct TrackWriteEvent {
     pub message: String,
 }
 
-/// One phase of the volume write-probe diagnostic.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WriteProbePhase {
-    pub name: String,
-    pub success: bool,
-    pub error: Option<String>,
-    pub os_error_code: Option<i32>,
-}
-
-/// Aggregate result of the volume write-probe diagnostic.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WriteProbeResult {
-    pub path: String,
-    pub phases: Vec<WriteProbePhase>,
-    pub all_successful: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackWriteOutcome {
     Skipped,
@@ -325,37 +303,7 @@ pub(crate) fn group_by_folder(updates: Vec<TrackUpdate>) -> HashMap<PathBuf, Vec
     groups
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn track_write(
-    path: String,
-    fields: TrackPatch,
-    queue: State<'_, WriteQueue>,
-) -> Result<TrackData, ApiError> {
-    write_track_with_readback(&queue, PathBuf::from(path), fields).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn tracks_batch_write(
-    app: tauri::AppHandle,
-    updates: Vec<TrackUpdate>,
-    queue: State<'_, WriteQueue>,
-) -> Result<BatchWriteResult, ApiError> {
-    batch_write_with_readback(&queue, updates, Some(Arc::new(app) as Arc<dyn EventSink>)).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn track_extra_tags_write(
-    track_path: String,
-    tags: Vec<ExtraTagUpdate>,
-    queue: State<'_, WriteQueue>,
-) -> Result<TrackData, ApiError> {
-    write_extra_tags_with_readback(&queue, PathBuf::from(track_path), tags).await
-}
-
-pub(crate) async fn write_extra_tags_with_readback(
+pub async fn write_extra_tags_with_readback(
     queue: &WriteQueue,
     path: PathBuf,
     tags: Vec<ExtraTagUpdate>,
@@ -364,315 +312,7 @@ pub(crate) async fn write_extra_tags_with_readback(
     read_track_metadata(&path)
 }
 
-/// Helper: record a single probe phase outcome.
-#[cfg(feature = "desktop")]
-fn probe_phase(name: &str, result: &std::io::Result<()>) -> WriteProbePhase {
-    match result {
-        Ok(_) => WriteProbePhase {
-            name: name.to_string(),
-            success: true,
-            error: None,
-            os_error_code: None,
-        },
-        Err(e) => WriteProbePhase {
-            name: name.to_string(),
-            success: false,
-            error: Some(e.to_string()),
-            os_error_code: e.raw_os_error(),
-        },
-    }
-}
-
-#[cfg(feature = "desktop")]
-async fn run_volume_probe<T: Send + 'static>(
-    queue: &WriteQueue,
-    path: String,
-    probe: impl FnOnce(String) -> T + Send + 'static,
-) -> Result<T, ApiError> {
-    queue
-        .run_checked(async {
-            let probe_queue = queue.clone();
-            crate::state::write_queue::spawn_write_blocking(move || {
-                let _authority = probe_queue
-                    .admit_existing_file(Path::new(&path))
-                    .map_err(ApiError::LibraryAuthority)?;
-                Ok(probe(path))
-            })
-            .await
-            .map_err(|error| ApiError::WriteTask(error.to_string()))?
-        })
-        .await?
-}
-
-/// Diagnose why writes to a given path or its parent directory may be failing.
-/// Creates and cleans up temp files but never modifies the target.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn volume_probe_write(
-    path: String,
-    queue: State<'_, WriteQueue>,
-) -> Result<WriteProbeResult, ApiError> {
-    run_volume_probe(&queue, path, probe_write).await
-}
-
-#[cfg(feature = "desktop")]
-fn probe_write(path: String) -> WriteProbeResult {
-    let target = PathBuf::from(&path);
-    let parent = target.parent().unwrap_or(&target);
-    let mut phases: Vec<WriteProbePhase> = Vec::new();
-
-    // 1. Can we stat the target?
-    phases.push(probe_phase(
-        "stat_target",
-        &fs::metadata(&target).map(|_| ()),
-    ));
-
-    // 2. Can we read the target?
-    let read_result = fs::read(&target);
-    phases.push(match &read_result {
-        Ok(_) => WriteProbePhase {
-            name: "read_target".to_string(),
-            success: true,
-            error: None,
-            os_error_code: None,
-        },
-        Err(e) => WriteProbePhase {
-            name: "read_target".to_string(),
-            success: false,
-            error: Some(e.to_string()),
-            os_error_code: e.raw_os_error(),
-        },
-    });
-
-    // 3. Can we stat the parent directory?
-    phases.push(probe_phase(
-        "parent_exists",
-        &fs::metadata(parent).map(|_| ()),
-    ));
-
-    // 4. Create a sibling temp file and probe each I/O phase
-    let temp = sibling_temp_path(&target);
-    let alt_temp = sibling_temp_path(&target); // second distinct temp for rename-over test
-
-    // 4a. Write to temp file (simulates creating the sibling temp)
-    let original_len = read_result.as_ref().ok().map(|b| b.len());
-    let write_result = (|| -> std::io::Result<()> {
-        let mut dst = File::create(&temp)?;
-        if let Some(len) = original_len {
-            // Write some data so the file isn't empty
-            let data = vec![0u8; len.min(4096)];
-            use std::io::Write;
-            dst.write_all(&data)?;
-        }
-        Ok(())
-    })();
-    phases.push(probe_phase("sibling_temp_create_write", &write_result));
-
-    // 4b. Sync the temp file via a write handle (matching copy_file_data).
-    let sync_result = (|| -> std::io::Result<()> {
-        let f = fs::OpenOptions::new().write(true).open(&temp)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    phases.push(probe_phase("sibling_temp_sync", &sync_result));
-
-    // 4c. Rename within the same directory (temp -> alt_temp)
-    let rename_result = (|| -> std::io::Result<()> {
-        if fs::metadata(&alt_temp).is_ok() {
-            fs::remove_file(&alt_temp)?;
-        }
-        fs::rename(&temp, &alt_temp)?;
-        Ok(())
-    })();
-    phases.push(probe_phase("sibling_temp_rename", &rename_result));
-
-    // 4d. Rename over existing (simulates atomic replacement)
-    let rename_over_result = (|| -> std::io::Result<()> {
-        // Re-create temp, then rename alt_temp over it
-        File::create(&temp)?;
-        fs::rename(&alt_temp, &temp)?;
-        Ok(())
-    })();
-    phases.push(probe_phase(
-        "sibling_temp_rename_over_existing",
-        &rename_over_result,
-    ));
-
-    // 4e. Remove temp
-    let remove_result = (|| -> std::io::Result<()> {
-        if fs::metadata(&temp).is_ok() {
-            fs::remove_file(&temp)?;
-        }
-        if fs::metadata(&alt_temp).is_ok() {
-            fs::remove_file(&alt_temp)?;
-        }
-        Ok(())
-    })();
-    phases.push(probe_phase("sibling_temp_remove", &remove_result));
-
-    // Clean up any leftover temp files
-    let _ = fs::remove_file(&temp);
-    let _ = fs::remove_file(&alt_temp);
-
-    let all_successful = phases.iter().all(|p| p.success);
-    WriteProbeResult {
-        path,
-        phases,
-        all_successful,
-    }
-}
-
-/// Run the real `write_track_dispatch` on a COPY of the target file.
-/// The original is never touched. The copy is removed after diagnostics.
-/// Reports the exact `TrackWriteOutcome`, a human-readable error if the
-/// write itself fails, and before/after metadata for the requested field.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RealWriteProbeResult {
-    pub path: String,
-    pub outcome: String, // "Skipped", "Replaced", or "Error"
-    pub error: Option<String>,
-    pub os_error_code: Option<i32>,
-    pub before_field: Option<String>,
-    pub after_field: Option<String>,
-    pub copy_removed: bool,
-}
-
-/// Diagnostic: copies `path` to a sibling `.probe-test.flac`, runs the real
-/// `write_track_dispatch` with the given JSON field patch on the copy, reads
-/// back before/after metadata, cleans up, and reports everything.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn volume_probe_write_real(
-    path: String,
-    patch_json: serde_json::Value,
-    queue: State<'_, WriteQueue>,
-) -> Result<RealWriteProbeResult, ApiError> {
-    run_volume_probe(&queue, path, move |path| probe_write_real(path, patch_json)).await
-}
-
-#[cfg(feature = "desktop")]
-fn probe_write_real(path: String, patch_json: serde_json::Value) -> RealWriteProbeResult {
-    let target = PathBuf::from(&path);
-    let patch: TrackPatch = match serde_json::from_value(patch_json) {
-        Ok(p) => p,
-        Err(e) => {
-            return RealWriteProbeResult {
-                path,
-                outcome: "Error".to_string(),
-                error: Some(format!("patch deserialization: {e}")),
-                os_error_code: None,
-                before_field: None,
-                after_field: None,
-                copy_removed: true,
-            };
-        }
-    };
-
-    // Read original metadata before copy (for before_field)
-    let before_meta = read_track_metadata(&target).ok();
-    let before_field = before_meta
-        .as_ref()
-        .and_then(|t| t.album_artist.as_deref())
-        .map(|s| s.to_string());
-
-    // Create a sibling copy (e.g. "05 靠近一點.probe-test.flac")
-    let copy_path = target.with_file_name(format!(
-        "{}.probe-test.{}",
-        target
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("track"),
-        target
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("flac")
-    ));
-
-    // Ensure the copy is clean
-    let _ = fs::remove_file(&copy_path);
-
-    let copy_result = fs::copy(&target, &copy_path);
-    if let Err(e) = copy_result {
-        return RealWriteProbeResult {
-            path,
-            outcome: "Error".to_string(),
-            error: Some(format!("copy: {e}")),
-            os_error_code: e.raw_os_error(),
-            before_field,
-            after_field: None,
-            copy_removed: false,
-        };
-    }
-
-    tracing::info!(
-        path = %path,
-        patch_album_artist = ?patch.album_artist,
-        patch_artist = ?patch.artist,
-        "volume probe real: running write_track_dispatch"
-    );
-
-    // Run the real writer on the copy
-    let write_result = write_track_dispatch(&copy_path, &patch);
-    tracing::info!(
-        path = %path,
-        write_result = ?write_result,
-        "volume probe real: write complete"
-    );
-
-    let after_field = match &write_result {
-        Ok(_) => read_track_metadata(&copy_path)
-            .ok()
-            .and_then(|t| t.album_artist),
-        Err(_) => None,
-    };
-    let (outcome, error) = match write_result {
-        Ok(TrackWriteOutcome::Skipped) => ("Skipped".to_string(), None),
-        Ok(TrackWriteOutcome::Replaced) => ("Replaced".to_string(), None),
-        Err(e) => ("Error".to_string(), Some(e.to_string())),
-    };
-    // Clean up
-    let copy_removed = fs::remove_file(&copy_path).is_ok();
-
-    RealWriteProbeResult {
-        path,
-        outcome,
-        error,
-        // os_error_code is always None here; WriteProbePhase (the raw-I/O probe)
-        // has it for I/O-origin errors, but write-path errors carry it in `error`.
-        os_error_code: None,
-        before_field,
-        after_field,
-        copy_removed,
-    }
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn file_exists(file_path: String) -> bool {
-    fs::metadata(&file_path).is_ok()
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn track_delete_files(
-    file_paths: Vec<String>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Vec<DeleteFileResult>, ApiError> {
-    Ok(delete_files_queued(&queue, file_paths).await?)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn track_rename(
-    old_path: String,
-    new_path: String,
-    queue: State<'_, WriteQueue>,
-) -> Result<TrackData, ApiError> {
-    rename_track_queued(&queue, PathBuf::from(old_path), PathBuf::from(new_path)).await
-}
-
-pub(crate) async fn delete_files_queued(
+pub async fn delete_files_queued(
     queue: &WriteQueue,
     file_paths: Vec<String>,
 ) -> std::io::Result<Vec<DeleteFileResult>> {
@@ -730,7 +370,7 @@ pub(crate) async fn delete_files_queued(
     )
 }
 
-pub(crate) async fn rename_track_queued(
+pub async fn rename_track_queued(
     queue: &WriteQueue,
     old_path: PathBuf,
     new_path: PathBuf,
@@ -790,16 +430,7 @@ pub(crate) fn is_same_file(left: &Path, right: &Path) -> std::io::Result<bool> {
     }
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn tracks_batch_write_extra_tags(
-    updates: Vec<ExtraTagBatchUpdate>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Vec<TrackData>, ApiError> {
-    write_extra_tags_batch_with_readback(&queue, updates).await
-}
-
-pub(crate) async fn write_extra_tags_batch_with_readback(
+pub async fn write_extra_tags_batch_with_readback(
     queue: &WriteQueue,
     updates: Vec<ExtraTagBatchUpdate>,
 ) -> Result<Vec<TrackData>, ApiError> {
@@ -855,7 +486,7 @@ fn validated_track_extension(path: &Path) -> Result<String, ApiError> {
     Ok(extension.unwrap_or_default())
 }
 
-pub(crate) fn write_track_dispatch(
+pub fn write_track_dispatch(
     path: &Path,
     patch: &TrackPatch,
 ) -> Result<TrackWriteOutcome, ApiError> {
@@ -1090,7 +721,6 @@ pub(crate) fn track_payload_digest(path: &Path) -> Result<String, ApiError> {
 /// Remove all embedded cover art from a single audio track file. Each format
 /// edits only its own picture storage, through the same validated sibling and
 /// atomic replace as tag writes, so every other tag and the audio stay intact.
-#[cfg(feature = "desktop")]
 pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
     fn found(removed: usize) -> Result<(), ApiError> {
         if removed == 0 {
@@ -1178,7 +808,6 @@ pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
 
 /// Let `edit` rewrite a sibling copy of `path` through Lofty, and replace the
 /// track only when `audio` finds the same audio in both.
-#[cfg(feature = "desktop")]
 fn rewrite_through_lofty_atomic(
     path: &Path,
     audio: for<'a> fn(&'a [u8]) -> Option<Vec<&'a [u8]>>,
@@ -1208,7 +837,6 @@ fn rewrite_through_lofty_atomic(
 }
 
 /// A WavPack stream: its blocks, before the trailing APE and ID3v1 tags.
-#[cfg(feature = "desktop")]
 fn wavpack_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     let audio = bytes.get(..ape_trailing_tags_start(bytes)?)?;
     audio.starts_with(b"wvpk").then(|| vec![audio])
@@ -1216,7 +844,6 @@ fn wavpack_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
 
 /// The chunks of an AIFF or AIFF-C file other than its ID3v2 tag, each with
 /// its id and size.
-#[cfg(feature = "desktop")]
 fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     if bytes.get(..4)? != b"FORM" || !matches!(bytes.get(8..12)?, b"AIFF" | b"AIFC") {
         return None;
@@ -1242,8 +869,7 @@ fn aiff_audio(bytes: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// Remove embedded cover art from a single track, queued through the global write lock.
-#[cfg(feature = "desktop")]
-pub(crate) async fn remove_embedded_cover_queued(
+pub async fn remove_embedded_cover_queued(
     queue: &WriteQueue,
     path: PathBuf,
 ) -> Result<(), ApiError> {
@@ -1288,11 +914,10 @@ struct BatchAccumulator {
     failures: Vec<TrackWriteFailure>,
 }
 
-pub(crate) type TrackWriteProgress = Arc<dyn Fn(u64, u64) + Send + Sync>;
+pub type TrackWriteProgress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 #[derive(Debug)]
-#[cfg(feature = "desktop")]
-pub(crate) struct ExclusiveBatchWriteResult {
+pub struct ExclusiveBatchWriteResult {
     pub successes: Vec<String>,
     pub failures: Vec<TrackWriteFailure>,
 }
@@ -1503,8 +1128,7 @@ async fn batch_write_queued(
 /// `WriteQueue::run_exclusive`. Queue locks are intentionally skipped to avoid
 /// recursive coordination-lock acquisition; this function still serializes
 /// same-folder writes and applies configured cross-folder concurrency.
-#[cfg(feature = "desktop")]
-pub(crate) async fn batch_write_with_exclusive_queue_held(
+pub async fn batch_write_with_exclusive_queue_held(
     updates: Vec<TrackUpdate>,
     progress: Option<TrackWriteProgress>,
     max_folder_concurrency: usize,
@@ -1530,7 +1154,7 @@ fn read_track_with_fallback(path: &Path) -> Result<TrackData, ApiError> {
     })
 }
 
-pub(crate) async fn write_track_with_readback(
+pub async fn write_track_with_readback(
     queue: &WriteQueue,
     path: PathBuf,
     patch: TrackPatch,
@@ -1539,7 +1163,7 @@ pub(crate) async fn write_track_with_readback(
     read_track_with_fallback(&path)
 }
 
-pub(crate) async fn batch_write_with_readback(
+pub async fn batch_write_with_readback(
     queue: &WriteQueue,
     updates: Vec<TrackUpdate>,
     sink: Option<Arc<dyn EventSink>>,
@@ -1618,8 +1242,7 @@ pub(crate) async fn write_extra_tags_queued(
     Ok(())
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) async fn write_extra_tags_with_exclusive_queue_held(
+pub async fn write_extra_tags_with_exclusive_queue_held(
     path: PathBuf,
     tags: Vec<ExtraTagUpdate>,
 ) -> Result<(), ApiError> {
@@ -5196,7 +4819,7 @@ fn wav_data_ranges(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
     (!ranges.is_empty()).then_some(ranges)
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn wav_data_payloads(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     wav_data_ranges(bytes).map(|ranges| {
         ranges
@@ -5295,7 +4918,7 @@ fn wav_payloads_match<R: Read + Seek>(
 /// Strip the RIFF `LIST` chunk from a WAV byte buffer, returning a new
 /// buffer with the same audio payload but no LIST INFO metadata.
 /// The RIFF total size in the header is updated accordingly.
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn strip_wav_list_chunk(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     if write_wav_without(bytes, &mut out, |chunk| {
@@ -5391,7 +5014,7 @@ fn mp4_mdat_payload_ranges(bytes: &[u8]) -> Option<Vec<Range<usize>>> {
     (offset == bytes.len() && !payloads.is_empty()).then_some(payloads)
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn mp4_mdat_payloads(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     mp4_mdat_payload_ranges(bytes).map(|payloads| {
         payloads
@@ -5434,7 +5057,7 @@ fn ogg_audio_packet_ranges(bytes: &[u8], header_packets: usize) -> Option<Vec<Ve
     Some(packets.into_iter().skip(header_packets).collect())
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 fn ogg_audio_packets(bytes: &[u8], header_packets: usize) -> Option<Vec<Vec<u8>>> {
     ogg_audio_packet_ranges(bytes, header_packets).map(|packets| {
         packets
@@ -5857,7 +5480,7 @@ fn write_loaded_file_data(bytes: &[u8], destination: &Path) -> std::io::Result<(
 ///   copies the result once to a sibling temp on the remote filesystem and
 ///   renames it over the original, reducing SMB traffic from (3 writes +
 ///   2 reads) to (1 read + 1 write).
-pub(crate) fn sibling_temp_path(path: &Path) -> PathBuf {
+pub fn sibling_temp_path(path: &Path) -> PathBuf {
     let is_remote = on_different_filesystem(path);
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -5909,7 +5532,7 @@ fn on_different_filesystem(path: &Path) -> bool {
     }
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use lofty::file::TaggedFileExt;
@@ -6135,33 +5758,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    async fn marked_profile_refuses_write_probes_before_any_sibling_changes() {
-        use crate::state::library_authority::nominate;
-        let (root, path) = copy_fixture();
-        let queue = WriteQueue::for_profile(&root.join("own"), None)
-            .unwrap()
-            .with_library_authority()
-            .unwrap()
-            .with_initialized_test_worker();
-        nominate(&root, uuid::Uuid::new_v4()).unwrap();
-        let path_str = path.to_string_lossy().into_owned();
-        let before = fs::read(&path).unwrap();
-        let error = run_volume_probe(&queue, path_str.clone(), probe_write)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("different writer profile"));
-        let error = run_volume_probe(&queue, path_str, |path| {
-            probe_write_real(path, serde_json::json!({"title":"Probe edit"}))
-        })
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("different writer profile"));
-        assert_eq!(fs::read(path).unwrap(), before);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test]
     async fn unavailable_queue_does_not_write_extra_tags() {
         let (root, path) = copy_fixture();
         let before = fs::read(&path).unwrap();
@@ -6189,16 +5785,14 @@ mod tests {
         })
         .await;
         assert!(result.expect("batch lock error must not panic").is_err());
-        #[cfg(feature = "desktop")]
-        {
-            let child_queue = queue.clone();
-            let child_path = path.clone();
-            let result = tokio::spawn(async move {
-                remove_embedded_cover_queued(&child_queue, child_path).await
-            })
+        let child_queue = queue.clone();
+        let child_path = path.clone();
+        let result =
+            tokio::spawn(
+                async move { remove_embedded_cover_queued(&child_queue, child_path).await },
+            )
             .await;
-            assert!(result.expect("cover lock error must not panic").is_err());
-        }
+        assert!(result.expect("cover lock error must not panic").is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         fs::remove_dir_all(root).unwrap();
     }
@@ -8800,7 +8394,6 @@ mod tests {
 
     /// Removing a cover must not cost the file its provider IDs or the tags
     /// Soundrobe has no field for.
-    #[cfg(feature = "desktop")]
     #[test]
     fn mp3_cover_removal_keeps_user_text_and_audio() {
         let (root, path) = copy_valid_mpeg_fixture();
@@ -8835,7 +8428,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn flac_cover_removal_keeps_every_comment_exactly() {
         let (root, path, _) = copy_flac_with_front_cover("remove-cover.flac");
@@ -8872,7 +8464,6 @@ mod tests {
     /// Some rippers put an ID3v2 tag before a FLAC's `fLaC` marker. Lofty
     /// cannot write that tag, so every full rewrite must leave it exactly as
     /// it was, along with the audio and the Vorbis comments.
-    #[cfg(feature = "desktop")]
     #[test]
     fn flac_with_leading_id3v2_survives_full_rewrites_and_cover_removal() {
         let (root, path, _) = copy_flac_with_front_cover("id3-prefixed.flac");
@@ -8928,7 +8519,6 @@ mod tests {
 
     /// Every writable format loses only its pictures: the other tags and the
     /// encoded audio read back the same.
-    #[cfg(feature = "desktop")]
     #[test]
     fn cover_removal_changes_only_pictures_in_every_writable_format() {
         for (source, name) in [
@@ -9010,7 +8600,6 @@ mod tests {
     /// WavPack and AIFF have no Soundrobe tag writer, but removing their cover
     /// worked before and must still work: only the pictures go, and the
     /// audio, the other tags and the file name stay.
-    #[cfg(feature = "desktop")]
     #[test]
     fn cover_removal_supports_wavpack_and_aiff() {
         // The audio as each format stores it, found without the writer's code:
@@ -9114,7 +8703,6 @@ mod tests {
     /// Some rippers leave a few stray bytes after an AIFF's FORM chunk, too few
     /// to be a chunk. Cover removal worked on those files before; it still
     /// must, and the stray bytes stay as they were.
-    #[cfg(feature = "desktop")]
     #[test]
     fn aiff_cover_removal_keeps_stray_trailing_bytes() {
         for stray in [&[0xab][..], &[0xab, 0xcd], &[0xab, 0xcd, 0xef], &[1, 2, 3, 4, 5, 6, 7]] {
@@ -9963,23 +9551,6 @@ mod tests {
             .to_string()
             .contains("Extra tag editing is not supported for .m4a"));
         assert_eq!(fs::read(&path).unwrap(), b"untouched");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn file_exists_matches_files_directories_and_missing_paths() {
-        let root = std::env::temp_dir().join(format!(
-            "soundrobe-exists-{}",
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let file = root.join("track.mp3");
-        fs::write(&file, b"x").unwrap();
-        assert!(file_exists(file.to_string_lossy().into_owned()));
-        assert!(file_exists(root.to_string_lossy().into_owned()));
-        assert!(!file_exists(
-            root.join("missing").to_string_lossy().into_owned()
-        ));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -3030,14 +3030,6 @@ fn media_error(error: crate::error::ApiError) -> Response {
         | crate::error::ApiError::ReadTask(_) => {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "media operation failed")
         }
-        #[cfg(feature = "desktop")]
-        crate::error::ApiError::Tauri(_) => {
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "media operation failed")
-        }
-        crate::error::ApiError::ContextMenuAlreadyActive
-        | crate::error::ApiError::ContextMenuStatePoisoned => {
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "media operation failed")
-        }
     }
 }
 

@@ -1395,7 +1395,7 @@ fn shadow_channel(a: &Pcm, b: &Pcm, sa: usize, sb: usize, count: usize, ch: usiz
         .then(|| (covariance / (variance_a.sqrt() * variance_b.sqrt())).clamp(-1.0, 1.0));
     // Fit right ~= gain * left through the origin. A nonpositive fit is not
     // a positive-gain explanation; silence has no identifiable gain.
-    let gain = (aa > 0.0 && bb > 0.0 && ab > 0.0).then(|| ab / aa);
+    let gain = (aa > 0.0 && bb > 0.0 && ab > 0.0).then_some(ab / aa);
     let residual = gain.map(|gain| {
         let mut squares = 0.0;
         for i in 0..count {

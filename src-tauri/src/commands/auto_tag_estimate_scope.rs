@@ -34,447 +34,6 @@ impl Reference<'_> {
     }
 }
 
-#[cfg(test)]
-mod projection_tests {
-    use super::*;
-    #[test]
-    fn public_reference_reuses_catalog_rows_without_duplicating_the_native_proof() {
-        let root = crate::commands::auto_tag::tests::temp_root();
-        let path = root.join("bound.bin");
-        std::fs::write(&path, b"local binding stays native").unwrap();
-        let bound = RecordingSource::capture(&path).unwrap();
-        let proof = json!({"kind":"live-occurrence","provider":"musicbrainz","releaseId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            "medium":2,"position":4,"date":"2009-11-23","recordingId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-            "title":"Song".repeat(100),"format":"CD","disambiguation":"live concert ".repeat(30),"seconds":96.893});
-        let reference = Reference {
-            track: 3,
-            field: Field::Year,
-            bound: &bound,
-            values: vec!["2009".into()],
-            interpretations: &["recording-first-release"],
-            source: proof.clone(),
-        };
-        let public = reference.public(7);
-        assert_eq!(
-            reference.source, proof,
-            "retain complete title/version/recording proof for native validation and the receipt"
-        );
-        for key in [
-            "kind",
-            "provider",
-            "releaseId",
-            "medium",
-            "position",
-            "date",
-        ] {
-            assert_eq!(
-                public["source"][key], proof[key],
-                "preserve the exact public catalog occurrence: {key}"
-            );
-        }
-        for key in [
-            "title",
-            "format",
-            "disambiguation",
-            "recordingId",
-            "seconds",
-        ] {
-            assert!(
-                public["source"].get(key).is_none(),
-                "field refs must reuse the catalog/context rows: {key}"
-            );
-        }
-        assert!(
-            public.to_string().len() + 600 < proof.to_string().len(),
-            "duplicated track prose can exhaust the ordinary 54 KB packet before any model call"
-        );
-        assert!(!public.to_string().contains("bound.bin"));
-    }
-
-    fn ordinary_fixture(count: usize) -> (Vec<Group>, LookupRequest, crate::state::sqlite::CacheState) {
-        let root = crate::commands::auto_tag::tests::temp_root();
-        let tracks = (0..count).map(|index| {
-            let path = root.join(format!("{index}.bin"));
-            std::fs::write(&path, format!("independent source {index}")).unwrap();
-            let mut data = crate::commands::tracks::unreadable_track_data(&path, 0, format!("Song {index}"));
-            data.title = Some(format!("Song {index}")); data.duration = 200.0;
-            Track { bound: RecordingSource::capture(&path).unwrap(), data }
-        }).collect::<Vec<_>>();
-        let request = LookupRequest { tracks: tracks.iter().map(|track| TrackCandidate {
-            source: Some(track.bound.clone()), ..Default::default()
-        }).collect(), ..Default::default() };
-        let cache = crate::state::sqlite::CacheState::new_in(root.join("cache")); assert!(cache.initialize(None));
-        (vec![Group { path: root, tracks }], request, cache)
-    }
-
-    fn ordinary_row(bound: &RecordingSource, year: &str, kind: OrdinaryYearKind,
-        cache: &crate::state::sqlite::CacheState) -> Value {
-        let mut row = json!({"track":0,"sourceRowId":"row-17","title":"Independent fixture","date":format!("{year}-01-17")});
-        assert!(bind_year_context(&mut row, bound, year, kind,
-            json!({"provider":"fixture","sourceRowId":"row-17","date":format!("{year}-01-17")}),
-            json!({"native":"validated producer fixture"}), cache));
-        row
-    }
-
-    fn ordinary_diagnostic(rows: Vec<Value>) -> Value {
-        json!({"stage":"album_first_source_context","program":{"localBindings":rows}})
-    }
-
-    #[test]
-    fn documented_track_year_requires_a_bound_occurrence_and_a_single_supported_year() {
-        let (groups, request, cache) = ordinary_fixture(2);
-        let input = &groups[0].tracks[0].bound;
-        let mut row = json!({"track":0,"title":"Single version"});
-        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::LicensedOccurrence,
-            json!({"provider":"apple","collectionId":"789","sourceId":"654"}),json!({"preview":"matched"}),&cache));
-        let mut scope = Scope::default();
-        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row.clone()])],&cache);
-        assert_eq!(scope.documented_track_year(0,false).map(|x|x.0),Some("2003"));
-        assert!(scope.documented_track_year(1,false).is_none(),"a sibling cannot borrow the matched excerpt");
-        let rival=ordinary_row(input,"2004",OrdinaryYearKind::RecordingProgram,&cache);
-        let mut conflict=Scope::default();
-        conflict.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row,rival])],&cache);
-        assert!(conflict.documented_track_year(0,false).is_none(),"different bound years need interpretation");
-    }
-
-    // A matched catalogue date proves the recording or a commercial occurrence, not the
-    // edition the library holds (the replay found 2003/2004 against library 2011/2017),
-    // so it may only be offered for review. A main-scope year decision that was held
-    // must keep the slot closed rather than be filled by this fallback.
-    #[test]
-    fn documented_year_is_a_review_suggestion_and_a_held_scoped_year_keeps_it_closed() {
-        let (groups, request, cache) = ordinary_fixture(1);
-        let input = &groups[0].tracks[0].bound;
-        let mut row = json!({"track":0,"title":"Single version"});
-        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::LicensedOccurrence,
-            json!({"provider":"apple","collectionId":"789","sourceId":"654"}),json!({"preview":"matched"}),&cache));
-        let mut scope = Scope::default();
-        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
-        let (year, url, suggestion) = scope.documented_year_suggestion(0, false, false).unwrap();
-        assert_eq!((year, url.as_str()), ("2003", "https://music.apple.com/album/789?i=654"));
-        let suggestion = serde_json::to_value(&suggestion).unwrap();
-        assert_eq!(suggestion["value"], "2003");
-        assert!(suggestion["confidence"].is_null(), "no model confidence is invented");
-        assert!(suggestion["explanation"].as_str().unwrap().contains(&url), "the reviewer can open the source");
-        assert!(scope.documented_year_suggestion(0, false, true).is_none(), "a held scoped decision stays held");
-    }
-
-    // Only an instrumental may use its own distributor program row; a vocal file must not
-    // take a date from a program row, and the Kuwo row is cited by its own id.
-    #[test]
-    fn distributor_program_year_is_offered_only_for_an_instrumental() {
-        let (groups, request, cache) = ordinary_fixture(1);
-        let input = &groups[0].tracks[0].bound;
-        let mut row = json!({"track":0,"sourceRowId":"59308461","title":"Song (Instrumental)","date":"2003-10-28"});
-        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::DistributorAsset,
-            json!({"provider":"kuwo","sourceRowId":"59308461","date":"2003-10-28"}),json!({"asset":"matched"}),&cache));
-        let mut scope = Scope::default();
-        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
-        assert!(scope.documented_year_suggestion(0, false, false).is_none(), "a vocal cannot use a program row");
-        let (year, url, _) = scope.documented_year_suggestion(0, true, false).unwrap();
-        assert_eq!((year, url.as_str()), ("2003", "https://www.kuwo.cn/play_detail/59308461"));
-    }
-
-    #[test]
-    fn ordinary_year_cross_track_context_must_not_be_accepted() {
-        let (groups, request, cache) = ordinary_fixture(3);
-        let rows = vec![ordinary_row(&groups[0].tracks[0].bound,"2009",OrdinaryYearKind::DistributorCohort,&cache),
-            ordinary_row(&groups[0].tracks[1].bound,"2008",OrdinaryYearKind::RecordingProgram,&cache),
-            ordinary_row(&groups[0].tracks[1].bound,"2009",OrdinaryYearKind::DistributorCohort,&cache)];
-        let mut scope = Scope::new(&groups, &request, &[], &[]);
-        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(rows)],&cache);
-        assert!(scope.requires_reference(0,Field::Year));assert!(!scope.requires_reference(0,Field::Genre));
-        assert!(!scope.requires_reference(2,Field::Year),"truly unscoped contextual knowledge fallback remains authorized");
-        let answer = |rows| serde_json::from_value::<Recommendation>(json!({"discOrder":[],"trackGenres":[],"year":"2008","trackYears":rows})).unwrap();
-        let row = |year, interpretation, reference| json!({"track":0,"year":year,"interpretation":interpretation,"ref":reference,
-            "basis":"Recording program context for Satellites from I Am Sasha Fierce supports 2008."});
-        let wrong = answer(json!([row("2008","recording-first-release",Value::Null)]));
-        assert_eq!(track_year_estimate(&wrong.track_years[0],Some("A Gift From A Virgo"),&groups).as_deref(),Some("2008"),
-            "the exact captured answer's unscoped predicate is insufficient");
-        assert_eq!(scope.validate(&wrong,Some("A Gift From A Virgo"),&groups)[&(0,Field::Year)].receipt["reason"],"missing_reference");
-        for (rows,reason) in [(json!([row("2008","recording-first-release",json!(1))]),"wrong_track_reference"),
-            (json!([row("2009","program",json!(2))]),"wrong_track_reference"),
-            (json!([row("2008","program",json!(0))]),"unsupported_value"),
-            (json!([row("2009","recording-first-release",json!(0))]),"unsupported_date_interpretation"),
-            (json!([row("2009","program",Value::Null)]),"missing_reference"),
-            (json!([{"track":0,"year":null,"interpretation":"program","ref":null,"basis":"held"}]),"explicit_hold"),
-            (json!([row("2009","program",json!(0)),row("2009","program",json!(0))]),"duplicate_recommendation"),
-            (json!([]),"omitted_recommendation")] {
-            let decisions=scope.validate(&answer(rows),Some("A Gift From A Virgo"),&groups);
-            assert_eq!(decisions[&(0,Field::Year)].receipt["reason"],reason);assert!(decisions[&(0,Field::Year)].value.is_none());
-        }
-        let accepted=scope.validate(&answer(json!([row("2009","program",json!(0))])),Some("A Gift From A Virgo"),&groups);
-        assert_eq!(accepted[&(0,Field::Year)].value.as_deref(),Some("2009"));
-        assert_eq!(accepted[&(0,Field::Year)].receipt["inputSha256"],groups[0].tracks[0].bound.content_sha256());
-        let own=answer(json!([{"track":1,"year":"2008","interpretation":"recording-first-release","ref":1,"basis":"Its own dated recording row"}]));
-        assert_eq!(scope.validate(&own,Some("Sessions"),&groups)[&(1,Field::Year)].value.as_deref(),Some("2008"));
-    }
-
-    #[test]
-    fn ordinary_year_native_receipts_bind_exact_sources_and_fail_closed_without_borrowing_hashes() {
-        let (groups,request,cache)=ordinary_fixture(3);
-        let row=ordinary_row(&groups[0].tracks[2].bound,"2012",OrdinaryYearKind::CirculationRecording,&cache);
-        let mut scope=Scope::default();scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row.clone()])],&cache);
-        assert_eq!(scope.public()[0]["track"],2,"acquisition-local zero must join to full-request two by exact source identity");
-        assert!(!scope.requires_reference(0,Field::Year));
-        let public=public_year_context(json!({"albumContext":[{"localBindings":[row.clone()]}],
-            "licensedRecordingContexts":[row.clone()],"recordingContexts":[row.clone()],
-            "recordingProgramContexts":[{"tracks":[row.clone()]}]}),&request);
-        assert_eq!(public["albumContext"][0]["localBindings"][0]["track"],2);
-        let text=public.to_string();for private in ["inputSource","nativeYearReceipt",groups[0].tracks[2].bound.content_sha256(),".bin"] {
-            assert!(!text.contains(private),"private binding must never reach any model packet leaf: {private}");
-        }
-        let key=row["nativeYearReceipt"]["cacheKey"].as_str().unwrap();
-        let original_receipt=cache.release_detail(YEAR_RECEIPT_SCOPE,key).unwrap();
-        for change in ["missing-receipt","forged-row","forged-receipt","wrong-identity","forged-cache"] {
-            let mut forged=row.clone();
-            match change {
-                "missing-receipt"=>{forged.as_object_mut().unwrap().remove("nativeYearReceipt");},
-                "forged-row"=>forged["date"]=json!("2013-01-17"),
-                "forged-receipt"=>forged["nativeYearReceipt"]["cacheKey"]=json!("unminted"),
-                "forged-cache"=>{let mut invalid=original_receipt.clone();invalid["input"]=json!(groups[0].tracks[1].bound);
-                    cache.set_release_detail(YEAR_RECEIPT_SCOPE,key,&invalid).unwrap();},
-                _=>forged["inputSource"]=json!(groups[0].tracks[1].bound),
-            }
-            let mut held=Scope::default();held.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![forged])],&cache);
-            assert!(held.requires_reference(2,Field::Year),"even a tampered source identity must preserve the original cached target hold");assert!(held.public().is_empty(),"{change}");
-            if change=="wrong-identity" {assert!(held.requires_reference(1,Field::Year),"foreign declared context cannot influence an unscoped scalar estimate");}
-            cache.set_release_detail(YEAR_RECEIPT_SCOPE,key,&original_receipt).unwrap();
-        }
-        let mut preserved=Scope::default();preserved.slots.insert((2,Field::Year),(&groups[0].tracks[2].bound,Vec::new()));
-        let mut foreign=row.clone();foreign["inputSource"]=json!(groups[0].tracks[1].bound);
-        preserved.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![foreign])],&cache);
-        assert!(preserved.requires_reference(1,Field::Year),"a stronger scope on the original target cannot hide the foreign declared target hold");
-        std::fs::write(&groups[0].tracks[2].bound.path,b"changed source").unwrap();
-        let answer:Recommendation=serde_json::from_value(json!({"discOrder":[],"trackGenres":[],"trackYears":[{"track":2,"year":"2012",
-            "interpretation":"documented-circulation","ref":0,"basis":"Compatible published version"}]})).unwrap();
-        assert_eq!(scope.validate(&answer,Some("Independent Sessions"),&groups)[&(2,Field::Year)].receipt["reason"],"stale_source");
-        let mut held=Scope::default();held.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
-        assert!(held.requires_reference(2,Field::Year));assert!(held.public().is_empty());
-    }
-
-    #[test]
-    fn ordinary_year_commercial_report_survives_a_different_program_era_without_becoming_pressing_truth() {
-        let(groups,request,cache)=ordinary_fixture(2);
-        let programme=ordinary_row(&groups[0].tracks[0].bound,"2008",OrdinaryYearKind::DistributorCohort,&cache);
-        let commercial=ordinary_row(&groups[0].tracks[0].bound,"2011",OrdinaryYearKind::PublicCommercial,&cache);
-        let foreign=ordinary_row(&groups[0].tracks[1].bound,"2011",OrdinaryYearKind::PublicCommercial,&cache);
-        let diagnostics=[ordinary_diagnostic(vec![programme]),json!({"stage":"album_first_public_release_context",
-            "evidence":{"contexts":[{"yearBindings":[commercial.clone(),foreign]}]}})];
-        let mut scope=Scope::default();scope.add_ordinary_year_contexts(&groups,&request,&diagnostics,&cache);
-        assert_eq!(scope.public().len(),3,"credible date interpretations remain individually selectable, not cross-edition consensus");
-        let answer=|reference,interpretation|serde_json::from_value::<Recommendation>(json!({"discOrder":[],"trackGenres":[],
-            "trackYears":[{"track":0,"year":"2011","interpretation":interpretation,"ref":reference,"basis":"Dated label commercial report; related programme remains alternative"}]})).unwrap();
-        assert_eq!(scope.validate(&answer(json!(1),"commercial-release"),Some("Sessions"),&groups)[&(0,Field::Year)].value.as_deref(),Some("2011"));
-        for(reference,interpretation,reason)in [(json!(2),"commercial-release","wrong_track_reference"),
-            (Value::Null,"commercial-release","missing_reference"),(json!(1),"program","unsupported_date_interpretation")] {
-            assert_eq!(scope.validate(&answer(reference,interpretation),Some("Sessions"),&groups)[&(0,Field::Year)].receipt["reason"],reason);
-        }
-        let mut stronger=Scope::default();stronger.slots.insert((0,Field::Year),(&groups[0].tracks[0].bound,Vec::new()));
-        stronger.references.push(Reference{track:0,field:Field::Year,bound:&groups[0].tracks[0].bound,
-            values:vec!["2014".into()],interpretations:&["documented-circulation"],source:json!({"kind":"existing-public-year"})});
-        stronger.add_ordinary_year_contexts(&groups,&request,&diagnostics,&cache);
-        assert_eq!(stronger.public().iter().filter(|row|row["track"]==0).count(),1,"an existing typed public-year scope retains precedence");
-        assert_eq!(stronger.public()[0]["values"],json!(["2014"]));
-        let mut missing=commercial;missing.as_object_mut().unwrap().remove("nativeYearReceipt");
-        let mut held=Scope::default();held.add_ordinary_year_contexts(&groups,&request,&[json!({"stage":"album_first_public_release_context",
-            "evidence":{"contexts":[{"yearBindings":[missing]}]}})],&cache);
-        assert!(held.requires_reference(0,Field::Year));assert!(held.public().is_empty());
-    }
-
-    #[test]
-    fn ordinary_year_reference_budget_keeps_all_holds_and_never_orphans_task_ids() {
-        let(groups,request,cache)=ordinary_fixture(60);
-        let mut rows=Vec::new();
-        for round in 0..5 {
-            for track in &groups[0].tracks {
-                rows.push(ordinary_row(&track.bound,&(2000+round).to_string(),OrdinaryYearKind::RecordingProgram,&cache));
-            }
-        }
-        let mut scope=Scope::default();scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(rows)],&cache);
-        let public=scope.public();assert_eq!(public.len(),240);
-        let mut tasks=(0..60).map(|track|json!({"track":track,"field":"year"})).collect::<Vec<_>>();scope.mark_tasks(&mut tasks);
-        for task in tasks {
-            assert_eq!(task["referenceRequired"],true);
-            for reference in task["refs"].as_array().unwrap() {
-                let row=&public[reference.as_u64().unwrap()as usize];assert_eq!(row["track"],task["track"]);
-            }
-        }
-    }
-
-    fn wynn_fixture() -> Value {
-        serde_json::from_str(include_str!("../../../test/fixtures/tauri/album-context/wynn-reference-binding.json")).unwrap()
-    }
-
-    async fn wynn_groups() -> (PathBuf, Vec<Group>) {
-        let root = crate::commands::auto_tag::tests::temp_root();
-        let album = root.join("Synthetic Quartet/Reference Binding");
-        let queue = WriteQueue::default();
-        for track in 0..19 {
-            super::super::paired_tests::make_track(&queue, &album, &format!("{track:02} Song"),
-                "Reference Binding", "Synthetic Quartet", 1, false).await;
-        }
-        let (groups, _) = inventory(&album, &queue).unwrap();
-        (root, groups)
-    }
-
-    fn wynn_scope<'a>(groups: &'a [Group], fixture: &Value) -> Scope<'a> {
-        let tracks: Vec<_> = groups.iter().flat_map(|group| &group.tracks).collect();
-        let mut scope = Scope::default();
-        for row in fixture["references"].as_array().unwrap() {
-            let track = row["track"].as_u64().unwrap() as usize;
-            let field: Field = serde_json::from_value(row["field"].clone()).unwrap();
-            let interpretations: &'static [&'static str] = match row["interpretations"].as_array() {
-                Some(rows) if rows.len() == 2 => &["program", "recording-first-release"],
-                Some(rows) if rows[0] == "program" => &["program"],
-                Some(_) => &["recording-first-release"],
-                None => &[],
-            };
-            scope.slots.insert((track, field), (&tracks[track].bound, Vec::new()));
-            scope.references.push(Reference { track, field, bound: &tracks[track].bound,
-                values: serde_json::from_value(row["values"].clone()).unwrap(),
-                interpretations, source: row["source"].clone() });
-        }
-        scope
-    }
-
-    #[tokio::test]
-    async fn wynn_reference_retained_foreign_ids_still_hold_sixteen_years() {
-        let (_, groups) = wynn_groups().await;
-        let fixture = wynn_fixture();
-        let scope = wynn_scope(&groups, &fixture);
-        assert_eq!(json!(scope.public()), fixture["references"], "global identities and occurrence order stay unchanged");
-        let response: Recommendation = serde_json::from_value(fixture["response"].clone()).unwrap();
-        let decisions = scope.validate(&response, Some("Reference Binding"), &groups);
-        for (field, reason, count) in [(Field::Year, "wrong_track_reference", 16),
-            (Field::Year, "accepted", 3), (Field::Genre, "accepted", 19)] {
-            assert_eq!(decisions.iter().filter(|((_, f), d)| *f == field && d.receipt["reason"] == reason).count(), count);
-        }
-        assert_eq!(decisions[&(1, Field::Year)].receipt["ref"], 3);
-        assert_eq!(decisions[&(2, Field::Year)].receipt["ref"], 5);
-        assert_eq!(decisions[&(1, Field::Year)].value, None, "never retarget an invalid model reference");
-    }
-
-    #[tokio::test]
-    async fn wynn_reference_year_tasks_expose_opaque_global_ids_for_their_own_field() {
-        let (_, groups) = wynn_groups().await;
-        let fixture = wynn_fixture();
-        let scope = wynn_scope(&groups, &fixture);
-        let original = scope.public();
-        let mut tasks = fixture["tasks"].as_array().unwrap().clone();
-        scope.mark_tasks(&mut tasks);
-        for task in &tasks {
-            let track = task["track"].as_u64().unwrap() as usize;
-            let field: Field = serde_json::from_value(task["field"].clone()).unwrap();
-            if field == Field::Year && scope.requires_reference(track, field) {
-                let expected: Vec<_> = original.iter().filter(|row| row["track"] == track && row["field"] == "year")
-                    .map(|row| row["ref"].clone()).collect();
-                assert_eq!(task["refs"], json!(expected), "year task {track} must expose its exact eligible global IDs");
-            } else {
-                assert!(task.get("refs").is_none(), "genre and unscoped tasks keep their existing packet contract");
-            }
-        }
-        for (track, expected) in [(1, json!([33])), (2, json!([3])), (18, json!([31]))] {
-            assert_eq!(tasks.iter().find(|row| row["track"] == track && row["field"] == "year").unwrap()["refs"], expected);
-        }
-        assert_eq!(scope.public(), original, "projecting task IDs cannot reorder or duplicate source references");
-        let before = json!(fixture["tasks"]).to_string().len();
-        assert_eq!(json!(tasks).to_string().len() - before, 223, "year-only projection preserves the captured packet's narrow budget");
-    }
-
-    #[tokio::test]
-    async fn wynn_reference_projection_refreshes_growth_empty_and_removed_scopes() {
-        let (_, groups) = wynn_groups().await;
-        let bound = &groups[0].tracks[0].bound;
-        let mut scope = Scope::default();
-        for field in [Field::Year, Field::Genre] { scope.slots.insert((8, field), (bound, Vec::new())); }
-        scope.slots.insert((42, Field::Year), (bound, Vec::new()));
-        scope.references.push(Reference { track: 8, field: Field::Genre, bound,
-            values: vec!["Jazz".into()], interpretations: &[], source: json!({"kind":"arrangement"}) });
-        let mut tasks = vec![json!({"track":8,"field":"year"}), json!({"track":8,"field":"genre"}),
-            json!({"track":42,"field":"year"}), json!({"track":99,"field":"year","referenceRequired":true,"refs":[0]})];
-        scope.mark_tasks(&mut tasks);
-        assert_eq!(tasks[0]["refs"], json!([]), "required does not mean a same-field source was found");
-        assert_eq!(tasks[2]["refs"], json!([]));
-        assert!(tasks[1].get("refs").is_none());
-        assert!(tasks[3].get("refs").is_none() && tasks[3].get("referenceRequired").is_none());
-        for track in [42, 8, 42] {
-            scope.references.push(Reference { track, field:Field::Year, bound, values:vec!["2010".into()],
-                interpretations:&["program"], source:json!({"kind":"recording-program"}) });
-        }
-        scope.mark_tasks(&mut tasks);
-        assert_eq!(tasks[0]["refs"], json!([2]), "global IDs need not be contiguous or equal the track index");
-        assert_eq!(tasks[2]["refs"], json!([1,3]), "keep every eligible occurrence in its original order");
-        scope.slots.remove(&(8, Field::Year));
-        scope.mark_tasks(&mut tasks);
-        assert!(tasks[0].get("refs").is_none() && tasks[0].get("referenceRequired").is_none());
-        assert_eq!(tasks[1]["referenceRequired"], true);
-    }
-
-    #[tokio::test]
-    async fn wynn_reference_validation_keeps_same_year_foreign_and_invalid_sources_held() {
-        let (_, groups) = wynn_groups().await;
-        let fixture = wynn_fixture();
-        let mut scope = wynn_scope(&groups, &fixture);
-        let year = |reference: Value, year: Value, interpretation: &str| json!({"track":0,"year":year,
-            "ref":reference,"interpretation":interpretation,"basis":"Retained compatible programme"});
-        let decision = |rows: Vec<Value>| {
-            let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":"2010",
-                "discOrder":[],"trackGenres":[],"trackYears":rows})).unwrap();
-            scope.validate(&response, Some("Reference Binding"), &groups).remove(&(0,Field::Year)).unwrap()
-        };
-        for (rows, expected) in [
-            (vec![year(json!(3),json!("2010"),"program")], "wrong_track_reference"),
-            (vec![year(json!(1),json!("2010"),"program")], "wrong_field_reference"),
-            (vec![year(json!(999),json!("2010"),"program")], "unknown_reference"),
-            (vec![year(json!(0),json!("2009"),"program")], "unsupported_value"),
-            (vec![year(json!(0),json!("2010"),"commercial-release")], "unsupported_date_interpretation"),
-            (vec![year(Value::Null,json!("2010"),"program")], "missing_reference"),
-            (vec![year(json!(0),Value::Null,"program")], "explicit_hold"),
-            (vec![year(json!(0),json!("2010"),"program");2], "duplicate_recommendation"),
-            (vec![], "omitted_recommendation"),
-        ] {
-            let result = decision(rows);
-            assert_eq!(result.receipt["reason"], expected);
-            assert!(result.value.is_none(), "shared year cannot bypass the per-track hold");
-        }
-        assert_eq!(decision(vec![year(json!(0),json!("2010"),"program")]).value.as_deref(), Some("2010"));
-        scope.references[0].bound = &groups[0].tracks[1].bound;
-        let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":null,
-            "discOrder":[],"trackGenres":[],"trackYears":[year(json!(0),json!("2010"),"program")]})).unwrap();
-        let result = scope.validate(&response, Some("Reference Binding"), &groups);
-        assert_eq!(result[&(0,Field::Year)].receipt["reason"], "wrong_track_reference", "same track number cannot override a different bound file");
-        scope.references[0].bound = &groups[0].tracks[0].bound;
-        let mut no_sources = scope.clone();
-        no_sources.references.clear();
-        let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":"2010",
-            "discOrder":[],"trackGenres":[],"trackYears":[year(Value::Null,json!("2010"),"program")]})).unwrap();
-        assert_eq!(no_sources.validate(&response, Some("Reference Binding"), &groups)[&(0,Field::Year)].receipt["reason"], "no_same_field_evidence");
-        scope.references[0].source["kind"] = json!("distributor-program");
-        std::fs::write(&groups[0].tracks[0].bound.path, b"changed source").unwrap();
-        let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":null,
-            "discOrder":[],"trackGenres":[],"trackYears":[year(json!(0),json!("2010"),"program")]})).unwrap();
-        let result = scope.validate(&response, Some("Reference Binding"), &groups);
-        assert_eq!(result[&(0,Field::Year)].receipt["reason"], "stale_source");
-    }
-
-    #[tokio::test]
-    async fn version_competition_existing_programme_genre_remains_equal_and_year_ids_are_preserved() {
-        let (_,groups)=wynn_groups().await;let bound=&groups[0].tracks[0].bound;let mut scope=Scope::default();
-        for (field,values,interpretations) in [(Field::Year,vec!["2009".to_owned()],&["program"][..]),(Field::Genre,vec!["Pop".to_owned()],&[][..])] {
-            scope.slots.insert((0,field),(bound,Vec::new()));
-            scope.references.push(Reference{track:0,field,bound,values,interpretations,source:json!({"kind":"recording-program"})});
-        }
-        let year=scope.public()[0].clone();
-        scope.add_version_genres(&[version_genre_context::Context{track:0,bound,values:vec!["Electronic".into()],source:json!({"kind":"version-genre","provider":"discogs","classificationScope":"homogeneous_same_remixer_programme_family_estimate_not_original_pressing"})}]);
-        let answer:Recommendation=serde_json::from_value(json!({"discOrder":[],"trackGenres":[{"track":0,"genre":"Electronic","ref":2}],"trackYears":[{"track":0,"year":"2009","interpretation":"program","basis":"Fictional programme for native reference protection","ref":0}]})).unwrap();
-        let decisions=scope.validate(&answer,Some("Reference Binding"),&groups);
-        assert!(decisions[&(0,Field::Genre)].value.is_none(),"a complete remix programme cannot erase an existing compatible publisher/programme classification conflict");
-        assert_eq!(scope.public()[0],year);assert_eq!(decisions[&(0,Field::Year)].value.as_deref(),Some("2009"));
-    }
-
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Scope<'a> {
     slots: BTreeMap<(usize, Field), (&'a RecordingSource, Vec<Value>)>,
@@ -1060,4 +619,445 @@ impl<'a> Scope<'a> {
             ((track, field), Decision { value:if accepted { value } else { None }, receipt })
         }).collect()
     }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    #[test]
+    fn public_reference_reuses_catalog_rows_without_duplicating_the_native_proof() {
+        let root = crate::commands::auto_tag::tests::temp_root();
+        let path = root.join("bound.bin");
+        std::fs::write(&path, b"local binding stays native").unwrap();
+        let bound = RecordingSource::capture(&path).unwrap();
+        let proof = json!({"kind":"live-occurrence","provider":"musicbrainz","releaseId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "medium":2,"position":4,"date":"2009-11-23","recordingId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "title":"Song".repeat(100),"format":"CD","disambiguation":"live concert ".repeat(30),"seconds":96.893});
+        let reference = Reference {
+            track: 3,
+            field: Field::Year,
+            bound: &bound,
+            values: vec!["2009".into()],
+            interpretations: &["recording-first-release"],
+            source: proof.clone(),
+        };
+        let public = reference.public(7);
+        assert_eq!(
+            reference.source, proof,
+            "retain complete title/version/recording proof for native validation and the receipt"
+        );
+        for key in [
+            "kind",
+            "provider",
+            "releaseId",
+            "medium",
+            "position",
+            "date",
+        ] {
+            assert_eq!(
+                public["source"][key], proof[key],
+                "preserve the exact public catalog occurrence: {key}"
+            );
+        }
+        for key in [
+            "title",
+            "format",
+            "disambiguation",
+            "recordingId",
+            "seconds",
+        ] {
+            assert!(
+                public["source"].get(key).is_none(),
+                "field refs must reuse the catalog/context rows: {key}"
+            );
+        }
+        assert!(
+            public.to_string().len() + 600 < proof.to_string().len(),
+            "duplicated track prose can exhaust the ordinary 54 KB packet before any model call"
+        );
+        assert!(!public.to_string().contains("bound.bin"));
+    }
+
+    fn ordinary_fixture(count: usize) -> (Vec<Group>, LookupRequest, crate::state::sqlite::CacheState) {
+        let root = crate::commands::auto_tag::tests::temp_root();
+        let tracks = (0..count).map(|index| {
+            let path = root.join(format!("{index}.bin"));
+            std::fs::write(&path, format!("independent source {index}")).unwrap();
+            let mut data = crate::commands::tracks::unreadable_track_data(&path, 0, format!("Song {index}"));
+            data.title = Some(format!("Song {index}")); data.duration = 200.0;
+            Track { bound: RecordingSource::capture(&path).unwrap(), data }
+        }).collect::<Vec<_>>();
+        let request = LookupRequest { tracks: tracks.iter().map(|track| TrackCandidate {
+            source: Some(track.bound.clone()), ..Default::default()
+        }).collect(), ..Default::default() };
+        let cache = crate::state::sqlite::CacheState::new_in(root.join("cache")); assert!(cache.initialize(None));
+        (vec![Group { path: root, tracks }], request, cache)
+    }
+
+    fn ordinary_row(bound: &RecordingSource, year: &str, kind: OrdinaryYearKind,
+        cache: &crate::state::sqlite::CacheState) -> Value {
+        let mut row = json!({"track":0,"sourceRowId":"row-17","title":"Independent fixture","date":format!("{year}-01-17")});
+        assert!(bind_year_context(&mut row, bound, year, kind,
+            json!({"provider":"fixture","sourceRowId":"row-17","date":format!("{year}-01-17")}),
+            json!({"native":"validated producer fixture"}), cache));
+        row
+    }
+
+    fn ordinary_diagnostic(rows: Vec<Value>) -> Value {
+        json!({"stage":"album_first_source_context","program":{"localBindings":rows}})
+    }
+
+    #[test]
+    fn documented_track_year_requires_a_bound_occurrence_and_a_single_supported_year() {
+        let (groups, request, cache) = ordinary_fixture(2);
+        let input = &groups[0].tracks[0].bound;
+        let mut row = json!({"track":0,"title":"Single version"});
+        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::LicensedOccurrence,
+            json!({"provider":"apple","collectionId":"789","sourceId":"654"}),json!({"preview":"matched"}),&cache));
+        let mut scope = Scope::default();
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row.clone()])],&cache);
+        assert_eq!(scope.documented_track_year(0,false).map(|x|x.0),Some("2003"));
+        assert!(scope.documented_track_year(1,false).is_none(),"a sibling cannot borrow the matched excerpt");
+        let rival=ordinary_row(input,"2004",OrdinaryYearKind::RecordingProgram,&cache);
+        let mut conflict=Scope::default();
+        conflict.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row,rival])],&cache);
+        assert!(conflict.documented_track_year(0,false).is_none(),"different bound years need interpretation");
+    }
+
+    // A matched catalogue date proves the recording or a commercial occurrence, not the
+    // edition the library holds (the replay found 2003/2004 against library 2011/2017),
+    // so it may only be offered for review. A main-scope year decision that was held
+    // must keep the slot closed rather than be filled by this fallback.
+    #[test]
+    fn documented_year_is_a_review_suggestion_and_a_held_scoped_year_keeps_it_closed() {
+        let (groups, request, cache) = ordinary_fixture(1);
+        let input = &groups[0].tracks[0].bound;
+        let mut row = json!({"track":0,"title":"Single version"});
+        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::LicensedOccurrence,
+            json!({"provider":"apple","collectionId":"789","sourceId":"654"}),json!({"preview":"matched"}),&cache));
+        let mut scope = Scope::default();
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
+        let (year, url, suggestion) = scope.documented_year_suggestion(0, false, false).unwrap();
+        assert_eq!((year, url.as_str()), ("2003", "https://music.apple.com/album/789?i=654"));
+        let suggestion = serde_json::to_value(&suggestion).unwrap();
+        assert_eq!(suggestion["value"], "2003");
+        assert!(suggestion["confidence"].is_null(), "no model confidence is invented");
+        assert!(suggestion["explanation"].as_str().unwrap().contains(&url), "the reviewer can open the source");
+        assert!(scope.documented_year_suggestion(0, false, true).is_none(), "a held scoped decision stays held");
+    }
+
+    // Only an instrumental may use its own distributor program row; a vocal file must not
+    // take a date from a program row, and the Kuwo row is cited by its own id.
+    #[test]
+    fn distributor_program_year_is_offered_only_for_an_instrumental() {
+        let (groups, request, cache) = ordinary_fixture(1);
+        let input = &groups[0].tracks[0].bound;
+        let mut row = json!({"track":0,"sourceRowId":"59308461","title":"Song (Instrumental)","date":"2003-10-28"});
+        assert!(bind_year_context(&mut row,input,"2003",OrdinaryYearKind::DistributorAsset,
+            json!({"provider":"kuwo","sourceRowId":"59308461","date":"2003-10-28"}),json!({"asset":"matched"}),&cache));
+        let mut scope = Scope::default();
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
+        assert!(scope.documented_year_suggestion(0, false, false).is_none(), "a vocal cannot use a program row");
+        let (year, url, _) = scope.documented_year_suggestion(0, true, false).unwrap();
+        assert_eq!((year, url.as_str()), ("2003", "https://www.kuwo.cn/play_detail/59308461"));
+    }
+
+    #[test]
+    fn ordinary_year_cross_track_context_must_not_be_accepted() {
+        let (groups, request, cache) = ordinary_fixture(3);
+        let rows = vec![ordinary_row(&groups[0].tracks[0].bound,"2009",OrdinaryYearKind::DistributorCohort,&cache),
+            ordinary_row(&groups[0].tracks[1].bound,"2008",OrdinaryYearKind::RecordingProgram,&cache),
+            ordinary_row(&groups[0].tracks[1].bound,"2009",OrdinaryYearKind::DistributorCohort,&cache)];
+        let mut scope = Scope::new(&groups, &request, &[], &[]);
+        scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(rows)],&cache);
+        assert!(scope.requires_reference(0,Field::Year));assert!(!scope.requires_reference(0,Field::Genre));
+        assert!(!scope.requires_reference(2,Field::Year),"truly unscoped contextual knowledge fallback remains authorized");
+        let answer = |rows| serde_json::from_value::<Recommendation>(json!({"discOrder":[],"trackGenres":[],"year":"2008","trackYears":rows})).unwrap();
+        let row = |year, interpretation, reference| json!({"track":0,"year":year,"interpretation":interpretation,"ref":reference,
+            "basis":"Recording program context for Satellites from I Am Sasha Fierce supports 2008."});
+        let wrong = answer(json!([row("2008","recording-first-release",Value::Null)]));
+        assert_eq!(track_year_estimate(&wrong.track_years[0],Some("A Gift From A Virgo"),&groups).as_deref(),Some("2008"),
+            "the exact captured answer's unscoped predicate is insufficient");
+        assert_eq!(scope.validate(&wrong,Some("A Gift From A Virgo"),&groups)[&(0,Field::Year)].receipt["reason"],"missing_reference");
+        for (rows,reason) in [(json!([row("2008","recording-first-release",json!(1))]),"wrong_track_reference"),
+            (json!([row("2009","program",json!(2))]),"wrong_track_reference"),
+            (json!([row("2008","program",json!(0))]),"unsupported_value"),
+            (json!([row("2009","recording-first-release",json!(0))]),"unsupported_date_interpretation"),
+            (json!([row("2009","program",Value::Null)]),"missing_reference"),
+            (json!([{"track":0,"year":null,"interpretation":"program","ref":null,"basis":"held"}]),"explicit_hold"),
+            (json!([row("2009","program",json!(0)),row("2009","program",json!(0))]),"duplicate_recommendation"),
+            (json!([]),"omitted_recommendation")] {
+            let decisions=scope.validate(&answer(rows),Some("A Gift From A Virgo"),&groups);
+            assert_eq!(decisions[&(0,Field::Year)].receipt["reason"],reason);assert!(decisions[&(0,Field::Year)].value.is_none());
+        }
+        let accepted=scope.validate(&answer(json!([row("2009","program",json!(0))])),Some("A Gift From A Virgo"),&groups);
+        assert_eq!(accepted[&(0,Field::Year)].value.as_deref(),Some("2009"));
+        assert_eq!(accepted[&(0,Field::Year)].receipt["inputSha256"],groups[0].tracks[0].bound.content_sha256());
+        let own=answer(json!([{"track":1,"year":"2008","interpretation":"recording-first-release","ref":1,"basis":"Its own dated recording row"}]));
+        assert_eq!(scope.validate(&own,Some("Sessions"),&groups)[&(1,Field::Year)].value.as_deref(),Some("2008"));
+    }
+
+    #[test]
+    fn ordinary_year_native_receipts_bind_exact_sources_and_fail_closed_without_borrowing_hashes() {
+        let (groups,request,cache)=ordinary_fixture(3);
+        let row=ordinary_row(&groups[0].tracks[2].bound,"2012",OrdinaryYearKind::CirculationRecording,&cache);
+        let mut scope=Scope::default();scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row.clone()])],&cache);
+        assert_eq!(scope.public()[0]["track"],2,"acquisition-local zero must join to full-request two by exact source identity");
+        assert!(!scope.requires_reference(0,Field::Year));
+        let public=public_year_context(json!({"albumContext":[{"localBindings":[row.clone()]}],
+            "licensedRecordingContexts":[row.clone()],"recordingContexts":[row.clone()],
+            "recordingProgramContexts":[{"tracks":[row.clone()]}]}),&request);
+        assert_eq!(public["albumContext"][0]["localBindings"][0]["track"],2);
+        let text=public.to_string();for private in ["inputSource","nativeYearReceipt",groups[0].tracks[2].bound.content_sha256(),".bin"] {
+            assert!(!text.contains(private),"private binding must never reach any model packet leaf: {private}");
+        }
+        let key=row["nativeYearReceipt"]["cacheKey"].as_str().unwrap();
+        let original_receipt=cache.release_detail(YEAR_RECEIPT_SCOPE,key).unwrap();
+        for change in ["missing-receipt","forged-row","forged-receipt","wrong-identity","forged-cache"] {
+            let mut forged=row.clone();
+            match change {
+                "missing-receipt"=>{forged.as_object_mut().unwrap().remove("nativeYearReceipt");},
+                "forged-row"=>forged["date"]=json!("2013-01-17"),
+                "forged-receipt"=>forged["nativeYearReceipt"]["cacheKey"]=json!("unminted"),
+                "forged-cache"=>{let mut invalid=original_receipt.clone();invalid["input"]=json!(groups[0].tracks[1].bound);
+                    cache.set_release_detail(YEAR_RECEIPT_SCOPE,key,&invalid).unwrap();},
+                _=>forged["inputSource"]=json!(groups[0].tracks[1].bound),
+            }
+            let mut held=Scope::default();held.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![forged])],&cache);
+            assert!(held.requires_reference(2,Field::Year),"even a tampered source identity must preserve the original cached target hold");assert!(held.public().is_empty(),"{change}");
+            if change=="wrong-identity" {assert!(held.requires_reference(1,Field::Year),"foreign declared context cannot influence an unscoped scalar estimate");}
+            cache.set_release_detail(YEAR_RECEIPT_SCOPE,key,&original_receipt).unwrap();
+        }
+        let mut preserved=Scope::default();preserved.slots.insert((2,Field::Year),(&groups[0].tracks[2].bound,Vec::new()));
+        let mut foreign=row.clone();foreign["inputSource"]=json!(groups[0].tracks[1].bound);
+        preserved.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![foreign])],&cache);
+        assert!(preserved.requires_reference(1,Field::Year),"a stronger scope on the original target cannot hide the foreign declared target hold");
+        std::fs::write(&groups[0].tracks[2].bound.path,b"changed source").unwrap();
+        let answer:Recommendation=serde_json::from_value(json!({"discOrder":[],"trackGenres":[],"trackYears":[{"track":2,"year":"2012",
+            "interpretation":"documented-circulation","ref":0,"basis":"Compatible published version"}]})).unwrap();
+        assert_eq!(scope.validate(&answer,Some("Independent Sessions"),&groups)[&(2,Field::Year)].receipt["reason"],"stale_source");
+        let mut held=Scope::default();held.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(vec![row])],&cache);
+        assert!(held.requires_reference(2,Field::Year));assert!(held.public().is_empty());
+    }
+
+    #[test]
+    fn ordinary_year_commercial_report_survives_a_different_program_era_without_becoming_pressing_truth() {
+        let(groups,request,cache)=ordinary_fixture(2);
+        let programme=ordinary_row(&groups[0].tracks[0].bound,"2008",OrdinaryYearKind::DistributorCohort,&cache);
+        let commercial=ordinary_row(&groups[0].tracks[0].bound,"2011",OrdinaryYearKind::PublicCommercial,&cache);
+        let foreign=ordinary_row(&groups[0].tracks[1].bound,"2011",OrdinaryYearKind::PublicCommercial,&cache);
+        let diagnostics=[ordinary_diagnostic(vec![programme]),json!({"stage":"album_first_public_release_context",
+            "evidence":{"contexts":[{"yearBindings":[commercial.clone(),foreign]}]}})];
+        let mut scope=Scope::default();scope.add_ordinary_year_contexts(&groups,&request,&diagnostics,&cache);
+        assert_eq!(scope.public().len(),3,"credible date interpretations remain individually selectable, not cross-edition consensus");
+        let answer=|reference,interpretation|serde_json::from_value::<Recommendation>(json!({"discOrder":[],"trackGenres":[],
+            "trackYears":[{"track":0,"year":"2011","interpretation":interpretation,"ref":reference,"basis":"Dated label commercial report; related programme remains alternative"}]})).unwrap();
+        assert_eq!(scope.validate(&answer(json!(1),"commercial-release"),Some("Sessions"),&groups)[&(0,Field::Year)].value.as_deref(),Some("2011"));
+        for(reference,interpretation,reason)in [(json!(2),"commercial-release","wrong_track_reference"),
+            (Value::Null,"commercial-release","missing_reference"),(json!(1),"program","unsupported_date_interpretation")] {
+            assert_eq!(scope.validate(&answer(reference,interpretation),Some("Sessions"),&groups)[&(0,Field::Year)].receipt["reason"],reason);
+        }
+        let mut stronger=Scope::default();stronger.slots.insert((0,Field::Year),(&groups[0].tracks[0].bound,Vec::new()));
+        stronger.references.push(Reference{track:0,field:Field::Year,bound:&groups[0].tracks[0].bound,
+            values:vec!["2014".into()],interpretations:&["documented-circulation"],source:json!({"kind":"existing-public-year"})});
+        stronger.add_ordinary_year_contexts(&groups,&request,&diagnostics,&cache);
+        assert_eq!(stronger.public().iter().filter(|row|row["track"]==0).count(),1,"an existing typed public-year scope retains precedence");
+        assert_eq!(stronger.public()[0]["values"],json!(["2014"]));
+        let mut missing=commercial;missing.as_object_mut().unwrap().remove("nativeYearReceipt");
+        let mut held=Scope::default();held.add_ordinary_year_contexts(&groups,&request,&[json!({"stage":"album_first_public_release_context",
+            "evidence":{"contexts":[{"yearBindings":[missing]}]}})],&cache);
+        assert!(held.requires_reference(0,Field::Year));assert!(held.public().is_empty());
+    }
+
+    #[test]
+    fn ordinary_year_reference_budget_keeps_all_holds_and_never_orphans_task_ids() {
+        let(groups,request,cache)=ordinary_fixture(60);
+        let mut rows=Vec::new();
+        for round in 0..5 {
+            for track in &groups[0].tracks {
+                rows.push(ordinary_row(&track.bound,&(2000+round).to_string(),OrdinaryYearKind::RecordingProgram,&cache));
+            }
+        }
+        let mut scope=Scope::default();scope.add_ordinary_year_contexts(&groups,&request,&[ordinary_diagnostic(rows)],&cache);
+        let public=scope.public();assert_eq!(public.len(),240);
+        let mut tasks=(0..60).map(|track|json!({"track":track,"field":"year"})).collect::<Vec<_>>();scope.mark_tasks(&mut tasks);
+        for task in tasks {
+            assert_eq!(task["referenceRequired"],true);
+            for reference in task["refs"].as_array().unwrap() {
+                let row=&public[reference.as_u64().unwrap()as usize];assert_eq!(row["track"],task["track"]);
+            }
+        }
+    }
+
+    fn wynn_fixture() -> Value {
+        serde_json::from_str(include_str!("../../../test/fixtures/tauri/album-context/wynn-reference-binding.json")).unwrap()
+    }
+
+    async fn wynn_groups() -> (PathBuf, Vec<Group>) {
+        let root = crate::commands::auto_tag::tests::temp_root();
+        let album = root.join("Synthetic Quartet/Reference Binding");
+        let queue = WriteQueue::default();
+        for track in 0..19 {
+            super::super::paired_tests::make_track(&queue, &album, &format!("{track:02} Song"),
+                "Reference Binding", "Synthetic Quartet", 1, false).await;
+        }
+        let (groups, _) = inventory(&album, &queue).unwrap();
+        (root, groups)
+    }
+
+    fn wynn_scope<'a>(groups: &'a [Group], fixture: &Value) -> Scope<'a> {
+        let tracks: Vec<_> = groups.iter().flat_map(|group| &group.tracks).collect();
+        let mut scope = Scope::default();
+        for row in fixture["references"].as_array().unwrap() {
+            let track = row["track"].as_u64().unwrap() as usize;
+            let field: Field = serde_json::from_value(row["field"].clone()).unwrap();
+            let interpretations: &'static [&'static str] = match row["interpretations"].as_array() {
+                Some(rows) if rows.len() == 2 => &["program", "recording-first-release"],
+                Some(rows) if rows[0] == "program" => &["program"],
+                Some(_) => &["recording-first-release"],
+                None => &[],
+            };
+            scope.slots.insert((track, field), (&tracks[track].bound, Vec::new()));
+            scope.references.push(Reference { track, field, bound: &tracks[track].bound,
+                values: serde_json::from_value(row["values"].clone()).unwrap(),
+                interpretations, source: row["source"].clone() });
+        }
+        scope
+    }
+
+    #[tokio::test]
+    async fn wynn_reference_retained_foreign_ids_still_hold_sixteen_years() {
+        let (_, groups) = wynn_groups().await;
+        let fixture = wynn_fixture();
+        let scope = wynn_scope(&groups, &fixture);
+        assert_eq!(json!(scope.public()), fixture["references"], "global identities and occurrence order stay unchanged");
+        let response: Recommendation = serde_json::from_value(fixture["response"].clone()).unwrap();
+        let decisions = scope.validate(&response, Some("Reference Binding"), &groups);
+        for (field, reason, count) in [(Field::Year, "wrong_track_reference", 16),
+            (Field::Year, "accepted", 3), (Field::Genre, "accepted", 19)] {
+            assert_eq!(decisions.iter().filter(|((_, f), d)| *f == field && d.receipt["reason"] == reason).count(), count);
+        }
+        assert_eq!(decisions[&(1, Field::Year)].receipt["ref"], 3);
+        assert_eq!(decisions[&(2, Field::Year)].receipt["ref"], 5);
+        assert_eq!(decisions[&(1, Field::Year)].value, None, "never retarget an invalid model reference");
+    }
+
+    #[tokio::test]
+    async fn wynn_reference_year_tasks_expose_opaque_global_ids_for_their_own_field() {
+        let (_, groups) = wynn_groups().await;
+        let fixture = wynn_fixture();
+        let scope = wynn_scope(&groups, &fixture);
+        let original = scope.public();
+        let mut tasks = fixture["tasks"].as_array().unwrap().clone();
+        scope.mark_tasks(&mut tasks);
+        for task in &tasks {
+            let track = task["track"].as_u64().unwrap() as usize;
+            let field: Field = serde_json::from_value(task["field"].clone()).unwrap();
+            if field == Field::Year && scope.requires_reference(track, field) {
+                let expected: Vec<_> = original.iter().filter(|row| row["track"] == track && row["field"] == "year")
+                    .map(|row| row["ref"].clone()).collect();
+                assert_eq!(task["refs"], json!(expected), "year task {track} must expose its exact eligible global IDs");
+            } else {
+                assert!(task.get("refs").is_none(), "genre and unscoped tasks keep their existing packet contract");
+            }
+        }
+        for (track, expected) in [(1, json!([33])), (2, json!([3])), (18, json!([31]))] {
+            assert_eq!(tasks.iter().find(|row| row["track"] == track && row["field"] == "year").unwrap()["refs"], expected);
+        }
+        assert_eq!(scope.public(), original, "projecting task IDs cannot reorder or duplicate source references");
+        let before = json!(fixture["tasks"]).to_string().len();
+        assert_eq!(json!(tasks).to_string().len() - before, 223, "year-only projection preserves the captured packet's narrow budget");
+    }
+
+    #[tokio::test]
+    async fn wynn_reference_projection_refreshes_growth_empty_and_removed_scopes() {
+        let (_, groups) = wynn_groups().await;
+        let bound = &groups[0].tracks[0].bound;
+        let mut scope = Scope::default();
+        for field in [Field::Year, Field::Genre] { scope.slots.insert((8, field), (bound, Vec::new())); }
+        scope.slots.insert((42, Field::Year), (bound, Vec::new()));
+        scope.references.push(Reference { track: 8, field: Field::Genre, bound,
+            values: vec!["Jazz".into()], interpretations: &[], source: json!({"kind":"arrangement"}) });
+        let mut tasks = vec![json!({"track":8,"field":"year"}), json!({"track":8,"field":"genre"}),
+            json!({"track":42,"field":"year"}), json!({"track":99,"field":"year","referenceRequired":true,"refs":[0]})];
+        scope.mark_tasks(&mut tasks);
+        assert_eq!(tasks[0]["refs"], json!([]), "required does not mean a same-field source was found");
+        assert_eq!(tasks[2]["refs"], json!([]));
+        assert!(tasks[1].get("refs").is_none());
+        assert!(tasks[3].get("refs").is_none() && tasks[3].get("referenceRequired").is_none());
+        for track in [42, 8, 42] {
+            scope.references.push(Reference { track, field:Field::Year, bound, values:vec!["2010".into()],
+                interpretations:&["program"], source:json!({"kind":"recording-program"}) });
+        }
+        scope.mark_tasks(&mut tasks);
+        assert_eq!(tasks[0]["refs"], json!([2]), "global IDs need not be contiguous or equal the track index");
+        assert_eq!(tasks[2]["refs"], json!([1,3]), "keep every eligible occurrence in its original order");
+        scope.slots.remove(&(8, Field::Year));
+        scope.mark_tasks(&mut tasks);
+        assert!(tasks[0].get("refs").is_none() && tasks[0].get("referenceRequired").is_none());
+        assert_eq!(tasks[1]["referenceRequired"], true);
+    }
+
+    #[tokio::test]
+    async fn wynn_reference_validation_keeps_same_year_foreign_and_invalid_sources_held() {
+        let (_, groups) = wynn_groups().await;
+        let fixture = wynn_fixture();
+        let mut scope = wynn_scope(&groups, &fixture);
+        let year = |reference: Value, year: Value, interpretation: &str| json!({"track":0,"year":year,
+            "ref":reference,"interpretation":interpretation,"basis":"Retained compatible programme"});
+        let decision = |rows: Vec<Value>| {
+            let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":"2010",
+                "discOrder":[],"trackGenres":[],"trackYears":rows})).unwrap();
+            scope.validate(&response, Some("Reference Binding"), &groups).remove(&(0,Field::Year)).unwrap()
+        };
+        for (rows, expected) in [
+            (vec![year(json!(3),json!("2010"),"program")], "wrong_track_reference"),
+            (vec![year(json!(1),json!("2010"),"program")], "wrong_field_reference"),
+            (vec![year(json!(999),json!("2010"),"program")], "unknown_reference"),
+            (vec![year(json!(0),json!("2009"),"program")], "unsupported_value"),
+            (vec![year(json!(0),json!("2010"),"commercial-release")], "unsupported_date_interpretation"),
+            (vec![year(Value::Null,json!("2010"),"program")], "missing_reference"),
+            (vec![year(json!(0),Value::Null,"program")], "explicit_hold"),
+            (vec![year(json!(0),json!("2010"),"program");2], "duplicate_recommendation"),
+            (vec![], "omitted_recommendation"),
+        ] {
+            let result = decision(rows);
+            assert_eq!(result.receipt["reason"], expected);
+            assert!(result.value.is_none(), "shared year cannot bypass the per-track hold");
+        }
+        assert_eq!(decision(vec![year(json!(0),json!("2010"),"program")]).value.as_deref(), Some("2010"));
+        scope.references[0].bound = &groups[0].tracks[1].bound;
+        let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":null,
+            "discOrder":[],"trackGenres":[],"trackYears":[year(json!(0),json!("2010"),"program")]})).unwrap();
+        let result = scope.validate(&response, Some("Reference Binding"), &groups);
+        assert_eq!(result[&(0,Field::Year)].receipt["reason"], "wrong_track_reference", "same track number cannot override a different bound file");
+        scope.references[0].bound = &groups[0].tracks[0].bound;
+        let mut no_sources = scope.clone();
+        no_sources.references.clear();
+        let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":"2010",
+            "discOrder":[],"trackGenres":[],"trackYears":[year(Value::Null,json!("2010"),"program")]})).unwrap();
+        assert_eq!(no_sources.validate(&response, Some("Reference Binding"), &groups)[&(0,Field::Year)].receipt["reason"], "no_same_field_evidence");
+        scope.references[0].source["kind"] = json!("distributor-program");
+        std::fs::write(&groups[0].tracks[0].bound.path, b"changed source").unwrap();
+        let response: Recommendation = serde_json::from_value(json!({"candidate":null,"genre":null,"year":null,
+            "discOrder":[],"trackGenres":[],"trackYears":[year(json!(0),json!("2010"),"program")]})).unwrap();
+        let result = scope.validate(&response, Some("Reference Binding"), &groups);
+        assert_eq!(result[&(0,Field::Year)].receipt["reason"], "stale_source");
+    }
+
+    #[tokio::test]
+    async fn version_competition_existing_programme_genre_remains_equal_and_year_ids_are_preserved() {
+        let (_,groups)=wynn_groups().await;let bound=&groups[0].tracks[0].bound;let mut scope=Scope::default();
+        for (field,values,interpretations) in [(Field::Year,vec!["2009".to_owned()],&["program"][..]),(Field::Genre,vec!["Pop".to_owned()],&[][..])] {
+            scope.slots.insert((0,field),(bound,Vec::new()));
+            scope.references.push(Reference{track:0,field,bound,values,interpretations,source:json!({"kind":"recording-program"})});
+        }
+        let year=scope.public()[0].clone();
+        scope.add_version_genres(&[version_genre_context::Context{track:0,bound,values:vec!["Electronic".into()],source:json!({"kind":"version-genre","provider":"discogs","classificationScope":"homogeneous_same_remixer_programme_family_estimate_not_original_pressing"})}]);
+        let answer:Recommendation=serde_json::from_value(json!({"discOrder":[],"trackGenres":[{"track":0,"genre":"Electronic","ref":2}],"trackYears":[{"track":0,"year":"2009","interpretation":"program","basis":"Fictional programme for native reference protection","ref":0}]})).unwrap();
+        let decisions=scope.validate(&answer,Some("Reference Binding"),&groups);
+        assert!(decisions[&(0,Field::Genre)].value.is_none(),"a complete remix programme cannot erase an existing compatible publisher/programme classification conflict");
+        assert_eq!(scope.public()[0],year);assert_eq!(decisions[&(0,Field::Year)].value.as_deref(),Some("2009"));
+    }
+
 }

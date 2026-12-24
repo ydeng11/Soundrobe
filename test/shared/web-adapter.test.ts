@@ -3,11 +3,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 import {
   createWebDesktopApi,
-  listWebTasks,
   loadMonitoringReleaseEvidence,
   markMonitoringReleaseReviewed,
   retryMonitoringRelease,
-  uploadWebCover,
   type WebEventSource,
 } from "../../src/shared/web-adapter";
 
@@ -56,33 +54,6 @@ describe("web-adapter command transport", () => {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: "{}",
-      }),
-    );
-  });
-
-  it("lists web tasks through the typed browser transport", async () => {
-    const tasks = [{
-      taskId: "auto-tag-1-100",
-      status: "running" as const,
-      progress: 2,
-      total: 9,
-      message: "Looking up",
-      result: null,
-    }];
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(tasks), { status: 200 }),
-    );
-
-    await expect(listWebTasks({
-      fetch: fetchMock,
-      baseUrl: "https://soundrobe.test",
-    })).resolves.toEqual(tasks);
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://soundrobe.test/api/v1/tasks",
-      expect.objectContaining({
-        method: "GET",
-        credentials: "same-origin",
       }),
     );
   });
@@ -289,30 +260,6 @@ describe("web-adapter command transport", () => {
     );
 
     await expect(api.listLibraryRoots()).rejects.toThrow("authentication required");
-  });
-
-  it("uploads a browser-selected cover through the dedicated cover endpoint", async () => {
-    fetchMock.mockResolvedValue(
-      new Response(JSON.stringify("data:image/jpeg;base64,encoded"), { status: 200 }),
-    );
-    const file = new File(["cover"], "cover.png", { type: "image/png" });
-
-    await expect(
-      uploadWebCover("/libraries/music/Album", file, {
-        fetch: fetchMock,
-        baseUrl: "https://soundrobe.test",
-      }),
-    ).resolves.toBe("data:image/jpeg;base64,encoded");
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://soundrobe.test/api/v1/covers?albumPath=%2Flibraries%2Fmusic%2FAlbum",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "image/png" },
-        body: file,
-      }),
-    );
   });
 
   it("keeps the complete DesktopAPI method surface available", () => {

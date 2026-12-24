@@ -16,27 +16,31 @@ so small, focused changes with clear verification are especially helpful.
 
 ## Development setup
 
-Soundrobe is a Tauri 2 desktop application with a Rust backend and a
-React/TypeScript renderer.
+Soundrobe is a self-hosted web service: a Rust server and a React/TypeScript
+workspace, shipped as a container image. The Tauri desktop app it grew out of
+lives in `desktop/`, and its releases are paused.
 
 Prerequisites:
 
 - Node.js 22 (22.23.4 or newer), 24 (24.22.1 or newer) or 26 (26.12.1 or newer), and npm
 - A stable Rust toolchain (Rust 1.94 or newer)
-- Tauri 2 platform dependencies for your operating system
 - `just`
 
-Install dependencies and start the development app:
+Install dependencies and serve a copy of a library with live reload, keeping its
+settings and records apart from your own:
 
 ```bash
 just install
-just dev
+SOUNDROBE_DATA_DIR=/tmp/soundrobe-dev just dev "/path/to/a copy of a library"
 ```
 
-The maintained application lives at the repository root. Renderer code should use
-the shared `DesktopAPI` contract. Direct Tauri transport calls belong in the
-bridge modules under `src/shared/`; filesystem, HTTP, SQLite, secrets,
-and metadata I/O stay in the native Rust process.
+Then open `http://localhost:5173`. A library is read-only until you nominate it;
+see [Library write authority](web-service.md#library-write-authority).
+
+The service lives at the repository root, and nothing there may depend on
+`desktop/` or on Tauri. Workspace code should use the shared `DesktopAPI`
+contract, and calls to the server belong in `src/shared/web-adapter.ts`.
+Filesystem, HTTP, SQLite, secrets, and metadata I/O stay in the Rust server.
 
 ## Tests and quality checks
 
@@ -54,18 +58,27 @@ just test
 cd src-tauri && cargo clippy --all-targets -- -D warnings
 ```
 
-Credentialed or real-display checks are separate and should be run when the
-change affects those workflows:
+`just smoke-openrouter` needs a real API key and is separate. Run it when the
+change affects AI requests.
+
+### The desktop app
+
+The desktop app compiles `src-tauri/`, `src/shared/` and `src/state/`. After a
+change there, check that it still builds and passes its tests. This needs the
+Tauri 2 platform dependencies for your operating system:
 
 ```bash
-just smoke-openrouter
-just smoke-assistant
-just smoke-cover-picker
+just desktop-install
+just desktop-check
 ```
 
-Ordinary `just build` and `just dist` development builds do not create updater
+`just desktop-dev` starts it. When a change affects its AI assistant or its native
+file dialogs, also run `just smoke-assistant` or `just smoke-cover-picker`. On
+GitHub its checks run as **Desktop app** and do not block a pull request.
+
+Ordinary `just desktop-build` and `just desktop-dist` builds do not create updater
 artifacts and do not need updater signing credentials. The release workflow
-adds `src-tauri/tauri.updater.conf.json` and supplies the updater signing key
+adds `desktop/src-tauri/tauri.updater.conf.json` and supplies the updater signing key
 only in GitHub Actions. See [Updater releases](updater-releases.md) before
 changing updater configuration, artifact names, or release automation.
 

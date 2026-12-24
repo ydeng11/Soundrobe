@@ -193,29 +193,6 @@ function webRequestOptions(options: WebRequestOptions): {
   };
 }
 
-export function listWebTasks(options: WebRequestOptions = {}): Promise<WebTask[]> {
-  const { fetchImpl, baseUrl } = webRequestOptions(options);
-  return requestJson<WebTask[]>(fetchImpl, `${baseUrl}/api/v1/tasks`, {
-    method: "GET",
-    credentials: "same-origin",
-  });
-}
-
-export function uploadWebCover(
-  albumPath: string,
-  file: Blob,
-  options: WebRequestOptions = {},
-): Promise<string | null> {
-  const { fetchImpl, baseUrl } = webRequestOptions(options);
-  const query = new URLSearchParams({ albumPath });
-  return requestJson<string | null>(fetchImpl, `${baseUrl}/api/v1/covers?${query}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": file.type },
-    body: file,
-  });
-}
-
 /** Build the `DesktopAPI` facade backed by the headless HTTP service. */
 export function createWebDesktopApi(options: WebDesktopApiOptions = {}): DesktopAPI {
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -384,9 +361,9 @@ export function createWebDesktopApi(options: WebDesktopApiOptions = {}): Desktop
  *
  * These channels are served by the self-hosted server process, which owns the
  * schedule and the run history. The desktop composition runs its own
- * interactive auto-tag flow and has no scheduler, so — like `listWebTasks` —
- * these helpers live in the web adapter rather than the shared `DesktopAPI`
- * contract, and the views receive them as injected functions.
+ * interactive auto-tag flow and has no scheduler, so these helpers live in the
+ * web adapter rather than the shared `DesktopAPI` contract, and the views
+ * receive them as injected functions.
  * ------------------------------------------------------------------------- */
 
 /** What the operator can configure about background tagging. */

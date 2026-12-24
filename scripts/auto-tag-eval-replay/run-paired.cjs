@@ -20,7 +20,7 @@ const toolEnv = () => Object.fromEntries(['PATH', 'HOME', 'TMPDIR'].filter(k => 
 const exec = (tool, args, options = {}) => execFileSync(tool, args, { cwd: root, env: toolEnv(), encoding: 'utf8', ...options });
 const auditFile = path.join(__dirname, 'audit-paired.py');
 const sourceFiles = () => exec('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'src-tauri/src',
-  'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/build.rs', 'data']).trim().split('\n');
+  'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'data']).trim().split('\n');
 const locksFor = files => Object.fromEntries(files.map(file => [file, hash(file)]));
 function verify(locks) {
   for (const [file, expected] of Object.entries(locks)) if (hash(file) !== expected) throw Error(`Changed input: ${file}`);

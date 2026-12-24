@@ -1,6 +1,10 @@
 # Updater releases
 
-Soundrobe uses the native Tauri updater behind its own Rust commands and the
+This page is about the desktop app in `desktop/`, whose releases are paused. The
+web service is released as a container image; see
+[Web service](web-service.md#updates-and-checks).
+
+The desktop app uses the native Tauri updater behind its own Rust commands and the
 renderer-neutral `DesktopAPI`. Packaged production builds check this endpoint:
 
 `https://github.com/ydeng11/Soundrobe/releases/latest/download/latest.json`
@@ -24,7 +28,7 @@ a key-transition release is shipped first.
 ## Signing-key custody
 
 Tauri update signatures are mandatory. The public key is embedded in
-`src-tauri/tauri.conf.json`; it is safe to publish. The corresponding private
+`desktop/src-tauri/tauri.conf.json`; it is safe to publish. The corresponding private
 key must remain private and stable for the lifetime of installations that
 trust this public key.
 
@@ -43,15 +47,25 @@ trust this public key.
 
 ## Release flow
 
-The existing Release workflow keeps all three triggers:
+Desktop releases are paused. The Desktop release workflow never runs by itself.
+It has two triggers:
 
-- a pushed `v*.*.*` tag;
-- the nightly schedule, when the synchronized app version is unpublished;
-- manual `workflow_dispatch`.
+- a pushed `desktop-v*.*.*` tag;
+- a manual `workflow_dispatch`, which publishes the current desktop version if
+  it has no release yet.
 
-Before release, synchronize the version in `package.json`,
-`src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`, then finalize the
-changelog. A pushed tag must exactly equal `v<version>`.
+The repository's **Protect release tags** rule covers `v*.*.*` tags only. Before
+the next desktop release, add `desktop-v*.*.*` to it, so that its tag cannot be
+moved or deleted either.
+
+A `v*.*.*` tag releases the web service image and does not touch the desktop
+app. The service must not get a GitHub release that is marked as the latest:
+installed desktop apps read `latest.json` from whichever release is.
+
+Before release, synchronize the version in `desktop/package.json`,
+`desktop/src-tauri/tauri.conf.json`, and `desktop/src-tauri/Cargo.toml`, then finalize the
+changelog under a `## [Desktop X.Y.Z] - YYYY-MM-DD` heading. A pushed tag must
+exactly equal `desktop-v<version>`.
 
 The matrix retains the packaged-app smoke tests and builds:
 
@@ -59,7 +73,7 @@ The matrix retains the packaged-app smoke tests and builds:
 - Windows x64 NSIS installers;
 - Linux x64 and ARM64 AppImage and deb packages.
 
-Only the workflow adds `src-tauri/tauri.updater.conf.json`, which enables
+Only the workflow adds `desktop/src-tauri/tauri.updater.conf.json`, which enables
 `createUpdaterArtifacts`. It supplies `TAURI_SIGNING_PRIVATE_KEY` to the Tauri
 build and renames each updater bundle together with its `.sig` file. macOS is
 explicitly ad-hoc signed with `APPLE_SIGNING_IDENTITY=-`; this is code signing,
@@ -67,7 +81,7 @@ not Developer ID signing or notarization, so the README Gatekeeper warning
 still applies.
 
 After all matrix artifacts are downloaded, the workflow runs
-`scripts/generate-updater-manifest.mjs` once. The generator rejects missing or
+`desktop/scripts/generate-updater-manifest.mjs` once. The generator rejects missing or
 duplicate artifacts/signatures, rejects non-stable release tags, copies the
 matching version section from `docs/CHANGELOG.md` into the in-app prompt as
 plain text, and creates seven installer-aware entries:
@@ -87,7 +101,7 @@ green. Download the published assets into a new temporary directory and
 verify the public release surface:
 
 ```bash
-release_tag=vX.Y.Z
+release_tag=desktop-vX.Y.Z
 verification_dir="$(mktemp -d)"
 gh release download "$release_tag" \
   --repo ydeng11/Soundrobe \
