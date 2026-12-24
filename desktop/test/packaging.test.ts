@@ -241,7 +241,7 @@ describe("desktop app packaging", () => {
   it("runs test-only embedded WebdriverIO coverage on every desktop platform", () => {
     const { scripts } = readPackageJson();
     const workflow = readFileSync(
-      resolve(__dirname, "../../.github/workflows/tests.yml"),
+      resolve(__dirname, "../../.github/workflows/desktop.yml"),
       "utf8",
     );
     const wdioConfig = readFileSync(resolve(__dirname, "../wdio.conf.ts"), "utf8");
@@ -279,6 +279,38 @@ describe("desktop app packaging", () => {
     expect(workflow).not.toContain("Smoke Linux AppImage bundle");
     expect(workflow).not.toContain("Smoke Linux deb installer");
   });
+  it("is checked whenever the code it takes from the service changes", () => {
+    // Nobody working on the service builds the desktop app, so this run is what
+    // tells them that they broke it.
+    const workflow: ReleaseWorkflow = parse(
+      readFileSync(resolve(__dirname, "../../.github/workflows/desktop.yml"), "utf8"),
+    );
+    const paths = workflow.on.pull_request?.paths;
+
+    expect(workflow.on.push?.paths).toEqual(paths);
+    expect(paths).toEqual(
+      expect.arrayContaining(["desktop/**", "src-tauri/**", "src/shared/**", "src/state/**"]),
+    );
+    const { steps } = workflow.jobs.checks;
+    const ready = steps.findIndex((step) => step.id === "install");
+    for (const [name, command] of [
+      ["Run renderer tests", "npm test"],
+      ["Run type tests", "npm run typecheck"],
+      ["Run Rust tests", "npm run test:rust"],
+      [
+        "Run Rust linter",
+        "cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings",
+      ],
+    ]) {
+      const check = namedStep(workflow, "checks", name);
+      expect(check.run).toBe(command);
+      // One run must show every failure, so no check waits for an earlier one.
+      expect(steps.indexOf(check), name).toBeGreaterThan(ready);
+      expect(check.if, name).toContain("!cancelled()");
+      expect(check.if, name).toContain("steps.install.outcome");
+    }
+  });
+
 
   it("wires auto-tag review state and commands into the desktop runtime", () => {
     const desktop = readFileSync(

@@ -233,11 +233,7 @@ describe("package scripts", () => {
     expect(readRecipe("desktop-check")).toMatch(/^desktop-check: desktop-typecheck desktop-test$/m);
   });
 
-  it("gates the service and the desktop crate, each on its own", () => {
-    // Testing one crate runs none of the other's tests: when the service was
-    // built only on request, 466 of its tests lived outside every check. A
-    // guardrail is only real if both run and report independently, because a
-    // suite that is skipped when its sibling fails cannot fail loudly.
+  it("gates the service on its Rust suite and the offline tagging run", () => {
     const { scripts } = readPackageJson();
     const workflow = readFileSync(
       resolve(__dirname, "../.github/workflows/tests.yml"),
@@ -256,11 +252,9 @@ describe("package scripts", () => {
       expect(desktopTests).toContain(`${suite} || status=1`);
     }
 
-    // CI reports each crate as its own leg, and runs the one check that
-    // follows a provider answer through a real write into the run ledger.
-    expect(workflow).toContain("fail-fast: false");
-    expect(workflow).toContain("manifest: src-tauri/Cargo.toml");
-    expect(workflow).toContain("manifest: desktop/src-tauri/Cargo.toml");
+    // The smoke is the one check that follows a provider answer through a real
+    // write into the run ledger, and it is ignored unless a step asks for it.
+    expect(workflow).toContain("--manifest-path src-tauri/Cargo.toml");
     expect(workflow).toContain("server::tests::background_smoke");
     expect(workflow).toContain("--ignored --nocapture");
     // Synthetic-media controls need both an encoder and an independent decoder.
@@ -282,22 +276,19 @@ describe("package scripts", () => {
     );
   });
 
-  it("lints both crates on Linux and the service's macOS-only code on macOS", () => {
-    // Clippy sees only what the crate and the platform compile. The desktop
-    // lint covers neither the server runtime nor its macOS-only supervisor.
+  it("lints the service on Linux and its macOS-only code on macOS", () => {
+    // Clippy sees only what the platform compiles, and the service's process
+    // supervisor compiles only on macOS.
     const workflow = readTestsWorkflow();
-    const serverLint =
-      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings";
+    const lint = "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings";
 
-    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(serverLint);
-    expect(namedStep(workflow, "lint", "Run Rust linter (desktop)").run).toBe(
-      "cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings",
-    );
-    const macLint = namedStep(workflow, "desktop", "Run Rust linter (service, macOS)");
-    expect(macLint.run).toContain(serverLint);
-    // Only the ARM leg: the Intel leg already decides how long the run takes.
-    expect(macLint.if).toContain("matrix.os == 'macos-latest'");
+    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(lint);
+    expect(namedStep(workflow, "lint-macos", "Run Rust linter").run).toContain(lint);
+    // GitHub had no ARM runner for a third of the runs in December 2026, and a
+    // required job that never starts fails the whole run.
+    expect(workflow.jobs["lint-macos"]["runs-on"]).toBe("macos-15-intel");
   });
+
 
   it("runs each CI check even when an earlier one failed", () => {
     // A step without a condition is skipped after a failure. Each check waits
@@ -305,10 +296,8 @@ describe("package scripts", () => {
     const workflow = readTestsWorkflow();
     const checks: Array<[job: string, after: string, steps: string[]]> = [
       ["unit", "install", ["Run unit tests", "Run type tests", "Build renderer"]],
-      ["unit", "install-desktop", ["Run desktop renderer tests", "Run desktop type tests"]],
-      ["lint", "install", ["Run Rust linter", "Run Rust linter (desktop)", "Run TypeScript checks"]],
+      ["lint", "install", ["Run Rust linter", "Run TypeScript checks"]],
       ["rust-tests", "tests", ["Run the offline background-tagging smoke"]],
-      ["desktop", "install", ["Run Rust linter (service, macOS)"]],
     ];
     for (const [job, after, names] of checks) {
       const { steps } = workflow.jobs[job];
@@ -330,8 +319,8 @@ describe("package scripts", () => {
     const script = namedStep(workflow, "required", "Confirm all tests passed").run!;
     const passed = {
       UNIT_RESULT: "success",
-      DESKTOP_RESULT: "success",
       LINT_RESULT: "success",
+      LINT_MACOS_RESULT: "success",
       RUST_TESTS_RESULT: "success",
     };
     const jobs = (...entries: object[]) => ({
@@ -339,15 +328,15 @@ describe("package scripts", () => {
     });
     const lint = { name: "Lint", conclusion: "success", runner_id: 7, steps: [] };
     // As GitHub reported it for run 51237804513.
-    const unstarted = { name: "Desktop (macOS ARM)", conclusion: "cancelled", runner_id: 0, steps: [] };
-    const interrupted = { ...unstarted, name: "Desktop (Linux)", runner_id: 8 };
+    const unstarted = { name: "Lint (macOS)", conclusion: "cancelled", runner_id: 0, steps: [] };
+    const interrupted = { ...unstarted, name: "Rust tests", runner_id: 8 };
     const broken = {
-      name: "Desktop (Windows)",
+      name: "Unit checks",
       conclusion: "failure",
       runner_id: 9,
       steps: [
         { name: "Install app dependencies", conclusion: "success" },
-        { name: "Run desktop tests", conclusion: "failure" },
+        { name: "Run unit tests", conclusion: "failure" },
       ],
     };
     const itself = { name: "Required tests", conclusion: null, runner_id: 10, steps: [] };
@@ -362,22 +351,22 @@ describe("package scripts", () => {
 
     const mixed = runShell(script, jobs(lint, unstarted, interrupted, broken, itself), {
       ...passed,
-      DESKTOP_RESULT: "failure",
+      UNIT_RESULT: "failure",
     });
     expect(mixed.status).not.toBe(0);
     expect(mixed.output).toContain("Lint: success");
-    expect(mixed.output).toMatch(/Desktop \(macOS ARM\): never started.*no runner/);
-    expect(mixed.output).toMatch(/Desktop \(Linux\): cancelled$/m);
-    expect(mixed.output).toMatch(/Desktop \(Windows\): failure in "Run desktop tests"/);
+    expect(mixed.output).toMatch(/Lint \(macOS\): never started.*no runner/);
+    expect(mixed.output).toMatch(/Rust tests: cancelled$/m);
+    expect(mixed.output).toMatch(/Unit checks: failure in "Run unit tests"/);
     expect(mixed.output).not.toContain("Required tests:");
 
     // The list only explains the verdict: losing it must not change the verdict.
     const unlisted = { gh: "echo unavailable >&2; exit 1" };
     expect(runShell(script, unlisted, passed).status).toBe(0);
-    const blind = runShell(script, unlisted, { ...passed, DESKTOP_RESULT: "cancelled" });
+    const blind = runShell(script, unlisted, { ...passed, LINT_MACOS_RESULT: "cancelled" });
     expect(blind.status).not.toBe(0);
     expect(blind.output).toContain("Could not list the jobs");
-    expect(blind.output).toContain("desktop: cancelled");
+    expect(blind.output).toContain("lint-macos: cancelled");
   });
 
   it("loads the local dotenv file for the credentialed OpenRouter release gate", () => {
@@ -422,24 +411,21 @@ describe("package scripts", () => {
     expect(envExample).not.toMatch(/^AUTO_TAG_ACOUSTID_ENABLED=false$/m);
   });
 
-  it("keeps pull request status checks limited to tests", () => {
-    const workflow = readFileSync(
-      resolve(__dirname, "../.github/workflows/tests.yml"),
-      "utf8",
-    );
+  it("requires every check of the service, and none of the desktop app", () => {
+    // The branch rule on main asks for "Required tests" alone, so a job that it
+    // does not wait for can fail unseen. The desktop app's releases are paused:
+    // it has its own workflow, which must not hold up a change to the service.
+    const source = readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8");
+    const { required, ...checks } = readTestsWorkflow().jobs;
 
-    expect(workflow).toMatch(/^name: Tests$/m);
-    expect(workflow).toContain("macOS ARM");
-    expect(workflow).toContain("macos-latest");
-    expect(workflow).toContain("windows-latest");
-    expect(workflow).toContain("ubuntu-22.04");
-    expect(workflow).toContain("run: npm test\n");
-    expect(workflow).toContain("run: npm run typecheck\n");
-    expect(workflow).toContain("npm run test:e2e");
-    expect(workflow).toContain("name: Required tests");
-    expect(workflow).not.toContain("npm run dist:");
-    expect(workflow).not.toContain("createCommitStatus");
+    expect(required.name).toBe("Required tests");
+    expect([...required.needs!].sort()).toEqual(Object.keys(checks).sort());
+    expect(source).not.toMatch(/desktop\/|webkit2gtk|appindicator/);
+    expect(source).toContain("run: npm test\n");
+    expect(source).toContain("run: npm run typecheck\n");
+    expect(source).not.toContain("createCommitStatus");
   });
+
 
   // The web service and the desktop app are versioned apart. Before, a nightly
   // run published desktop bundles whenever the version on main was new, and a

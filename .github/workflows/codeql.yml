@@ -26,8 +26,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # CodeQL does not support Rust; the Tauri backend is covered by
-          # clippy -D warnings in the Tests workflow.
+          # CodeQL does not support Rust; both crates are covered by clippy
+          # -D warnings, in the Tests and Desktop app workflows.
           - language: javascript-typescript
             build-mode: none
     steps:

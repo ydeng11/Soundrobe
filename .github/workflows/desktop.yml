@@ -1,0 +1,116 @@
+name: Desktop app
+
+# The desktop app's releases are paused. These checks keep it building and
+# working while the web service changes the code they share, and show on the
+# pull request without blocking it: "Required tests" (tests.yml) is the service.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "desktop/**"
+      # What the app takes from the service: its Rust crate and the data files
+      # compiled into it, the shared TypeScript, and React, Vite and Vitest.
+      - "src-tauri/**"
+      - "data/**"
+      - "src/shared/**"
+      - "src/state/**"
+      - "src/*.d.ts"
+      - "test/helpers/**"
+      - "test/fixtures/tauri/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "clippy.toml"
+      - ".github/workflows/desktop.yml"
+      # Read by desktop/test/packaging.test.ts.
+      - ".github/workflows/desktop-release.yml"
+      - "Justfile"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Desktop unit, type, and lint checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg flac libchromaprint-tools
+      - name: Install app dependencies
+        run: npm ci
+      # The desktop app uses React, Vite and Vitest from the root install.
+      - name: Install desktop dependencies
+        id: install
+        run: npm ci
+        working-directory: desktop
+      # One run must show every failure, so no check waits for an earlier one.
+      - name: Run renderer tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+        working-directory: desktop
+      - name: Run type tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+        working-directory: desktop
+      - name: Run Rust tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:rust
+        working-directory: desktop
+      - name: Run Rust linter
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  native:
+    name: Desktop (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS ARM
+            os: macos-latest
+          - platform: macOS Intel
+            os: macos-15-intel
+          - platform: Windows
+            os: windows-latest
+          - platform: Linux
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux display dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
+      - name: Install app dependencies
+        run: npm ci
+      # The desktop app uses React, Vite and Vitest from the root install.
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
+      - name: Run desktop tests
+        if: runner.os != 'Linux'
+        run: npm run test:e2e
+        working-directory: desktop
+      - name: Run desktop tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run npm run test:e2e
+        working-directory: desktop

@@ -17,14 +17,17 @@ interface WorkflowStep {
 
 export interface ReleaseWorkflow {
   on: {
-    push?: { tags?: string[] };
+    push?: { tags?: string[]; paths?: string[] };
+    pull_request?: { paths?: string[] };
     schedule?: unknown;
     workflow_dispatch?: unknown;
   };
   jobs: Record<
     string,
     {
+      name?: string;
       if?: string;
+      needs?: string[];
       "runs-on"?: string;
       permissions?: Record<string, string>;
       steps: WorkflowStep[];
