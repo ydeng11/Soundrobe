@@ -253,9 +253,12 @@ for this fixed-shell app; below-fold content requires viewport enlargement.
 
 ## 11. Soundrobe implementation status (verified 2026-09-18)
 
-The browser runtime now mounts its own application (`src/web/`), selected in
-`src/main.tsx` by `isWebRuntime()`. It shares the Rust backend, the
-`DesktopAPI` contract and the state helpers, but no desktop layout.
+The browser workspace is its own application (`src/web/`), started by
+`src/web/main.tsx`. Since 2026-12-24 the desktop app is a separate one in
+`desktop/`; the two share the Rust crate, the `DesktopAPI` contract and a few
+helpers in `src/shared/` and `src/state/`, but no layout. Paths such as
+`src/App.tsx`, `src/main.tsx` and `src/components/` in the older sections below
+are from before that move.
 
 | File | Role |
 | --- | --- |
@@ -366,9 +369,8 @@ per-file scoping end to end through the new UI.
    to that track). Soundrobe keeps that single-select behaviour and adds
    Ctrl-click and Shift-click range selection because its batch editor needs
    a way to reach several tracks.
-4. **The standalone `App.tsx` still contains its web branches**, which are now
-   unreachable because `main.tsx` routes the browser runtime to `WebApp`.
-   Removing them is the remaining refactor.
+4. Resolved 2026-12-24: the desktop app's `App.tsx` no longer contains the
+   unreachable web branches it had when this list was written.
 5. **Six pre-existing test failures**, caused by an incorrect merge. Not
    regressions from this work; see section 14.
 6. The tag-source search and candidate states are unverified.
@@ -497,7 +499,8 @@ Verified in a browser against the rebuilt service, not by unit test alone:
 
 ### Duplicate web UI: which one is live
 
-There are two browser compositions in the tree, and they must not be averaged:
+There is one since 2026-12-24: `src/web/`. When this section was written there
+were two in the tree, and they were not to be averaged:
 
 1. `src/components/WebServiceShell.tsx` (+ `WebSettingsPage`,
    `WebWorkspaceSettingsDrawer`, `WebTaggingDebugPortal`), rendered from the web
@@ -509,8 +512,8 @@ There are two browser compositions in the tree, and they must not be averaged:
 New surfaces therefore went into `src/web/`, and the functionality that existed
 only in the dead `WebWorkspaceSettingsDrawer` (details toggle, visible columns)
 and `WebSettingsPage` (lyrics URL, assistant autonomy, debug mode, runtime info)
-was carried over rather than lost. Removing the dead branch and its four
-components remains the outstanding refactor (section 11, known gap 4).
+was carried over rather than lost. The dead branch and its components have since
+been removed.
 
 One test encoded the older scope — `WebTaggingParity` asserted that no
 `Settings` destination existed. That assertion is now inverted to require

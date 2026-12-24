@@ -1,9 +1,10 @@
 # Soundrobe web service
 
-The web runtime uses the same React interface and Rust metadata pipeline as
-the desktop app. It is a single-user, single-process service for a trusted
-operator behind an HTTPS reverse proxy. The service has no built-in login;
-protect access at the network or reverse-proxy boundary.
+Soundrobe runs as a container: a Rust server that reads and writes the music
+files, and a browser workspace that it serves. It is a single-user,
+single-process service for a trusted operator behind an HTTPS reverse proxy.
+The service has no built-in login; protect access at the network or
+reverse-proxy boundary.
 
 ## Local container
 
@@ -13,8 +14,12 @@ Build the image:
 docker build -t soundrobe:local .
 ```
 
-Copy `.env.web.example` to `.env.web`, set the public URL and at least one
-library bind path, then validate and start the Compose stack:
+Copy `.env.web.example` to `.env.web`. Set `SOUNDROBE_IMAGE` to
+`soundrobe:local`, the public URL, at least one library bind path, and
+`SOUNDROBE_UID` and `SOUNDROBE_GID` to the account that owns the library. Create
+the `SOUNDROBE_CONFIG_DIR` folder as that account too: Docker would create it as
+root, and the service could not write to it. Then validate and start the Compose
+stack:
 
 ```sh
 docker compose --env-file .env.web -f docker-compose.yml config --quiet
@@ -80,24 +85,30 @@ inside it or around it (see [Staging area](#staging-area)).
 
 Either recipe builds the web assets and starts on port 8080. Open either
 `http://127.0.0.1:8080` or `http://localhost:8080`; both loopback addresses are
-accepted for local browser requests. By default it uses the standalone app's
-`~/.soundrobe/` data directory, so the browser service uses the same local
-settings and provider configuration during development. Set `SOUNDROBE_DATA_DIR`
-to an isolated directory when testing configuration changes. You can also override
+accepted for local browser requests. By default it uses the `~/.soundrobe/` data
+directory, which the desktop app uses too, so both share settings and provider
+configuration. Set `SOUNDROBE_DATA_DIR` to an isolated directory when testing
+configuration changes. You can also override
 `SOUNDROBE_LISTEN_ADDR`, `SOUNDROBE_PUBLIC_URL`, or
 `SOUNDROBE_ADDITIONAL_ORIGINS` when needed. Stop it with `Ctrl-C`. Do not use
 this local HTTP setup as an Internet deployment; use the container setup with
 an HTTPS reverse proxy instead.
 
+To work on the browser workspace itself, `just dev "/path/to/My Library"` serves
+one library at `http://localhost:5173` and shows changes to `src/` at once. It
+starts the same server as `just web-library` and follows the same settings.
+
 ## Updates and checks
 
-The repository publishes `ghcr.io/ydeng11/soundrobe:<version>` and `:latest`
-for version tags after an amd64 container smoke test. Manual workflow runs may
+No image is published yet. From the first release on, the repository publishes
+`ghcr.io/ydeng11/soundrobe:<version>` and `:latest` for version tags after an
+amd64 container smoke test. Manual workflow runs may
 provide an explicit version and always include a commit-SHA tag. Publication
 proves the image build and CI smoke test only; it does not verify a particular
 NAS, reverse proxy, DNS, or HTTPS deployment.
 
-Pull the desired image tag and recreate the service, preserving `/config` and
+To update, pull the desired image tag, or build `soundrobe:local` again, and
+recreate the service, preserving `/config` and
 the library mounts:
 
 ```sh
@@ -544,14 +555,13 @@ review list deliberately leaves out, because a failed release is a problem to
 retry rather than a tagging decision for a person.
 
 Three tools act on whichever album is open, and all of them write through the
-same Rust writer as the rest of the app. They are the desktop app's own tools,
-not a reduced version:
+same Rust writer as the rest of the app:
 
 | Tool | Scope | What it does | What it will not do |
 | --- | --- | --- | --- |
 | Search | The open album | Narrows a query by artist, album, year, country, format, catalog number and barcode; filters, sorts and pages the results; loads per-release track counts on request; then maps each local file to a provider track, including its track total. | Write before the mapping step is confirmed, or write a file left unmapped. |
-| Number | Every track in the open album | Writes sequential track numbers and a track total using the desktop's eight ordering rules. | Touch files outside the album. |
-| Convert | The selection, or the whole album when nothing is selected | Rewrites tags from file names, one tag from another, or file names from tags, using the desktop's presets. | Run a pattern whose result equals the value already stored, or rename onto a file that already exists. |
+| Number | Every track in the open album | Writes sequential track numbers and a track total using one of eight ordering rules. | Touch files outside the album. |
+| Convert | The selection, or the whole album when nothing is selected | Rewrites tags from file names, one tag from another, or file names from tags, using presets. | Run a pattern whose result equals the value already stored, or rename onto a file that already exists. |
 
 Two details are worth knowing because they are the difference between a tool
 that is safe to point at a library and one that is not:

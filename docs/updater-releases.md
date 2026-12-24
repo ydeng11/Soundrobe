@@ -1,6 +1,10 @@
 # Updater releases
 
-Soundrobe uses the native Tauri updater behind its own Rust commands and the
+This page is about the desktop app in `desktop/`, whose releases are paused. The
+web service is released as a container image; see
+[Web service](web-service.md#updates-and-checks).
+
+The desktop app uses the native Tauri updater behind its own Rust commands and the
 renderer-neutral `DesktopAPI`. Packaged production builds check this endpoint:
 
 `https://github.com/ydeng11/Soundrobe/releases/latest/download/latest.json`
@@ -50,11 +54,15 @@ It has two triggers:
 - a manual `workflow_dispatch`, which publishes the current desktop version if
   it has no release yet.
 
+The repository's **Protect release tags** rule covers `v*.*.*` tags only. Before
+the next desktop release, add `desktop-v*.*.*` to it, so that its tag cannot be
+moved or deleted either.
+
 A `v*.*.*` tag releases the web service image and does not touch the desktop
 app. The service must not get a GitHub release that is marked as the latest:
 installed desktop apps read `latest.json` from whichever release is.
 
-Before release, synchronize the version in `package.json`,
+Before release, synchronize the version in `desktop/package.json`,
 `desktop/src-tauri/tauri.conf.json`, and `desktop/src-tauri/Cargo.toml`, then finalize the
 changelog under a `## [Desktop X.Y.Z] - YYYY-MM-DD` heading. A pushed tag must
 exactly equal `desktop-v<version>`.
