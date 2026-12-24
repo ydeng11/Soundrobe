@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -270,6 +271,46 @@ it("loads artwork only when the gallery opens and supports an enlarged preview",
   fireEvent.keyDown(closeArtwork, { key: "Escape" });
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Enlarge cover.jpg" }));
   expect(screen.queryByRole("dialog", { name: "Artwork preview" })).toBeNull();
+});
+
+// Tauri replaces `window.confirm` with an async function, so a pending answer
+// must not count as a yes.
+it.each([
+  ["Revert album", "revertAutoTagReview"],
+  ["Keep current file", "keepAutoTagRecoveryFile"],
+] as const)("waits for the answer before %s", async (button, action) => {
+  const answers: Array<(answer: boolean) => void> = [];
+  const confirm = vi.spyOn(window, "confirm").mockImplementation(
+    (() => new Promise<boolean>((resolve) => answers.push(resolve))) as unknown as typeof window.confirm,
+  );
+  const run = vi.fn().mockResolvedValue(null);
+  const recovery = button === "Keep current file";
+  window.api = {
+    getAutoTagReview: vi.fn().mockResolvedValue({
+      ...review,
+      outcome: "applied",
+      canRevert: !recovery,
+      ...(recovery && {
+        recovered: true,
+        recoveryRequired: true,
+        recoveryFiles: [{ path: "/music/album/1.flac", currentSha256: "a".repeat(64) }],
+      }),
+    }),
+    [action]: run,
+  } as any;
+  render(<AutoTagReview reviewId="run" onRetry={vi.fn()} onSearch={vi.fn()} onChanged={vi.fn()} busy={false} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(button, "i") }));
+  await act(async () => {});
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(run).not.toHaveBeenCalled();
+  await act(async () => answers.shift()!(false));
+  expect(run).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(button, "i") }));
+  await act(async () => answers.shift()!(true));
+  await waitFor(() => expect(run).toHaveBeenCalledOnce());
+  confirm.mockRestore();
 });
 
 it("keeps a failed restore retryable and reports its error", async () => {

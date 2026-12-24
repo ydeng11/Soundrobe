@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ExtraTag, TrackData } from "../shared/desktop-api";
+import { confirmAction } from "../utils/confirm";
 import { basename } from "../utils/path";
 
 // Tag keys that are shared across Vorbis and ID3v2 formats
@@ -197,8 +198,8 @@ export function ExtraTagsEditor({
     return () => scrollEl?.removeEventListener("scroll", updatePos);
   }, [activeKeyId]);
 
-  const requestClose = useCallback(() => {
-    if (dirty && !window.confirm("You have unsaved changes. Discard them?")) {
+  const requestClose = useCallback(async () => {
+    if (dirty && !(await confirmAction("You have unsaved changes. Discard them?"))) {
       return;
     }
     onClose();

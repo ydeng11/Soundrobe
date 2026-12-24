@@ -164,6 +164,110 @@ beforeEach(() => {
   } as unknown as Window["api"];
 });
 
+/** Answers like Tauri, which replaces `window.confirm` with an async function. */
+function deferredConfirm() {
+  const answers: Array<(answer: boolean) => void> = [];
+  const confirm = vi.spyOn(window, "confirm").mockImplementation(
+    (() => new Promise<boolean>((resolve) => answers.push(resolve))) as unknown as typeof window.confirm,
+  );
+  return {
+    confirm,
+    answer: (value: boolean) => act(async () => answers.shift()!(value)),
+  };
+}
+
+describe("App — questions are answered before anything happens", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function askToDeleteFirstTrack() {
+    window.api.showTrackContextMenu = vi.fn().mockResolvedValue("delete-files");
+    window.api.deleteFiles = vi.fn().mockImplementation((paths: string[]) =>
+      Promise.resolve(paths.map((path) => ({ path, success: true }))),
+    );
+    const question = deferredConfirm();
+    render(<App />);
+    fireEvent.click(screen.getByText("Open Library"));
+    fireEvent.contextMenu((await screen.findAllByTestId(/^file-row-/))[0]);
+    await waitFor(() => expect(question.confirm).toHaveBeenCalledOnce());
+    return question;
+  }
+
+  it("deletes nothing while the question is open, or after Cancel", async () => {
+    const question = await askToDeleteFirstTrack();
+    expect(window.api.deleteFiles).not.toHaveBeenCalled();
+
+    await question.answer(false);
+    expect(window.api.deleteFiles).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId(/^file-row-/)).toHaveLength(2);
+  });
+
+  it("deletes the files after OK", async () => {
+    const question = await askToDeleteFirstTrack();
+
+    await question.answer(true);
+    await waitFor(() =>
+      expect(window.api.deleteFiles).toHaveBeenCalledWith(["/music/Test Album/01.mp3"]),
+    );
+    await waitFor(() => expect(screen.getAllByTestId(/^file-row-/)).toHaveLength(1));
+  });
+
+  // A second dialog would let one answer stand for a question it was not given for.
+  it("does not ask again while a question is open", async () => {
+    const question = await askToDeleteFirstTrack();
+    fireEvent.contextMenu(screen.getAllByTestId(/^file-row-/)[1]);
+    await waitFor(() => expect(window.api.showTrackContextMenu).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+
+    expect(question.confirm).toHaveBeenCalledOnce();
+    await question.answer(false);
+    expect(window.api.deleteFiles).not.toHaveBeenCalled();
+  });
+
+  async function askToRevertTwoEdits() {
+    const path = "/music/Test Album/01.mp3";
+    const writeTrack = vi.fn().mockImplementation(
+      (target: string, fields: Partial<TrackData>) =>
+        Promise.resolve(makeTrack(target, fields)),
+    );
+    window.api.writeTrack = writeTrack;
+    const question = deferredConfirm();
+    render(<App />);
+    fireEvent.click(screen.getByText("Open Library"));
+    fireEvent.click((await screen.findAllByTestId(/^file-row-/))[0]);
+    const editTitle = async (title: string, writes: number) => {
+      fireEvent.change(await screen.findByPlaceholderText("Track title"), {
+        target: { value: title },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Apply Changes" }));
+      await waitFor(() => expect(writeTrack).toHaveBeenCalledTimes(writes));
+    };
+    await editTitle("First edit", 1);
+    await editTitle("Second edit", 2);
+    fireEvent.click(screen.getByRole("button", { name: "Open modification history" }));
+    fireEvent.click(screen.getAllByRole("menuitem")[1]);
+    await waitFor(() => expect(question.confirm).toHaveBeenCalledOnce());
+    return { question, writeTrack, editTitle, path };
+  }
+
+  it("reverts nothing while the question is open, or after Cancel", async () => {
+    const { question, writeTrack } = await askToRevertTwoEdits();
+    expect(writeTrack).toHaveBeenCalledTimes(2);
+
+    await question.answer(false);
+    expect(writeTrack).toHaveBeenCalledTimes(2);
+  });
+
+  // The question named two changes. A third made meanwhile was never agreed to.
+  it("reverts nothing when the history changed while the question was open", async () => {
+    const { question, writeTrack, editTitle } = await askToRevertTwoEdits();
+    await editTitle("Third edit", 3);
+
+    await question.answer(true);
+    expect(writeTrack).toHaveBeenCalledTimes(3);
+    expect(await screen.findByText(/changed while the question was open/)).toBeTruthy();
+  });
+});
+
 describe("App — batch save progress", () => {
   it("renders the title bar and open-library button", async () => {
     render(<App />);

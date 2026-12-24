@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import React from "react";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { BatchExtraTagsEditor } from "../../src/components/BatchExtraTagsEditor";
 import type { TrackData } from "../../src/shared/desktop-api";
 
@@ -441,7 +441,33 @@ describe("BatchExtraTagsEditor", () => {
     // Click Cancel
     fireEvent.click(screen.getByText("Cancel"));
     expect(confirmMock).toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  // Tauri replaces `window.confirm` with an async function.
+  it("keeps unsaved tags until the question is answered with OK", async () => {
+    const answers: Array<(answer: boolean) => void> = [];
+    window.confirm = vi.fn(
+      () => new Promise<boolean>((resolve) => answers.push(resolve)),
+    ) as unknown as typeof window.confirm;
+    const onClose = vi.fn();
+    render(
+      <BatchExtraTagsEditor tracks={[makeTrack()]} saving={false} onClose={onClose} onSave={vi.fn()} />,
+    );
+    fireEvent.change(await screen.findByPlaceholderText("Tag key (e.g. MUSICBRAINZ_ALBUMID)"), {
+      target: { value: "MOOD" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Value"), { target: { value: "Bright" } });
+
+    fireEvent.click(screen.getByText("Cancel"));
+    await act(async () => {});
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => answers.shift()!(false));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("Cancel"));
+    await act(async () => answers.shift()!(true));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("closes without confirmation when clean", async () => {

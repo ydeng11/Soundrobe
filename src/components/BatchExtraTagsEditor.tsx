@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ExtraTag, TrackData } from "../shared/desktop-api";
+import { confirmAction } from "../utils/confirm";
 
 interface BatchExtraTagsEditorProps {
   tracks: TrackData[];
@@ -75,8 +76,8 @@ export function BatchExtraTagsEditor({
     return serializeRows(rows) !== serializeRows(originalRows);
   }, [rows, originalRows]);
 
-  const requestClose = useCallback(() => {
-    if (dirty && !window.confirm("You have unsaved changes. Discard them?")) {
+  const requestClose = useCallback(async () => {
+    if (dirty && !(await confirmAction("You have unsaved changes. Discard them?"))) {
       return;
     }
     onClose();

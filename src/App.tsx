@@ -84,6 +84,7 @@ import {
   summaryFromReviews,
   type AutoTagBatchSummary,
 } from "./state/auto-tag-batch";
+import { confirmAction } from "./utils/confirm";
 
 const EXTRA_TAG_UNDO_FIELD = "__assistantExtraTags";
 
@@ -115,6 +116,10 @@ function mapAuditResultForState(r: {
 
 export default function App() {
   const [state, dispatch] = useReducer(appReducer, initialAppState);
+  // For handlers that wait for an answer: `state` in their closure is from
+  // before the question.
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
   const webRuntime = isWebRuntime();
   const [webView, setWebView] = React.useState<WebServiceView>("library");
   const [webSort, setWebSort] = React.useState<WebSort>({ key: "track", ascending: true });
@@ -446,7 +451,7 @@ export default function App() {
 
       const plural = paths.length !== 1;
       const confirmMsg = `Delete ${paths.length} file${plural ? "s" : ""} permanently?\n\nThis cannot be undone.`;
-      if (!window.confirm(confirmMsg)) return;
+      if (!(await confirmAction(confirmMsg))) return;
 
       dispatch({ type: "SET_SAVING", saving: true });
       dispatch({ type: "SET_ERROR", error: null });
@@ -469,13 +474,12 @@ export default function App() {
         const deletedSet = new Set(
           results.filter((r) => r.success).map((r) => r.path),
         );
-        const remaining = state.tracks.filter((t) => !deletedSet.has(t.path));
+        const { tracks, selectedTrackPaths } = latestStateRef.current;
+        const remaining = tracks.filter((t) => !deletedSet.has(t.path));
         dispatch({ type: "SET_TRACKS", tracks: remaining });
 
         // Clear selection if selected files were deleted
-        const hadSelected = state.selectedTrackPaths.some((p) =>
-          deletedSet.has(p),
-        );
+        const hadSelected = selectedTrackPaths.some((p) => deletedSet.has(p));
         if (hadSelected) {
           dispatch({ type: "CLEAR_SELECTION" });
         }
@@ -487,7 +491,7 @@ export default function App() {
         dispatch({ type: "SET_SAVING", saving: false });
       }
     },
-    [state.tracks, state.selectedTrackPaths],
+    [],
   );
 
   const handleSaveMetadata = useCallback(
@@ -770,13 +774,25 @@ export default function App() {
       );
       if (targetIndex < 0) return;
       const commandCount = targetIndex + 1;
-      if (
-        commandCount > 1 &&
-        !window.confirm(
+      if (commandCount > 1) {
+        const confirmed = await confirmAction(
           `Revert ${commandCount} modifications? This will undo the selected modification and every newer one.`,
-        )
-      ) {
-        return;
+        );
+        if (!confirmed) return;
+        const latest = latestStateRef.current;
+        const latestIds = latest.undoManager.history.map(({ id }) => id);
+        if (
+          latest.saving ||
+          latest.reverting ||
+          latestIds.join() !== baseOperationIds.join()
+        ) {
+          dispatch({
+            type: "SET_ERROR",
+            error:
+              "Nothing was reverted: your modifications changed while the question was open.",
+          });
+          return;
+        }
       }
 
       dispatch({ type: "SET_REVERTING", reverting: true });

@@ -4,6 +4,7 @@ import type {
   AutoTagReviewArtwork,
   AutoTagReviewDetail,
 } from "../shared/desktop-api";
+import { confirmAction } from "../utils/confirm";
 
 interface Props {
   reviewId: string;
@@ -166,9 +167,9 @@ export function AutoTagReview({
     if (!review || acting || busy) return;
     if (
       revert &&
-      !window.confirm(
+      !(await confirmAction(
         "Restore this album’s auto-tag changes, including lyrics and artwork? Later edits will prevent restoration.",
-      )
+      ))
     )
       return;
     setActing(true);
@@ -195,9 +196,9 @@ export function AutoTagReview({
     }
   }
   async function keepRecoveryFile(path: string, sha256: string) {
-    if (acting || busy || !window.confirm(
+    if (acting || busy || !(await confirmAction(
       `Keep the current contents of ${path}? This closes its interrupted-write review and retains the recovery backup.`,
-    )) return;
+    ))) return;
     setActing(true);
     onActing?.(true);
     setError(null);

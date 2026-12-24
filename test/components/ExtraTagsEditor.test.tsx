@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import React from "react";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { ExtraTagsEditor } from "../../src/components/ExtraTagsEditor";
 import type { TrackData } from "../../src/shared/desktop-api";
 
@@ -148,7 +148,31 @@ describe("ExtraTagsEditor", () => {
     fireEvent.click(screen.getByText("Cancel"));
 
     expect(window.confirm).toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  // Tauri replaces `window.confirm` with an async function.
+  it("keeps unsaved tags until the question is answered with OK", async () => {
+    const answers: Array<(answer: boolean) => void> = [];
+    vi.mocked(window.confirm).mockImplementation(
+      (() => new Promise<boolean>((resolve) => answers.push(resolve))) as unknown as typeof window.confirm,
+    );
+    const onClose = vi.fn();
+    render(
+      <ExtraTagsEditor track={makeTrack()} saving={false} onClose={onClose} onSave={vi.fn()} />,
+    );
+    await screen.findByDisplayValue("MOOD");
+    fireEvent.click(screen.getByLabelText("Delete tag"));
+
+    fireEvent.click(screen.getByText("Cancel"));
+    await act(async () => {});
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => answers.shift()!(false));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("Cancel"));
+    await act(async () => answers.shift()!(true));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   describe("delete button visibility", () => {
