@@ -134,8 +134,9 @@ rewrites metadata in the format shown below.
   through an atomic, audio-preserving rewrite. Tags with embedded lyrics stay
   on ID3v2.3 for broad player compatibility; failed upgrades leave the file
   untouched and load through the compatibility reader.
-- A tag with lyrics is saved as ID3v2.4 when ID3v2.3 cannot hold its date, such
-  as a year and month without a day (`1999-03`).
+- A tag with lyrics is saved as ID3v2.4 when ID3v2.3 cannot hold everything in
+  it, such as sort names, a mood, a disc subtitle, a full original release date,
+  musician credits, or a year and month without a day (`1999-03`).
 - WAV edits rewrite existing ID3v2.2/2.3 tags as ID3v2.4.
 - ID3v1 values are read as a fallback when ID3v2 does not define a field. MP3
   edits preserve a trailing ID3v1 tag without refreshing it, while APE writes

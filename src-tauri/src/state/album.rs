@@ -440,6 +440,15 @@ fn read_album_track(
             });
             (native.into(), ids)
         }
+        Some(FileType::Ape) => {
+            let mut track = track_from_lofty(path, size_bytes, &probe.read()?);
+            // Lofty shows only the first of several names in one APE item.
+            if let Ok(native) = crate::commands::tracks::read_track_metadata_without_lyrics(path) {
+                track.artists = native.artists;
+                track.album_artists = native.album_artists;
+            }
+            return Ok(track);
+        }
         _ => return Ok(track_from_lofty(path, size_bytes, &probe.read()?)),
     };
     let mut track = track_from_lofty(path, size_bytes, &tagged);
@@ -489,6 +498,7 @@ fn track_from_lofty(path: &Path, size_bytes: u64, tagged: &lofty::file::TaggedFi
         disc_total: first_number(tags, ItemKey::DiscTotal),
         year: first_string(tags, ItemKey::RecordingDate)
             .or_else(|| first_string(tags, ItemKey::Year))
+            .or_else(|| crate::commands::tracks::impossible_id3_date(tags))
             .map(|value| value.chars().take(4).collect()),
         genre: tags.iter().find_map(|tag| {
             crate::commands::plural_tags::join_genres(tag.get_strings(ItemKey::Genre))
