@@ -12,22 +12,8 @@ type SortKey =
   | "year"
   | "track"
   | "genre"
-  | "composer"
-  | "comment"
-  | "disc"
-  | "lyrics"
-  | "cover"
   | "duration"
-  | "sampleRate"
   | "bitrate";
-
-/** Browser workspace ordering shared by the toolbar and compact file table. */
-export type WebSort = {
-  key: SortKey;
-  ascending: boolean;
-};
-
-export type WebFileColumn = SortKey;
 
 interface Column {
   key: SortKey;
@@ -73,25 +59,6 @@ const ALL_COLUMNS: Column[] = [
   { key: "bitrate", label: "Bitrate", width: "w-20", align: "right" },
 ];
 
-const WEB_EXTRA_COLUMNS: Column[] = [
-  { key: "disc", label: "Disc", width: "w-16", align: "right" },
-  { key: "composer", label: "Composer", width: "flex-[1.5]", align: "left" },
-  { key: "lyrics", label: "Lyrics", width: "w-20", align: "left" },
-  { key: "comment", label: "Comment", width: "flex-[1.5]", align: "left" },
-  { key: "cover", label: "Cover", width: "w-16", align: "left" },
-  { key: "sampleRate", label: "Sample rate", width: "w-24", align: "right" },
-];
-
-const WEB_COLUMNS: Column[] = [
-  ...ALL_COLUMNS,
-  ...WEB_EXTRA_COLUMNS,
-].map((column) => ({
-  ...column,
-  label: column.key === "filename" ? "Location" : column.key === "bitrate" ? "Format" : column.label,
-}));
-
-export const WEB_FILE_COLUMNS: Array<{ key: WebFileColumn; label: string }> = WEB_COLUMNS.map(({ key, label }) => ({ key, label }));
-
 interface FileGridProps {
   tracks: TrackData[];
   activeAlbumPath?: string | null;
@@ -103,17 +70,6 @@ interface FileGridProps {
   onEditExtraTags?: (track: TrackData, selectedPaths: string[]) => void;
   onDeleteFiles?: (paths: string[]) => void;
   auditByTrackPath?: Record<string, TrackAuditSummary>;
-  /** Browser-only compact table treatment. Desktop columns and interactions stay unchanged. */
-  web?: boolean;
-  /** Select All is scoped to the visible, focused browser workspace only. */
-  webActive?: boolean;
-  /** Optional browser-owned ordering. Omit to retain FileGrid's desktop-local sorting. */
-  webSort?: WebSort;
-  /** Receives browser toolbar/table sort updates when webSort is controlled. */
-  onWebSortChange?: (sort: WebSort) => void;
-  /** Optional browser-owned visible columns. Desktop keeps its local chooser. */
-  webVisibleColumns?: WebFileColumn[];
-  onWebVisibleColumnsChange?: (columns: WebFileColumn[]) => void;
 }
 
 export function FileGrid({
@@ -127,28 +83,19 @@ export function FileGrid({
   onEditExtraTags,
   onDeleteFiles,
   auditByTrackPath = {},
-  web = false,
-  webActive = false,
-  webSort,
-  onWebSortChange,
-  webVisibleColumns,
-  onWebVisibleColumnsChange,
 }: FileGridProps) {
   const [sortKey, setSortKey] = useState<SortKey>("track");
   const [sortAsc, setSortAsc] = useState(true);
   const lastClickedRef = useRef<number>(-1);
 
   const [visibleColumns, setVisibleColumns] = useState<Set<string>>(
-    () => new Set((web ? WEB_COLUMNS : ALL_COLUMNS).filter((c) => !c.defaultHidden).map((c) => c.key))
+    () => new Set(ALL_COLUMNS.filter((c) => !c.defaultHidden).map((c) => c.key))
   );
 
   // Memoize visible column descriptors — stable identity while visible set is unchanged
-  const activeVisibleColumns = web && webVisibleColumns
-    ? new Set<string>(webVisibleColumns)
-    : visibleColumns;
   const COLUMNS = useMemo(
-    () => (web ? WEB_COLUMNS : ALL_COLUMNS).filter((c) => activeVisibleColumns.has(c.key)),
-    [activeVisibleColumns, web]
+    () => ALL_COLUMNS.filter((c) => visibleColumns.has(c.key)),
+    [visibleColumns]
   );
   const visibleColumnKey = COLUMNS.map((column) => column.key).join(",");
 
@@ -177,8 +124,7 @@ export function FileGrid({
     if (columnWidths && !layoutChanged) return;
     const container = headerRef.current?.parentElement;
     if (!container) return;
-    const availableColumns = web ? WEB_COLUMNS : ALL_COLUMNS;
-    const visKeys = availableColumns.filter((c) => activeVisibleColumns.has(c.key));
+    const visKeys = ALL_COLUMNS.filter((c) => visibleColumns.has(c.key));
     // Account for resize handle widths between columns
     const handleTotal = (visKeys.length - 1) * HANDLE_WIDTH;
     const totalWidth = container.clientWidth - 24 - handleTotal;
@@ -217,7 +163,7 @@ export function FileGrid({
 
     columnLayoutKeyRef.current = visibleColumnKey;
     setColumnWidths(widths);
-  }, [columnWidths, visibleColumnKey, web]);
+  }, [columnWidths, visibleColumnKey]);
 
   // Column resize drag state
   const dragRef = useRef<{
@@ -235,8 +181,8 @@ export function FileGrid({
       if (!container || !visibleColumns || !columnWidths) {
         return;
       }
-      const availableColumns = web ? WEB_COLUMNS : ALL_COLUMNS;
-      const visKeys = availableColumns.filter((c) => activeVisibleColumns.has(c.key));
+      const availableColumns = ALL_COLUMNS;
+      const visKeys = availableColumns.filter((c) => visibleColumns.has(c.key));
       const curCol = visKeys[colIndex];
       const nextCol = visKeys[colIndex + 1];
       if (!curCol || !nextCol) return;
@@ -254,7 +200,7 @@ export function FileGrid({
         if (!container) return;
         const { startX, startW, nextStartW } = dragRef.current;
         // Compute the current total width to cap overflow
-        const visKeys = availableColumns.filter((c) => activeVisibleColumns.has(c.key));
+        const visKeys = availableColumns.filter((c) => visibleColumns.has(c.key));
         const handleTotal = (visKeys.length - 1) * HANDLE_WIDTH;
         const availableForCols = container.clientWidth - 24 - handleTotal;
         const delta = ev.clientX - startX;
@@ -298,7 +244,7 @@ export function FileGrid({
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
     },
-    [activeVisibleColumns, columnWidths, web]
+    [visibleColumns, columnWidths]
   );
 
   // Right-click context menu state
@@ -318,18 +264,6 @@ export function FileGrid({
   }, [contextMenu]);
 
   const toggleColumn = useCallback((key: string) => {
-    if (web && webVisibleColumns && onWebVisibleColumnsChange) {
-      const webKey = key as WebFileColumn;
-      const current = new Set(webVisibleColumns);
-      if (current.has(webKey)) {
-        if (current.size <= 1) return;
-        current.delete(webKey);
-      } else {
-        current.add(webKey);
-      }
-      onWebVisibleColumnsChange(WEB_FILE_COLUMNS.map((column) => column.key).filter((column) => current.has(column)));
-      return;
-    }
     setVisibleColumns((prev) => {
       const next = new Set(prev);
       // Don't allow hiding the last column
@@ -341,27 +275,16 @@ export function FileGrid({
       }
       return next;
     });
-  }, [onWebVisibleColumnsChange, web, webVisibleColumns]);
-
-  const activeSortKey = web && webSort ? webSort.key : sortKey;
-  const activeSortAscending = web && webSort ? webSort.ascending : sortAsc;
+  }, []);
 
   const toggleSort = useCallback((key: SortKey) => {
-    if (web && onWebSortChange) {
-      const webKey = key as WebSort["key"];
-      onWebSortChange({
-        key: webKey,
-        ascending: key === activeSortKey ? !activeSortAscending : true,
-      });
-      return;
-    }
     if (key === sortKey) {
       setSortAsc((prev) => !prev);
     } else {
       setSortKey(key);
       setSortAsc(true);
     }
-  }, [activeSortAscending, activeSortKey, onWebSortChange, sortKey, web]);
+  }, [sortKey]);
 
   // Filter tracks by active album in-memory (no disk reads)
   const albumFiltered = useMemo(() => {
@@ -386,7 +309,7 @@ export function FileGrid({
 
     return [...list].sort((a, b) => {
       let cmp = 0;
-      switch (activeSortKey) {
+      switch (sortKey) {
         case "filename":
           cmp = shortPath(a.path).localeCompare(shortPath(b.path));
           break;
@@ -411,36 +334,16 @@ export function FileGrid({
         case "genre":
           cmp = (a.genre ?? "").localeCompare(b.genre ?? "");
           break;
-        case "composer":
-          cmp = (a.composer ?? "").localeCompare(b.composer ?? "");
-          break;
-        case "comment":
-          cmp = (a.comment ?? "").localeCompare(b.comment ?? "");
-          break;
-        case "disc":
-          cmp = (a.discNumber ?? 999) - (b.discNumber ?? 999);
-          break;
-        case "lyrics":
-          cmp = Number(Boolean(a.lyrics?.syncedLyrics || a.lyrics?.plainLyrics)) - Number(Boolean(b.lyrics?.syncedLyrics || b.lyrics?.plainLyrics));
-          break;
-        case "cover":
-          cmp = Number(a.hasCover) - Number(b.hasCover);
-          break;
         case "duration":
           cmp = a.duration - b.duration;
           break;
-        case "sampleRate":
-          cmp = (a.sampleRate ?? 0) - (b.sampleRate ?? 0);
-          break;
         case "bitrate":
-          cmp = web
-            ? (a.codec ?? "").localeCompare(b.codec ?? "")
-            : (a.bitrate ?? 0) - (b.bitrate ?? 0);
+          cmp = (a.bitrate ?? 0) - (b.bitrate ?? 0);
           break;
       }
-      return activeSortAscending ? cmp : -cmp;
+      return sortAsc ? cmp : -cmp;
     });
-  }, [activeSortAscending, activeSortKey, albumFiltered, filterText, web]);
+  }, [sortAsc, sortKey, albumFiltered, filterText]);
 
   // Memoize the sorted paths array for quick lookups in the Cmd+A handler
   const sortedPaths = useMemo(() => sorted.map((t) => t.path), [sorted]);
@@ -453,16 +356,13 @@ export function FileGrid({
         if (active === "input" || active === "textarea" || active === "select") {
           return; // Let native select-all work in text fields
         }
-        if (web && (!webActive || !fileListRef.current?.contains(document.activeElement))) {
-          return;
-        }
         e.preventDefault();
         onMultiSelect?.(sortedPaths);
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [sortedPaths, onMultiSelect, web, webActive]);
+  }, [sortedPaths, onMultiSelect]);
 
   const showTrackMenu = useCallback(
     async (track: TrackData) => {
@@ -584,21 +484,21 @@ export function FileGrid({
   }, []);
 
   return (
-    <div data-web-variant={web || undefined} className={web ? "web-file-grid" : "flex flex-col h-full bg-white"}>
+    <div className="flex flex-col h-full bg-white">
       {/* Column headers */}
       <div
         ref={headerRef}
-        className={web ? "web-file-grid-header flex items-center select-none overflow-hidden" : "flex items-center px-3 py-1.5 text-[11px] font-medium text-text-muted bg-surface-alt/60 border-b border-border select-none overflow-hidden"}
-        onContextMenu={web ? undefined : handleHeaderContextMenu}
+        className="flex items-center px-3 py-1.5 text-[11px] font-medium text-text-muted bg-surface-alt/60 border-b border-border select-none overflow-hidden"
+        onContextMenu={handleHeaderContextMenu}
       >
         {COLUMNS.map((col, ci) => (
           <React.Fragment key={col.key}>
             <button
               onClick={() => toggleSort(col.key)}
               className={`flex items-center gap-1.5 px-1.5 transition-all duration-150 truncate shrink-0 rounded-md ${
-                col.key === activeSortKey
-                  ? web ? "web-file-header-selected" : "bg-accent/10 text-accent font-semibold"
-                  : web ? "hover:bg-[#f3f1ef] hover:text-[#4b4641]" : "hover:bg-surface-hover hover:text-text-secondary"
+                col.key === sortKey
+                  ? "bg-accent/10 text-accent font-semibold"
+                  : "hover:bg-surface-hover hover:text-text-secondary"
               }`}
               style={{
                 width: columnWidths?.[col.key] ?? minimumColumnWidth(col),
@@ -607,8 +507,8 @@ export function FileGrid({
             >
               <span className="truncate">{col.label}</span>
               <span className="inline-flex items-center justify-center w-3.5 h-3.5 shrink-0">
-                {col.key === activeSortKey ? (
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="text-accent transition-transform duration-200" style={{ transform: activeSortAscending ? 'rotate(0deg)' : 'rotate(180deg)' }}>
+                {col.key === sortKey ? (
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="text-accent transition-transform duration-200" style={{ transform: sortAsc ? 'rotate(0deg)' : 'rotate(180deg)' }}>
                     <polyline points="18 15 12 9 6 15" />
                   </svg>
                 ) : (
@@ -640,7 +540,7 @@ export function FileGrid({
             Columns
           </div>
           <div className="h-px bg-border/50 mx-2 my-0.5" />
-          {(web ? WEB_COLUMNS : ALL_COLUMNS).map((col) => (
+          {ALL_COLUMNS.map((col) => (
             <button
               key={col.key}
               onClick={(e) => {
@@ -673,11 +573,9 @@ export function FileGrid({
       {/* File rows */}
       <div
         ref={fileListRef}
-        className={web ? "web-file-grid-body" : "flex-1 overflow-y-auto"}
+        className="flex-1 overflow-y-auto"
         data-testid="file-grid-body"
-        tabIndex={web ? 0 : undefined}
-        aria-label={web ? "File list" : undefined}
-        onContextMenu={web ? undefined : handleFileAreaContextMenu}
+        onContextMenu={handleFileAreaContextMenu}
       >
         {sorted.length === 0 ? (
           <div className="flex items-center justify-center h-full text-text-muted text-[12px]">
@@ -707,14 +605,13 @@ export function FileGrid({
               columnWidths={columnWidths}
               onRowClick={handleRowClick}
               onRowContextMenu={handleRowContextMenu}
-              web={web}
             />
           ))
         )}
       </div>
 
       {/* Footer bar */}
-      <div className={web ? "web-file-grid-footer" : "flex items-center px-4 py-1.5 text-[10.5px] text-text-muted bg-surface-alt/60 border-t border-border gap-3"}>
+      <div className="flex items-center px-4 py-1.5 text-[10.5px] text-text-muted bg-surface-alt/60 border-t border-border gap-3">
         <span className="tabular-nums">{sorted.length} file{sorted.length !== 1 ? "s" : ""}</span>
         {multiSelected.size > 1 && (
           <span className="text-accent tabular-nums font-medium">{multiSelected.size} selected</span>
@@ -769,24 +666,8 @@ function getCellValue(track: TrackData, key: SortKey): string {
         : "—";
     case "genre":
       return track.genre ?? "—";
-    case "composer":
-      return track.composer ?? "—";
-    case "comment":
-      return track.comment ?? "—";
-    case "disc":
-      return track.discNumber != null
-        ? track.discTotal != null
-          ? `${track.discNumber}/${track.discTotal}`
-          : String(track.discNumber)
-        : "—";
-    case "lyrics":
-      return track.lyrics?.syncedLyrics || track.lyrics?.plainLyrics ? "Available" : "—";
-    case "cover":
-      return track.hasCover ? "Available" : "—";
     case "duration":
       return formatDuration(track.duration);
-    case "sampleRate":
-      return track.sampleRate != null ? `${Math.round(track.sampleRate / 1000)} kHz` : "—";
     case "bitrate":
       return track.bitrate ? `${Math.round(track.bitrate / 1000)}k` : "—";
   }
@@ -805,7 +686,6 @@ interface FileGridRowProps {
   columnWidths: Record<string, number> | null;
   onRowClick: (track: TrackData, index: number, event: React.MouseEvent) => void;
   onRowContextMenu: (e: React.MouseEvent, track: TrackData) => void;
-  web?: boolean;
 }
 
 const FileGridRow = memo(function FileGridRow({
@@ -819,7 +699,6 @@ const FileGridRow = memo(function FileGridRow({
   columnWidths,
   onRowClick,
   onRowContextMenu,
-  web = false,
 }: FileGridRowProps) {
   const auditClass = auditSummary?.hasManualReview
     ? auditSummary.highestStatus === "error"
@@ -829,13 +708,7 @@ const FileGridRow = memo(function FileGridRow({
       ? "bg-green-500/5 shadow-[inset_2px_0_0_0_rgba(34,197,94,0.35)]"
       : null;
 
-  const rowClass = web
-    ? [
-        "web-file-grid-row",
-        isPrimary || isMulti ? "web-file-grid-row-selected" : "",
-        auditClass ?? "",
-      ].join(" ")
-    : [
+  const rowClass = [
         "flex items-center px-3 py-1 text-[12.5px] cursor-pointer select-none border-b border-border/30",
         "transition-colors duration-75",
         isPrimary
@@ -854,7 +727,7 @@ const FileGridRow = memo(function FileGridRow({
     <div
       data-testid={`file-row-${track.path}`}
       onClick={(e) => onRowClick(track, index, e)}
-      onContextMenu={web ? undefined : (e) => onRowContextMenu(e, track)}
+      onContextMenu={(e) => onRowContextMenu(e, track)}
       className={rowClass}
     >
       {columns.map((col, ci) => (
@@ -864,8 +737,8 @@ const FileGridRow = memo(function FileGridRow({
               col.align === "right" ? "text-right" : "text-left"
             } px-1.5 truncate ${
               isPrimary
-                ? web ? "web-file-cell-primary" : "text-text-primary font-medium"
-                : web ? "web-file-cell" : "text-text-secondary"
+                ? "text-text-primary font-medium"
+                : "text-text-secondary"
             }`}
             style={{
               width: columnWidths?.[col.key] ?? minimumColumnWidth(col),
@@ -885,7 +758,7 @@ const FileGridRow = memo(function FileGridRow({
                 )}
               </span>
             ) : (
-              web && col.key === "bitrate" ? track.codec.toUpperCase() : getCellValue(track, col.key)
+              getCellValue(track, col.key)
             )}
           </span>
           {ci < columns.length - 1 && (

@@ -23,7 +23,7 @@ import { dirname as dirPath, basename, isInsideDirectory } from "./utils/path";
 import { AssistantPanel } from "./components/AssistantPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
-import { FileGrid, WEB_FILE_COLUMNS, type WebFileColumn, type WebSort } from "./components/FileGrid";
+import { FileGrid } from "./components/FileGrid";
 import { MetadataEditor } from "./components/MetadataEditor";
 import { BatchEditor } from "./components/BatchEditor";
 import { ScanProgressBar } from "./components/ScanProgressBar";
@@ -56,7 +56,6 @@ import type {
   TrackData,
   AlbumInfo,
   AlbumDetail,
-  LibraryRoot,
   AuditRunSummary,
   AuditTrackResult,
   PreviewMatchResult,
@@ -69,16 +68,6 @@ import {
   type OrderingRule,
 } from "./shared/track-numbering";
 import { useAppUpdater } from "./state/useAppUpdater";
-import { WebLibraryPicker } from "./components/WebLibraryPicker";
-import { WebServiceShell, type WebServiceView } from "./components/WebServiceShell";
-import { WebTaggingDebugPortal } from "./components/WebTaggingDebugPortal";
-import { WebSettingsPage } from "./components/WebSettingsPage";
-import { WebWorkspaceSettingsDrawer } from "./components/WebWorkspaceSettingsDrawer";
-import { WebHomeView } from "./components/WebHomeView";
-import {
-  uploadWebCover,
-} from "./shared/web-adapter";
-import { isWebRuntime } from "./shared/install-desktop-api";
 import {
   runAutoTagBatch,
   summaryFromReviews,
@@ -120,19 +109,7 @@ export default function App() {
   // before the question.
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
-  const webRuntime = isWebRuntime();
-  const [webView, setWebView] = React.useState<WebServiceView>("library");
-  const [webSort, setWebSort] = React.useState<WebSort>({ key: "track", ascending: true });
-  const [webRoots, setWebRoots] = React.useState<LibraryRoot[]>([]);
-  const [webRootsLoading, setWebRootsLoading] = React.useState(webRuntime);
-  const [webRootsError, setWebRootsError] = React.useState<string | null>(null);
-  const [webLibraryPickerOpen, setWebLibraryPickerOpen] = React.useState(webRuntime);
-  const [webWorkspaceSettingsOpen, setWebWorkspaceSettingsOpen] = React.useState(false);
-  const [webDetailsVisible, setWebDetailsVisible] = React.useState(true);
-  const [webVisibleColumns, setWebVisibleColumns] = React.useState<WebFileColumn[]>(["filename", "title", "artist", "year", "track", "bitrate"]);
   const libraryLoadIdRef = useRef(0);
-  const webCoverInputRef = useRef<HTMLInputElement | null>(null);
-  const webCoverTargetRef = useRef<string | null>(null);
   const appBusy =
     state.saving ||
     state.autoTagging ||
@@ -314,13 +291,9 @@ export default function App() {
 
   // --- Library loading ---
 
-  const loadLibrary = useCallback(async (selectedPath: string, clearContent = false) => {
+  const loadLibrary = useCallback(async (selectedPath: string) => {
     const loadId = ++libraryLoadIdRef.current;
     const isCurrent = () => libraryLoadIdRef.current === loadId;
-    if (clearContent) {
-      dispatch({ type: "SET_ALBUMS", albums: [] });
-      dispatch({ type: "SET_TRACKS", tracks: [] });
-    }
     dispatch({ type: "SET_LIBRARY", path: selectedPath });
     dispatch({ type: "SET_SCANNING", scanning: true });
     dispatch({ type: "SET_ERROR", error: null });
@@ -373,21 +346,6 @@ export default function App() {
       });
     }
   }, [loadLibrary, resetAutoTagSession]);
-
-  const handleSelectWebRoot = useCallback(
-    (path: string) => {
-      setWebLibraryPickerOpen(false);
-      setWebView("workspace");
-      void loadLibrary(path, true);
-    },
-    [loadLibrary],
-  );
-
-  const handleChangeWebLibrary = useCallback(() => {
-    setWebWorkspaceSettingsOpen(false);
-    setWebLibraryPickerOpen(true);
-    setWebView("library");
-  }, []);
 
   // --- Album selection (in-memory filter, no disk reads) ---
 
@@ -635,11 +593,6 @@ export default function App() {
     const trackPath = state.selectedTrack?.path ?? state.selectedTrackPaths[0];
     if (!trackPath) return;
     const albumPath = dirPath(trackPath);
-    if (webRuntime) {
-      webCoverTargetRef.current = albumPath;
-      webCoverInputRef.current?.click();
-      return;
-    }
     try {
       const url = await window.api.setCover(albumPath);
       if (url) {
@@ -648,39 +601,7 @@ export default function App() {
     } catch {
       dispatch({ type: "SET_ERROR", error: "Failed to set cover art" });
     }
-  }, [state.selectedTrack, state.selectedTrackPaths, webRuntime]);
-
-  const handleWebCoverSelected = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      const albumPath = webCoverTargetRef.current;
-      event.target.value = "";
-      webCoverTargetRef.current = null;
-      if (!file || !albumPath) return;
-      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-        dispatch({ type: "SET_ERROR", error: "Choose a JPEG, PNG, or WebP cover image" });
-        return;
-      }
-      dispatch({ type: "SET_SAVING", saving: true });
-      dispatch({ type: "SET_ERROR", error: null });
-      try {
-        const url = await uploadWebCover(albumPath, file);
-        if (!url) {
-          throw new Error("Cover upload returned no image");
-        }
-        coverUrlCacheRef.current.set(albumPath, url);
-        dispatch({ type: "SET_COVER_URL", url });
-      } catch (reason) {
-        dispatch({
-          type: "SET_ERROR",
-          error: reason instanceof Error ? reason.message : "Failed to upload cover art",
-        });
-      } finally {
-        dispatch({ type: "SET_SAVING", saving: false });
-      }
-    },
-    [],
-  );
+  }, [state.selectedTrack, state.selectedTrackPaths]);
 
   const handleRemoveCover = useCallback(async () => {
     // Fall back to the first multi-selected track so this button works in batch mode.
@@ -1774,14 +1695,6 @@ export default function App() {
     dispatch({ type: "TOGGLE_SETTINGS", show: false });
   }, []);
 
-  const handleWebViewChange = useCallback((view: WebServiceView) => {
-    if (view !== "workspace") setWebWorkspaceSettingsOpen(false);
-    setWebView(view);
-    if (view === "workspace" && state.libraryPath) {
-      setWebLibraryPickerOpen(false);
-    }
-  }, [state.libraryPath]);
-
   // --- Assistant ---
 
   const handleToggleAssistant = useCallback(() => {
@@ -2125,22 +2038,22 @@ export default function App() {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!webRuntime && (e.metaKey || e.ctrlKey) && e.key === "o") {
+      if ((e.metaKey || e.ctrlKey) && e.key === "o") {
         e.preventDefault();
         handleOpenLibrary();
       }
-      if (!webRuntime && (e.metaKey || e.ctrlKey) && e.key === "t") {
+      if ((e.metaKey || e.ctrlKey) && e.key === "t") {
         e.preventDefault();
         handleAutoTag();
       }
-      if (!webRuntime && (e.metaKey || e.ctrlKey) && e.key === "r") {
+      if ((e.metaKey || e.ctrlKey) && e.key === "r") {
         e.preventDefault();
         handleRefresh();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [handleOpenLibrary, handleAutoTag, handleRefresh, webRuntime]);
+  }, [handleOpenLibrary, handleAutoTag, handleRefresh]);
 
   // --- File watching: re-scan on page visibility change ---
 
@@ -2158,31 +2071,6 @@ export default function App() {
     return () =>
       document.removeEventListener("visibilitychange", handleVisibility);
   }, []);
-
-  useEffect(() => {
-    if (!webRuntime) {
-      return;
-    }
-
-    let active = true;
-    setWebRootsLoading(true);
-    setWebRootsError(null);
-    void window.api.listLibraryRoots()
-      .then((roots) => {
-        if (!active) return;
-        setWebRoots(roots);
-      })
-      .catch((reason: unknown) => {
-        if (!active) return;
-        setWebRootsError(reason instanceof Error ? reason.message : "Failed to load libraries");
-      })
-      .finally(() => {
-        if (active) setWebRootsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [webRuntime]);
 
   // Filter tracks by active album — in-memory filter, no disk reads
   const filteredTracks = useMemo(() => {
@@ -2644,19 +2532,8 @@ export default function App() {
         onNoticeDismiss={() => dispatch({ type: "SET_NOTICE", notice: null })}
         onUndoLatest={() => handleRevert()}
         onUndoThrough={handleRevert}
-        webService={webRuntime}
       />
 
-      {webRuntime && (
-        <input
-          ref={webCoverInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          aria-label="Cover artwork"
-          className="hidden"
-          onChange={handleWebCoverSelected}
-        />
-      )}
 
       <ScanProgressBar
         scanning={state.scanning || state.autoTagging}
@@ -2904,65 +2781,9 @@ export default function App() {
     </div>
   );
 
-  const webLibraryWorkspace = (
-    <section data-testid="web-library-workspace" className="web-workspace">
-      <input ref={webCoverInputRef} type="file" accept="image/jpeg,image/png,image/webp" aria-label="Cover artwork" className="hidden" onChange={handleWebCoverSelected} />
-      <div className="web-workspace-toolbar">
-        <div className="web-workspace-breadcrumb" aria-label="Workspace location">
-          <FolderIcon />
-          <span>Library</span>
-          <span aria-hidden="true">/</span>
-          <strong title={state.libraryPath ?? undefined}>{basename(state.libraryPath ?? "") || "Mounted root"}</strong>
-          {state.activeAlbumPath && <><span aria-hidden="true">/</span><strong title={state.activeAlbumPath}>{basename(state.activeAlbumPath) || "Album"}</strong></>}
-          <span className="web-visually-hidden">Mounted library: {state.libraryPath}</span>
-        </div>
-        <div className="web-workspace-toolbar-spacer" />
-        <div className="web-workspace-toolbar-controls">
-          <button
-            type="button"
-            className="web-workspace-sort-direction"
-            aria-label={`Sort ${webSort.ascending ? "ascending" : "descending"}`}
-            title={`Sort ${webSort.ascending ? "ascending" : "descending"}`}
-            onClick={() => setWebSort((current) => ({ ...current, ascending: !current.ascending }))}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9"><path d="M8 5v14m0-14-3 3m3-3 3 3M16 19V5m0 14-3-3m3 3 3-3" /></svg>
-          </button>
-          <label className="web-workspace-sort">
-            <span className="web-visually-hidden">Sort workspace</span>
-            <select aria-label="Sort workspace" value={webSort.key} onChange={(event) => setWebSort({ key: event.target.value as WebSort["key"], ascending: true })}>
-              {WEB_FILE_COLUMNS.map((column) => <option key={column.key} value={column.key}>{column.label}</option>)}
-            </select>
-          </label>
-          <label className="web-search">
-            <SearchIcon />
-            <input type="search" aria-label="Filter workspace" placeholder="Filter files and folders" value={state.filterText} onChange={(event) => handleFilterChange(event.target.value)} />
-          </label>
-          {webView === "workspace" && !webLibraryPickerOpen && (
-            <button type="button" className="web-workspace-detail-toggle" aria-label="Workspace settings" title="Workspace settings" onClick={() => setWebWorkspaceSettingsOpen(true)}>
-              <WorkspaceSettingsIcon />
-              <span>Settings</span>
-            </button>
-          )}
-          <button type="button" onClick={handleChangeWebLibrary} className="web-button-secondary">Change library</button>
-          <button type="button" onClick={() => void handleRefresh()} disabled={state.scanning} className="web-button-primary">{state.scanning ? "Refreshing…" : "Refresh"}</button>
-        </div>
-      </div>
-      <ScanProgressBar scanning={state.scanning || state.autoTagging} progress={state.autoTagProgress ? { current: state.autoTagProgress.current, total: state.autoTagProgress.total } : state.scanningProgress} label={state.autoTagProgress?.message ?? null} />
-      <ScanProgressBar scanning={state.saving} progress={state.saveProgress} label={state.saving ? "Saving tracks…" : null} />
-      <AuditBanner results={state.auditResults} onDismiss={() => dispatch({ type: "CLEAR_AUDIT_RESULTS" })} />
-      {state.error && <div role="alert" className="mx-4 mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 sm:mx-5">{state.error}</div>}
-      <div className="web-workspace-panes">
-        <div className="web-folder-pane"><Sidebar web albums={state.albums} libraryPath={state.libraryPath} activeAlbumPath={state.activeAlbumPath} onSelectAlbum={handleSelectAlbum} onOpenLibrary={handleChangeWebLibrary} /></div>
-        <div className="web-table-pane"><FileGrid web webActive={webView === "workspace" && !webLibraryPickerOpen} webSort={webSort} onWebSortChange={setWebSort} webVisibleColumns={webVisibleColumns} onWebVisibleColumnsChange={setWebVisibleColumns} tracks={state.tracks} activeAlbumPath={state.activeAlbumPath} selectedTrackPath={state.selectedTrackPath} selectedTrackPaths={state.selectedTrackPaths} filterText={state.filterText} auditByTrackPath={auditByTrackPath} onSelectTrack={handleSelectTrack} onMultiSelect={handleMultiSelect} onEditExtraTags={handleEditExtraTagsFromSelection} onDeleteFiles={handleDeleteFiles} /></div>
-        <aside className={webDetailsVisible ? "web-editor-pane" : "web-editor-pane hidden"}>
-          {state.selectedTrackPaths.length > 1 ? <BatchEditor web tracks={selectedTracksForBatch} coverDataUrl={state.coverDataUrl} saving={mutationBusy} onSave={handleBatchSave} onChangeCover={handleChangeCover} onRemoveCover={handleRemoveCover} onDownloadCover={handleDownloadCover} onDownloadArtistArt={handleDownloadArtistArt} /> : state.selectedTrack ? <>{selectedTrackAudit && <SelectedTrackAuditFindings results={selectedTrackAudit.results} onApplyFixes={() => handleApplyAuditFixes(buildAuditApplyAlbumResults({ auditResults: state.auditResults, tracks: state.tracks, trackPath: state.selectedTrackPath }))} onApplyFix={(result) => handleApplyAuditFixes(singleAuditFixResult(result, dirPath(state.selectedTrackPath!)))} applying={mutationBusy} />}<MetadataEditor web track={state.selectedTrack} dirPath={dirPath(state.selectedTrack.path)} coverDataUrl={state.coverDataUrl} saving={mutationBusy} onSave={handleSaveMetadata} onChangeCover={handleChangeCover} onRemoveCover={handleRemoveCover} onDownloadCover={handleDownloadCover} onDownloadArtistArt={handleDownloadArtistArt} /></> : visibleAuditResult ? <AuditPanel results={visibleAuditResult.results} albumName={basename(visibleAuditResult.albumPath) ?? ""} onApplyFixes={() => handleApplyAuditFixes(buildAuditApplyAlbumResults({ auditResults: state.auditResults, tracks: state.tracks, albumPath: visibleAuditResult.albumPath }))} onApplyFix={(result) => handleApplyAuditFixes(singleAuditFixResult(result, visibleAuditResult.albumPath))} applying={mutationBusy} /> : <div className="web-file-details-empty"><p className="web-eyebrow">File details</p><h2>Select a track to begin</h2><p>Choose a file from the workspace to inspect and edit its metadata.</p></div>}
-        </aside>
-      </div>
-    </section>
-  );
-
-  const settingsModal = (
-    !webRuntime ? (
+  return (
+    <>
+      {desktopWorkspace}
       <SettingsModal
         open={state.showSettings}
         onClose={handleCloseSettings}
@@ -2971,99 +2792,8 @@ export default function App() {
         updateChecking={updater.checking}
         updateCheckMessage={updater.checkMessage}
       />
-    ) : null
+    </>
   );
-
-  if (webRuntime) {
-    // Library is the browser root picker on every visit; a selected root is
-    // still available in Workspace and is not silently replaced here.
-    const showPicker = webView === "library";
-    return (
-      <WebServiceShell
-        activeView={webView}
-        onViewChange={handleWebViewChange}
-      >
-        {webView === "home" && (
-          <WebHomeView
-            libraryPath={state.libraryPath}
-            albumCount={state.albums.length}
-            trackCount={state.tracks.length}
-            onViewChange={handleWebViewChange}
-            onOpenLibrary={handleChangeWebLibrary}
-          />
-        )}
-        {showPicker && (
-          <WebLibraryPicker
-            roots={webRoots}
-            loading={webRootsLoading}
-            error={webRootsError}
-            onSelect={handleSelectWebRoot}
-          />
-        )}
-        {webView === "workspace" && !state.libraryPath && (
-          <section className="web-home" data-testid="web-workspace-empty">
-            <div className="web-home-hero">
-              <p className="web-eyebrow">Workspace</p>
-              <h1>Choose a library to begin.</h1>
-              <p>Your file grid and tag editor appear here after a mounted root is loaded.</p>
-              <div className="web-home-actions">
-                <button type="button" className="web-button-primary" onClick={handleChangeWebLibrary}>Choose a library</button>
-              </div>
-            </div>
-          </section>
-        )}
-        {webView === "activity" && (
-          <section data-testid="web-activity-view" className="web-activity">
-            <WebTaggingDebugPortal open />
-          </section>
-        )}
-        {webView === "settings" && (
-          <WebSettingsPage />
-        )}
-        {state.libraryPath && (
-          <div aria-hidden={!(webView === "workspace" && !webLibraryPickerOpen)} className={webView === "workspace" && !webLibraryPickerOpen ? "contents" : "hidden"}>
-            {webLibraryWorkspace}
-          </div>
-        )}
-        {webView === "workspace" && state.libraryPath && !webLibraryPickerOpen && webWorkspaceSettingsOpen && (
-          <WebWorkspaceSettingsDrawer
-            detailsVisible={webDetailsVisible}
-            visibleColumns={webVisibleColumns}
-            onApply={(detailsVisible, visibleColumns) => {
-              setWebDetailsVisible(detailsVisible);
-              setWebVisibleColumns(visibleColumns);
-              setWebWorkspaceSettingsOpen(false);
-            }}
-            onClose={() => setWebWorkspaceSettingsOpen(false)}
-          />
-        )}
-        {settingsModal}
-      </WebServiceShell>
-    );
-  }
-
-  return <>{desktopWorkspace}{settingsModal}</>;
-}
-
-function FolderIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z" />
-    </svg>
-  );
-}
-
-function WorkspaceSettingsIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.06.06-2.12 2.12-.06-.06a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.1 1.66v.1h-3v-.1A1.8 1.8 0 0 0 10.5 18.74a1.8 1.8 0 0 0-1.98.36l-.06.06-2.12-2.12.06-.06A1.8 1.8 0 0 0 6.76 15a1.8 1.8 0 0 0-1.66-1.1H5v-3h.1a1.8 1.8 0 0 0 1.66-1.1 1.8 1.8 0 0 0-.36-1.98l-.06-.06 2.12-2.12.06.06a1.8 1.8 0 0 0 1.98.36A1.8 1.8 0 0 0 11.6 4.4v-.1h3v.1a1.8 1.8 0 0 0 1.1 1.66 1.8 1.8 0 0 0 1.98-.36l.06-.06 2.12 2.12-.06.06a1.8 1.8 0 0 0-.36 1.98 1.8 1.8 0 0 0 1.66 1.1h.1v3h-.1A1.8 1.8 0 0 0 19.4 15Z" />
-    </svg>
-  );
-}
-
-function SearchIcon() {
-  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>;
 }
 
 type SnapshotField = Exclude<

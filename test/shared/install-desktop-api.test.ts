@@ -49,15 +49,10 @@ describe("install-desktop-api loader", () => {
     expect(listenMock.mock.calls[0][0]).toBe("debug:log");
   });
 
-  it("installs the fetch-backed facade in a plain browser", () => {
+  it("installs nothing outside the Tauri webview", () => {
+    // The browser workspace has its own entry point and its own adapter.
     installDesktopApi();
-
-    const api = (window as unknown as { api: unknown }).api;
-    expect(typeof api).toBe("object");
-    expect(api).not.toBeNull();
-    expect(typeof (api as { listLibraryRoots: unknown }).listLibraryRoots).toBe(
-      "function",
-    );
+    expect((window as unknown as { api?: unknown }).api).toBeUndefined();
     expect(listenMock).not.toHaveBeenCalled();
   });
 

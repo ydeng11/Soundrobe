@@ -9,7 +9,6 @@
 import { listen } from "@tauri-apps/api/event";
 import type { LogEntry } from "./desktop-api";
 import { createTauriDesktopApi } from "./tauri-adapter";
-import { createWebDesktopApi } from "./web-adapter";
 
 /** True when running inside the Tauri webview. */
 export function isTauriRuntime(): boolean {
@@ -22,13 +21,7 @@ declare global {
   interface Window {
     /** Tauri internal IPC handle — presence identifies the Tauri runtime. */
     __TAURI_INTERNALS__?: unknown;
-    /** Runtime marker set before React starts so browser UI can gate auth. */
-    __SOUNDROBE_RUNTIME__?: "tauri" | "web";
   }
-}
-
-export function isWebRuntime(): boolean {
-  return typeof window !== "undefined" && window.__SOUNDROBE_RUNTIME__ === "web";
 }
 
 const CONSOLE_METHOD: Record<LogEntry["level"], "error" | "warn" | "debug" | "log"> = {
@@ -39,9 +32,8 @@ const CONSOLE_METHOD: Record<LogEntry["level"], "error" | "warn" | "debug" | "lo
 };
 
 /**
- * Install `window.api` for the active runtime. Idempotent; plain browsers use
- * the fetch-backed web adapter and Tauri uses the native bridge. Call once
- * before React renders.
+ * Install `window.api` over the native bridge. Idempotent, and does nothing
+ * outside the Tauri webview. Call once before React renders.
  */
 export function installDesktopApi(): void {
   const w = window as unknown as { api?: unknown };
@@ -49,11 +41,8 @@ export function installDesktopApi(): void {
     return;
   }
   if (!isTauriRuntime()) {
-    window.__SOUNDROBE_RUNTIME__ = "web";
-    w.api = createWebDesktopApi();
     return;
   }
-  window.__SOUNDROBE_RUNTIME__ = "tauri";
   w.api = createTauriDesktopApi();
 
   // A failed attach is logged so a broken live-log stream stays observable.
