@@ -130,14 +130,14 @@ rewrites metadata in the format shown below.
 | APE | APEv2 | APEv2 |
 | AIFF | ID3v2, RIFF `LIST INFO` | — (read-only) |
 
-- Loading or refreshing an album upgrades MP3 ID3v2.2/2.3 tags to ID3v2.4
-  through an atomic, audio-preserving rewrite. Tags with embedded lyrics stay
-  on ID3v2.3 for broad player compatibility; failed upgrades leave the file
-  untouched and load through the compatibility reader.
-- A tag with lyrics is saved as ID3v2.4 when ID3v2.3 cannot hold everything in
-  it, such as sort names, a mood, a disc subtitle, a full original release date,
-  musician credits, or a year and month without a day (`1999-03`).
-- WAV edits rewrite existing ID3v2.2/2.3 tags as ID3v2.4.
+- Loading or refreshing an album only reads its files. An MP3 or WAV file with
+  an ID3v2.2 or ID3v2.3 tag keeps that version until a change to it is saved.
+- Saving a change to an MP3 or WAV file writes its tag as ID3v2.4. A tag with
+  lyrics is written as ID3v2.3 instead, because some older players read lyrics
+  only from that version.
+- A tag with lyrics is still saved as ID3v2.4 when ID3v2.3 cannot hold
+  everything in it, such as sort names, a mood, a disc subtitle, a full original
+  release date, musician credits, or a year and month without a day (`1999-03`).
 - ID3v1 values are read as a fallback when ID3v2 does not define a field. MP3
   edits preserve a trailing ID3v1 tag without refreshing it, while APE writes
   remove it.
