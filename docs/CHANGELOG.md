@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Running Soundrobe from its source code now means running the web service: `just dev <library>` serves one library in the browser with live reload, and `just build`, `just test` and `just check` cover the service only. The desktop app's commands start with `desktop-`, such as `just desktop-dev` and `just desktop-dist mac`.
 - The browser workspace is a smaller download: about 40% less script and half the styles, because it no longer carries the desktop app's code. Nothing looks or works differently.
 - The desktop app now waits for your answer before it deletes files, reverts several changes, restores an album, keeps a file after an interrupted write, or discards unsaved extra tags. Before, it went ahead while the question was still open, so files were permanently deleted even if you pressed Cancel. Every desktop release up to 0.1.11 has this problem.
 - Settings changes, deleting from the library, Monitoring actions and assistant commands made in the browser now wait for automatic tagging to finish, and are refused with "another auto-tag operation is already running; try again when it finishes". The server meant to hold them back already, but never recognised the command names the browser sends, so they could run beside a tagging run and write the same release. The same applies under the other long operations (audit, organizer, lyrics, assistant): browser tag saves are refused while one of those runs.

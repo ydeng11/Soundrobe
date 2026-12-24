@@ -36,7 +36,7 @@ describe("desktop app packaging", () => {
     expect(cargoToml).toMatch(new RegExp(`^version = "${version.replaceAll(".", "\\.")}"$`, "m"));
   });
 
-  // The root's build:web makes the browser workspace, so a hook that ran there
+  // The root's build makes the browser workspace, so a hook that ran there
   // would package the web service's pages into the app.
   it("packages the desktop renderer, built by its own commands", () => {
     const { scripts } = readPackageJson();

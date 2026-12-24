@@ -3,8 +3,11 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   server: {
+    // Vite serves the pages; soundrobe-server (`just dev`) answers them.
+    proxy: { "/api": `http://${process.env.SOUNDROBE_LISTEN_ADDR ?? "127.0.0.1:8080"}` },
     watch: {
-      ignored: ["**/src-tauri/**", "**/desktop/**"],
+      // Named from here, as this checkout may itself be below a .claude folder.
+      ignored: ["src-tauri", "desktop", ".claude", ".amp"].map((dir) => `${import.meta.dirname}/${dir}/**`),
     },
   },
   test: {

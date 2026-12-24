@@ -1,14 +1,14 @@
 {
   "name": "soundrobe",
   "version": "0.1.11",
-  "description": "Desktop audio tag editor",
+  "description": "Self-hosted audio tag editor",
   "author": "Soundrobe Contributors",
   "license": "MIT",
   "homepage": "https://github.com/ydeng11/Soundrobe",
   "type": "module",
   "scripts": {
-    "dev:web": "vite",
-    "build:web": "tsc && vite build",
+    "dev": "vite",
+    "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "failed=; for suite in test:web test:rust test:mock-provider test:review-eval; do npm run $suite || failed=\"$failed $suite\"; done; test -z \"$failed\" || { echo \"Failed suites:$failed\" >&2; exit 1; }",
     "test:web": "vitest run test/web test/components test/shared test/package-scripts.test.ts test/repository-layout.test.ts",

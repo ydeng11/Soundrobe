@@ -15,6 +15,14 @@ interface PackageJson {
   scripts: Record<string, string>;
 }
 
+/** A recipe of the Justfile: its header line and the indented lines under it. */
+function readRecipe(name: string): string {
+  const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
+  const recipe = justfile.match(new RegExp(`^${name}(?: [^:\\n]*)?:.*\\n(?:(?:[ \\t].*)?\\n)*`, "m"));
+  expect(recipe, `recipe ${name}`).not.toBeNull();
+  return recipe![0];
+}
+
 function readTestsWorkflow(): ReleaseWorkflow {
   return parse(readFileSync(resolve(__dirname, "../.github/workflows/tests.yml"), "utf8"));
 }
@@ -144,8 +152,8 @@ describe("package scripts", () => {
   it("builds the browser workspace without a native Node step", () => {
     const { scripts } = readPackageJson();
 
-    expect(scripts["dev:web"]).toBe("vite");
-    expect(scripts["build:web"]).toBe("tsc && vite build");
+    expect(scripts.dev).toBe("vite");
+    expect(scripts.build).toBe("tsc && vite build");
     expect(scripts["ensure:electron-abi"]).toBeUndefined();
     expect(scripts["rebuild:electron"]).toBeUndefined();
     expect(scripts.postinstall).toBeUndefined();
@@ -213,13 +221,24 @@ describe("package scripts", () => {
     expect(checkout?.with?.["fetch-depth"], "unit checkout depth").toBe(0);
   });
 
+  // Someone who works on the service should need neither Tauri nor WebdriverIO,
+  // and a failure in the paused desktop app should not stop them.
+  it("runs the service by default, and the desktop app only by name", () => {
+    const everyday = ["_deps-check", "install", "dev", "build", "test", "typecheck", "check"];
+    for (const name of everyday) expect(readRecipe(name), name).not.toMatch(/desktop/);
+    for (const name of ["dev", "build", "test", "typecheck", "check", "dist"]) {
+      expect(readRecipe(`desktop-${name}`), name).toMatch(/desktop/);
+    }
+    expect(readRecipe("check")).toMatch(/^check: typecheck test$/m);
+    expect(readRecipe("desktop-check")).toMatch(/^desktop-check: desktop-typecheck desktop-test$/m);
+  });
+
   it("gates the service and the desktop crate, each on its own", () => {
     // Testing one crate runs none of the other's tests: when the service was
     // built only on request, 466 of its tests lived outside every check. A
     // guardrail is only real if both run and report independently, because a
     // suite that is skipped when its sibling fails cannot fail loudly.
     const { scripts } = readPackageJson();
-    const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
     const workflow = readFileSync(
       resolve(__dirname, "../.github/workflows/tests.yml"),
       "utf8",
@@ -229,20 +248,12 @@ describe("package scripts", () => {
       "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml",
     );
 
-    // The local gate names each suite so every one runs and reports, as
-    // `npm test` does, and adds the desktop app's.
-    const testRecipe = justfile.slice(justfile.indexOf("\ntest: _desktop-deps-check"));
-    expect(testRecipe).toContain("status=0");
-    for (const suite of [
-      "test:web",
-      "test:rust",
-      "test:mock-provider",
-      "test:review-eval",
-    ]) {
-      expect(testRecipe).toContain(`npm run ${suite} || status=1`);
-    }
-    for (const suite of ["test", "run test:rust"]) {
-      expect(testRecipe).toContain(`(cd desktop && npm ${suite}) || status=1`);
+    // `npm test` runs every suite and reports each; see the test above it.
+    expect(readRecipe("test")).toContain("npm test");
+    const desktopTests = readRecipe("desktop-test");
+    expect(desktopTests).toContain("status=0");
+    for (const suite of ["npm test", "npm run test:rust"]) {
+      expect(desktopTests).toContain(`${suite} || status=1`);
     }
 
     // CI reports each crate as its own leg, and runs the one check that
@@ -373,9 +384,10 @@ describe("package scripts", () => {
     const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
 
     expect(justfile).toContain('set dotenv-path := ".env.local"');
+    // The old aliases date from when the desktop app was the only product.
     for (const recipe of ["install", "dev", "build", "test", "typecheck", "check", "dist"]) {
-      expect(justfile).toMatch(new RegExp(`^${recipe}(?: [^:]*)?:`, "m"));
-      expect(justfile).toContain(`DEPRECATED: use 'just ${recipe}'`);
+      expect(readRecipe(`fe-${recipe}`)).toContain(`DEPRECATED: use 'just desktop-${recipe}'`);
+      expect(readRecipe(`fe-${recipe}`)).toMatch(new RegExp(`^ +just desktop-${recipe}\\b`, "m"));
     }
     expect(justfile).toContain("smoke-openrouter:");
     expect(justfile).toMatch(/^web-local library_root: _deps-check$/m);
@@ -398,19 +410,12 @@ describe("package scripts", () => {
   // Intent: development runs exercise AcoustID recognition by default, while
   // the shipped config default stays off and .env.local can still opt out.
   it("enables AcoustID by default for local dev runs without forcing it", () => {
-    const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
-    for (const header of [
-      /^dev: _desktop-deps-check$/m,
-      /^web-local library_root: _deps-check$/m,
-      /^web-library library: _deps-check$/m,
-    ]) {
-      const start = justfile.search(header);
-      expect(start, String(header)).toBeGreaterThanOrEqual(0);
-      const recipe = justfile.slice(start, justfile.indexOf("\n\n", start));
-      expect(recipe, String(header)).toContain(
+    for (const name of ["desktop-dev", "web-local", "web-library"]) {
+      expect(readRecipe(name), name).toContain(
         'AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}"',
       );
     }
+    expect(readRecipe("dev")).toMatch(/\bjust web-library\b/);
 
     // A template that copies into .env.local must not silently disable it.
     const envExample = readFileSync(resolve(__dirname, "../.env.example"), "utf8");

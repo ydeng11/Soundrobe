@@ -9,19 +9,18 @@ project := "soundrobe"
 default:
     @echo "── Soundrobe dev commands ──"
     @echo ""
-    @echo "Start the app:"
-    @echo "  just dev                  start Tauri app with Vite HMR"
-    @echo "  just web-local <root>     start the local browser service for mounted libraries"
+    @echo "Run the web service:"
+    @echo "  just dev <library>        serve one library, with live reload of src/"
+    @echo "  just web-library <folder> build and serve one library"
+    @echo "  just web-local <root>     build and serve every library under a folder"
     @echo ""
     @echo "Develop:"
-    @echo "  just install              install app dependencies"
-    @echo "  just build                build for production"
-    @echo "  just test                 run all unit tests"
+    @echo "  just install              install dependencies"
+    @echo "  just build                build the browser workspace"
+    @echo "  just test                 run all tests of the service"
     @echo "  just typecheck            run TypeScript type checker"
     @echo "  just check                typecheck + test"
     @echo "  just smoke-openrouter     run credentialed OpenRouter release gate"
-    @echo "  just smoke-assistant      run live native assistant loopback"
-    @echo "  just smoke-cover-picker   run macOS native picker cancel gate"
     @echo "  just smoke-background     run the offline background-tagging smoke over synthetic media"
     @echo "  just eval-auto-tag        run deterministic metadata-only auto-tag evaluation"
     @echo "  just eval-auto-tag-ground-truth audit the complete reviewed expectation ledger"
@@ -34,9 +33,17 @@ default:
     @echo "  just eval-auto-tag-score  score reviewed native evaluation results offline"
     @echo "  just eval-auto-tag-live   run the explicit credentialed native evaluation"
     @echo ""
-    @echo "Ship:"
-    @echo "  just dist <target>        build distributable (mac|win|linux)"
-    @echo "  just dist-mac-intel       cross-build deterministic Intel macOS bundles"
+    @echo "Desktop app (releases paused):"
+    @echo "  just desktop-install      install its dependencies"
+    @echo "  just desktop-dev          start the Tauri app with Vite HMR"
+    @echo "  just desktop-check        typecheck + test"
+    @echo "  just desktop-build        build for production"
+    @echo "  just desktop-dist <target>  build distributable (mac|win|linux)"
+    @echo "  just desktop-dist-mac-intel cross-build deterministic Intel macOS bundles"
+    @echo "  just smoke-assistant      run live native assistant loopback"
+    @echo "  just smoke-assistant-ai   run credentialed assistant behavior tests"
+    @echo "  just smoke-group-albums   run the credentialed assistant grouping test"
+    @echo "  just smoke-cover-picker   run macOS native picker cancel gate"
     @echo ""
     @echo "Legacy fe-* aliases remain temporarily and print deprecation notices."
 
@@ -49,30 +56,19 @@ _deps-check:
         echo "✓ App dependencies installed"
     fi
 
-_desktop-deps-check: _deps-check
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ ! -x desktop/node_modules/.bin/tauri ]; then
-        echo "→ Desktop dependencies not found, installing..."
-        (cd desktop && npm install)
-        echo "✓ Desktop dependencies installed"
-    fi
-
 install:
     npm install
-    cd desktop && npm install
 
-dev: _desktop-deps-check
+# Serves `library` with Vite in front, so an edit under src/ shows at once at
+# http://localhost:5173. Ends when the server does: Vite would otherwise go on
+# and pass requests to whatever else listens on the server's port.
+dev library: _deps-check
     #!/usr/bin/env bash
     set -euo pipefail
-    cd desktop
-    : "${LLM_API_KEY:?LLM_API_KEY missing — add it to .env.local}"
-    : "${LLM_MODEL:?LLM_MODEL missing — add it to .env.local}"
-    exec env \
-        SOUNDROBE_LOG="${SOUNDROBE_LOG:-trace}" \
-        AUTO_TAG_CHINESE_SCRIPT="${AUTO_TAG_CHINESE_SCRIPT:-simplified}" \
-        AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
-        npm run dev
+    export SOUNDROBE_ADDITIONAL_ORIGINS="${SOUNDROBE_ADDITIONAL_ORIGINS:-http://localhost:8080},http://localhost:5173"
+    node_modules/.bin/vite --strictPort &
+    trap 'kill $! 2>/dev/null || true' EXIT
+    just web-library {{quote(library)}}
 
 # `library_root` must contain one directory per browser-visible library, matching
 # the /libraries mount layout used by the container service.
@@ -86,7 +82,7 @@ web-local library_root: _deps-check
     fi
     data_dir="${SOUNDROBE_DATA_DIR:-$HOME/.soundrobe}"
     mkdir -p "$data_dir"
-    npm run build:web
+    npm run build
     exec env \
         SOUNDROBE_LISTEN_ADDR="${SOUNDROBE_LISTEN_ADDR:-127.0.0.1:8080}" \
         SOUNDROBE_PUBLIC_URL="${SOUNDROBE_PUBLIC_URL:-http://127.0.0.1:8080}" \
@@ -110,7 +106,7 @@ web-library library: _deps-check
     fi
     data_dir="${SOUNDROBE_DATA_DIR:-$HOME/.soundrobe}"
     mkdir -p "$data_dir"
-    npm run build:web
+    npm run build
     exec env \
         SOUNDROBE_LISTEN_ADDR="${SOUNDROBE_LISTEN_ADDR:-127.0.0.1:8080}" \
         SOUNDROBE_PUBLIC_URL="${SOUNDROBE_PUBLIC_URL:-http://127.0.0.1:8080}" \
@@ -121,27 +117,15 @@ web-library library: _deps-check
         SOUNDROBE_DATA_DIR="$data_dir" \
         cargo run --manifest-path src-tauri/Cargo.toml --bin soundrobe-server
 
-build: _desktop-deps-check
-    cd desktop && npm run build
+build: _deps-check
+    npm run build
 
-# The local gate. Every suite runs and is reported separately, so one failing
-# suite cannot hide the rest. It adds the desktop app's suites to `npm test`.
-# CI runs the same set, as separate legs and steps, for the same reason.
-test: _desktop-deps-check
-    #!/usr/bin/env bash
-    set -uo pipefail
-    status=0
-    npm run test:web || status=1
-    npm run test:rust || status=1
-    npm run test:mock-provider || status=1
-    npm run test:review-eval || status=1
-    (cd desktop && npm test) || status=1
-    (cd desktop && npm run test:rust) || status=1
-    exit "$status"
+# Every suite runs and is reported by name, so one failure cannot hide another.
+test: _deps-check
+    npm test
 
-typecheck: _desktop-deps-check
+typecheck: _deps-check
     npm run typecheck
-    cd desktop && npm run typecheck
 
 check: typecheck test
     echo "✓ All checks passed"
@@ -152,18 +136,6 @@ smoke-openrouter:
 # Explicitly selected real-data gate; the Rust test copies media before reading tags.
 smoke-auto-tag-latency source:
     SOUNDROBE_LATENCY_SOURCE={{quote(source)}} cargo test --manifest-path src-tauri/Cargo.toml live_auto_tag_deepseek_latency -- --ignored --nocapture
-
-smoke-assistant-ai:
-    cd desktop/src-tauri && cargo test -- --ignored --nocapture same_intent_read_only_produces_safe_outcome mutating_request_always_has_action_batch_or_tool_call live_missing_genre_value_reaches_conditional_patch_after_inspection live_navidrome_artists_intent_preserves_display_credit_and_collaborators live_group_by_base_title_reaches_schema_valid_mutation
-
-smoke-group-albums:
-    cd desktop/src-tauri && cargo test -- --ignored --nocapture live_group_by_base_title_reaches_schema_valid_mutation
-
-smoke-assistant: _desktop-deps-check
-    cd desktop && npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-openrouter.spec.ts
-
-smoke-cover-picker: _desktop-deps-check
-    cd desktop && npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-cover-picker.spec.ts
 
 # Offline and deterministic: generated FLACs from the reviewed synthetic album,
 # resolved through a stubbed provider. No credentials, no real media, no network.
@@ -375,35 +347,93 @@ model model_name="":
         fi
     fi
 
-dist target="": _desktop-deps-check
+# ── Desktop app (desktop/) ──────────────────────────────────────────
+# Its releases are paused; these commands keep it building and tested.
+
+_desktop-deps-check: _deps-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x desktop/node_modules/.bin/tauri ]; then
+        echo "→ Desktop dependencies not found, installing..."
+        (cd desktop && npm install)
+        echo "✓ Desktop dependencies installed"
+    fi
+
+desktop-install: install
+    cd desktop && npm install
+
+desktop-dev: _desktop-deps-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd desktop
+    : "${LLM_API_KEY:?LLM_API_KEY missing — add it to .env.local}"
+    : "${LLM_MODEL:?LLM_MODEL missing — add it to .env.local}"
+    exec env \
+        SOUNDROBE_LOG="${SOUNDROBE_LOG:-trace}" \
+        AUTO_TAG_CHINESE_SCRIPT="${AUTO_TAG_CHINESE_SCRIPT:-simplified}" \
+        AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
+        npm run dev
+
+desktop-build: _desktop-deps-check
+    cd desktop && npm run build
+
+desktop-test: _desktop-deps-check
+    #!/usr/bin/env bash
+    set -uo pipefail
+    cd desktop
+    status=0
+    npm test || status=1
+    npm run test:rust || status=1
+    exit "$status"
+
+desktop-typecheck: _desktop-deps-check
+    cd desktop && npm run typecheck
+
+desktop-check: desktop-typecheck desktop-test
+    echo "✓ All desktop checks passed"
+
+desktop-dist target="": _desktop-deps-check
     cd desktop && npm run dist:{{ target }}
 
-dist-mac-intel: _desktop-deps-check
+desktop-dist-mac-intel: _desktop-deps-check
     cd desktop && CI=true npm run dist:mac -- --target x86_64-apple-darwin
 
+# The assistant and the native cover picker exist only in the desktop app.
+smoke-assistant-ai:
+    cd desktop/src-tauri && cargo test -- --ignored --nocapture same_intent_read_only_produces_safe_outcome mutating_request_always_has_action_batch_or_tool_call live_missing_genre_value_reaches_conditional_patch_after_inspection live_navidrome_artists_intent_preserves_display_credit_and_collaborators live_group_by_base_title_reaches_schema_valid_mutation
+
+smoke-group-albums:
+    cd desktop/src-tauri && cargo test -- --ignored --nocapture live_group_by_base_title_reaches_schema_valid_mutation
+
+smoke-assistant: _desktop-deps-check
+    cd desktop && npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-openrouter.spec.ts
+
+smoke-cover-picker: _desktop-deps-check
+    cd desktop && npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-cover-picker.spec.ts
+
 fe-install:
-    @echo "DEPRECATED: use 'just install'"
-    just install
+    @echo "DEPRECATED: use 'just desktop-install'"
+    just desktop-install
 
 fe-dev:
-    @echo "DEPRECATED: use 'just dev'"
-    just dev
+    @echo "DEPRECATED: use 'just desktop-dev'"
+    just desktop-dev
 
 fe-build:
-    @echo "DEPRECATED: use 'just build'"
-    just build
+    @echo "DEPRECATED: use 'just desktop-build'"
+    just desktop-build
 
 fe-test:
-    @echo "DEPRECATED: use 'just test'"
-    just test
+    @echo "DEPRECATED: use 'just desktop-test'"
+    just desktop-test
 
 fe-typecheck:
-    @echo "DEPRECATED: use 'just typecheck'"
-    just typecheck
+    @echo "DEPRECATED: use 'just desktop-typecheck'"
+    just desktop-typecheck
 
 fe-check:
-    @echo "DEPRECATED: use 'just check'"
-    just check
+    @echo "DEPRECATED: use 'just desktop-check'"
+    just desktop-check
 
 fe-smoke-openrouter:
     @echo "DEPRECATED: use 'just smoke-openrouter'"
@@ -429,9 +459,9 @@ fe-model model_name="":
     just model "{{ model_name }}"
 
 fe-dist target="":
-    @echo "DEPRECATED: use 'just dist'"
-    just dist "{{ target }}"
+    @echo "DEPRECATED: use 'just desktop-dist'"
+    just desktop-dist "{{ target }}"
 
 fe-dist-mac-intel:
-    @echo "DEPRECATED: use 'just dist-mac-intel'"
-    just dist-mac-intel
+    @echo "DEPRECATED: use 'just desktop-dist-mac-intel'"
+    just desktop-dist-mac-intel

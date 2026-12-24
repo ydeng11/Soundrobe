@@ -48,7 +48,7 @@ jobs:
         run: npm run typecheck
       - name: Build renderer
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run build:web
+        run: npm run build
       - name: Run desktop renderer tests
         if: ${{ !cancelled() && steps.install-desktop.outcome == 'success' }}
         run: npm test
