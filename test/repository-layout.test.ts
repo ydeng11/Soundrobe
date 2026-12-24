@@ -162,4 +162,13 @@ describe("vitest file selection", () => {
       }
     }
   }, 60_000);
+
+  it("sends no secrets, desktop code or copies of the repository to the image build", () => {
+    // The build copies everything it is sent. `.env.local` holds the AI key, and
+    // `.claude` and `.amp` hold whole worktrees and snapshots: gigabytes.
+    const ignored = readFileSync(resolve(repositoryRoot, ".dockerignore"), "utf8").split("\n");
+    expect(ignored).toEqual(
+      expect.arrayContaining([".env*", ".claude", ".amp", "desktop", "src-tauri/target"]),
+    );
+  });
 });

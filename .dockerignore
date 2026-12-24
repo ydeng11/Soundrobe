@@ -1,4 +1,7 @@
 .git
+.env*
+.claude
+.amp
 .planning
 .agents
 .codex

@@ -145,6 +145,9 @@ describe("package scripts", () => {
     expect(workflow).toContain("Smoke-test the image before publication");
     expect(workflow).toContain("--read-only");
     expect(workflow).toContain("--cap-drop ALL");
+    // The runner owns the folders it mounts, and the image's own account may not
+    // write to them: the server would stop before it answers.
+    expect(workflow).toContain('--user "$(id -u):$(id -g)"');
     expect(workflow).toContain("Publish multi-architecture image");
     expect(workflow).toContain("push: true");
   });

@@ -13,6 +13,7 @@
 .env.local
 .env.web
 .soundrobe-web-local/
+data/soundrobe/
 *.log
 .cache/
 cache.db

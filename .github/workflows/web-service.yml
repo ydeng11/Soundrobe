@@ -72,6 +72,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/soundrobe-config" "$RUNNER_TEMP/soundrobe-library"
           docker run --detach --rm \
             --name soundrobe-web-smoke \
+            --user "$(id -u):$(id -g)" \
             --read-only \
             --tmpfs /tmp \
             --cap-drop ALL \
