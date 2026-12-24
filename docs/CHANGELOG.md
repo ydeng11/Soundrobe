@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-24
+
+This is the first version published as a container image, `ghcr.io/ydeng11/soundrobe`.
+
 - Running Soundrobe from its source code now means running the web service: `just dev <library>` serves one library in the browser with live reload, and `just build`, `just test` and `just check` cover the service only. The desktop app's commands start with `desktop-`, such as `just desktop-dev` and `just desktop-dist mac`.
 - The browser workspace is a smaller download: about 40% less script and half the styles, because it no longer carries the desktop app's code. Nothing looks or works differently.
 - Settings changes, deleting from the library, Monitoring actions and assistant commands made in the browser now wait for automatic tagging to finish, and are refused with "another auto-tag operation is already running; try again when it finishes". The server meant to hold them back already, but never recognised the command names the browser sends, so they could run beside a tagging run and write the same release. The same applies under the other long operations (audit, organizer, lyrics, assistant): browser tag saves are refused while one of those runs.
@@ -681,7 +685,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   successfully, tests protected provider credentials after a masked key is
   cleared, and sorts the browser Format column by codec.
 
-## [Desktop 0.1.12] - unreleased
+## [Desktop 0.1.12] - 2026-12-24
 
 The desktop app's releases pause after this one. Soundrobe goes on as a web service that you run in a container and use in the browser.
 

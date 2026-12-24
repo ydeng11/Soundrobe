@@ -1,6 +1,6 @@
 [package]
 name = "soundrobe"
-version = "0.1.11"
+version = "0.1.12"
 description = "Audio metadata web service, and the library its desktop app is built on"
 authors = ["Soundrobe Contributors"]
 license = "MIT"
