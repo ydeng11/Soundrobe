@@ -215,7 +215,8 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          appimage="$(find desktop/src-tauri/target/release/bundle/appimage -name '*.AppImage' -print -quit)"
+          # Tauri keeps its packaging tools, also AppImages, in a subfolder.
+          appimage="$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -print -quit)"
           test -n "$appimage"
           chmod +x "$appimage"
           set +e
@@ -275,7 +276,7 @@ jobs:
           files: |
             release-assets/**/*.dmg
             release-assets/**/*-setup.exe
-            release-assets/**/*.AppImage
+            release-assets/**/soundrobe-*.AppImage
             release-assets/**/*.deb
             release-assets/**/*.app.tar.gz
             release-assets/**/*.sig

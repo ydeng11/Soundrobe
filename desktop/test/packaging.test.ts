@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { namedStep, runShell, type ReleaseWorkflow } from "../../test/helpers/workflow";
 
@@ -230,12 +232,37 @@ describe("desktop app packaging", () => {
     expect(publish.uses).toBe("softprops/action-gh-release@v2");
     expect(publish.with?.files).toContain("release-assets/**/*.dmg");
     expect(publish.with?.files).toContain("release-assets/**/*-setup.exe");
-    expect(publish.with?.files).toContain("release-assets/**/*.AppImage");
+    // Tauri leaves its own packaging tools, also AppImages, beside the app's.
+    expect(publish.with?.files).toContain("release-assets/**/soundrobe-*.AppImage");
+    expect(publish.with?.files).not.toContain("release-assets/**/*.AppImage");
     expect(publish.with?.files).toContain("release-assets/**/*.deb");
     expect(publish.with?.files).toContain("release-assets/**/*.sig");
     expect(publish.with?.files).toContain("release-assets/**/*.app.tar.gz");
     expect(publish.with?.files).toContain("release-assets/latest.json");
     expect(publish.with?.fail_on_unmatched_files).toBe(true);
+  });
+
+  it("starts Soundrobe in the AppImage check, not one of Tauri's packaging tools", () => {
+    const workflow = parse(
+      readFileSync(resolve(__dirname, "../../.github/workflows/desktop-release.yml"), "utf8"),
+    ) as ReleaseWorkflow;
+    const smoke = namedStep(workflow, "bundle", "Smoke Linux AppImage bundle");
+    const search = smoke.run?.split("\n").find((line) => line.startsWith("appimage="));
+    const root = mkdtempSync(join(tmpdir(), "soundrobe-appimage-"));
+    const folder = join(root, "desktop/src-tauri/target/release/bundle/appimage");
+
+    try {
+      mkdirSync(join(folder, "tools"), { recursive: true });
+      writeFileSync(join(folder, "tools/linuxdeploy-x86_64.AppImage"), "");
+      const found = () =>
+        execFileSync("bash", ["-c", `${search}\necho "$appimage"`], { cwd: root, encoding: "utf8" }).trim();
+
+      expect(found()).toBe("");
+      writeFileSync(join(folder, "soundrobe-1.2.3-linux-x64.AppImage"), "");
+      expect(found()).toMatch(/\/appimage\/soundrobe-1\.2\.3-linux-x64\.AppImage$/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("runs test-only embedded WebdriverIO coverage on every desktop platform", () => {
