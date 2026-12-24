@@ -288,7 +288,7 @@ export function ExtraTagsEditor({
             <input
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
-              className="w-full rounded-lg border border-border bg-white px-3 py-1.5 text-[12px] outline-none focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.16)]"
+              className="w-full rounded-lg border border-border bg-white px-3 py-1.5 text-[12px] outline-clear focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.16)]"
               placeholder="Search tags"
             />
           </label>
@@ -341,7 +341,7 @@ export function ExtraTagsEditor({
                         setActiveKeyId(null);
                       }
                     }}
-                    className={`h-8 w-full bg-transparent border border-transparent rounded-md px-2 text-[12px] font-medium outline-none focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)] ${
+                    className={`h-8 w-full bg-transparent border border-transparent rounded-md px-2 text-[12px] font-medium outline-clear focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)] ${
                       row.deleted ? "line-through" : ""
                     }`}
                     placeholder="Tag key"
@@ -350,7 +350,7 @@ export function ExtraTagsEditor({
                 <input
                   value={row.value}
                   onChange={(event) => updateRow(row.id, { value: event.target.value })}
-                  className={`h-8 bg-transparent border border-transparent rounded-md px-2 text-[12px] outline-none focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)] ${
+                  className={`h-8 bg-transparent border border-transparent rounded-md px-2 text-[12px] outline-clear focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.14)] ${
                     row.deleted ? "line-through" : ""
                   }`}
                   placeholder="Value"

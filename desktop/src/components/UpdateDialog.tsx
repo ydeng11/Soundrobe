@@ -40,7 +40,7 @@ export function UpdateDialog({
     : null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-xs">
       <div
         role="dialog"
         aria-modal="true"

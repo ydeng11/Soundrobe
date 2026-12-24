@@ -51,7 +51,7 @@ describe("repository layout", () => {
     const locked = (path: string) =>
       Object.keys(read(path).packages).map((entry) => entry.split("node_modules/").at(-1)!);
     const desktopOnly = (name: string) =>
-      /^(@tauri-apps\/|@wdio\/|webdriver|mocha$|tailwindcss$|autoprefixer$)/.test(name);
+      /^(@tauri-apps\/|@wdio\/|webdriver|mocha$|@?tailwindcss(\/|$))/.test(name);
 
     expect(declared("package.json").filter(desktopOnly)).toEqual([]);
     expect(locked("package-lock.json").filter(desktopOnly)).toEqual([]);

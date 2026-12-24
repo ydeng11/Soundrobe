@@ -157,10 +157,10 @@ export function BatchEditor({
         </div>
       </div>
 
-      <div className="flex-1 px-5 py-4 space-y-5">
+      <div className="flex-1 px-5 py-4 stack-y-5">
         {/* Cover art preview */}
         <div>
-          <div className="w-full aspect-square max-w-[220px] mx-auto rounded-xl overflow-hidden bg-surface-alt border border-border shadow-sm">
+          <div className="w-full aspect-square max-w-[220px] mx-auto rounded-xl overflow-hidden bg-surface-alt border border-border shadow-xs">
             {coverDataUrl ? (
               <img
                 src={coverDataUrl}
@@ -230,7 +230,7 @@ export function BatchEditor({
         </div>
 
         {/* Batch fields with suggestions */}
-        <div className="space-y-3">
+        <div className="stack-y-3">
           {BATCH_FIELDS.map((f) => (
             <BatchField
               key={f.key}
@@ -400,7 +400,7 @@ function BatchField({
           onFocus={handleFocus}
           onKeyDown={handleKeyDown}
           placeholder={hasDiffering ? `${placeholder} (mixed values)` : placeholder}
-          className="w-full bg-white border border-border rounded-lg px-3 py-1.5 text-[12px] text-text-primary placeholder-text-muted/40 outline-none transition-all focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.2)]"
+          className="w-full bg-white border border-border rounded-lg px-3 py-1.5 text-[12px] text-text-primary placeholder-text-muted/40 outline-clear transition-all focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.2)]"
         />
         {open && filtered.length > 0 && (
           <div

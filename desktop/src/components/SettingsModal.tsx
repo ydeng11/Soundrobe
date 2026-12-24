@@ -211,7 +211,7 @@ export function SettingsModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-xs">
       <div className="w-[400px] rounded-xl bg-white border border-border shadow-xl shadow-black/10">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-border/60">
@@ -261,7 +261,7 @@ export function SettingsModal({
               onClick={() => setActiveTab(id)}
               className={`flex-1 px-3 py-1.5 text-[11px] font-medium rounded-md transition-all ${
                 activeTab === id
-                  ? "bg-white text-text-primary shadow-sm"
+                  ? "bg-white text-text-primary shadow-xs"
                   : "text-text-muted hover:text-text-secondary"
               }`}
             >
@@ -303,7 +303,7 @@ export function SettingsModal({
               {saveError && <ErrorBanner message={saveError} />}
 
               {activeTab === "providers" && (
-                <div className="space-y-4" role="tabpanel">
+                <div className="stack-y-4" role="tabpanel">
                   <FieldRow label="Provider" description="LLM service provider">
                     <select
                       value={settings.llmProvider}
@@ -338,8 +338,8 @@ export function SettingsModal({
                       placeholder="sk-… (leave blank to keep current)"
                     />
                     <p className="text-[10px] text-text-muted/60 mt-1">
-                      Can also be set via the <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_API_KEY</code> env var, which is only sent to the endpoint{" "}
-                      <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_PROVIDER</code> and <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_BASE_URL</code> name
+                      Can also be set via the <code className="text-[10px] bg-surface-alt/50 px-1 rounded-sm">LLM_API_KEY</code> env var, which is only sent to the endpoint{" "}
+                      <code className="text-[10px] bg-surface-alt/50 px-1 rounded-sm">LLM_PROVIDER</code> and <code className="text-[10px] bg-surface-alt/50 px-1 rounded-sm">LLM_BASE_URL</code> name
                     </p>
                   </FieldRow>
 
@@ -357,7 +357,7 @@ export function SettingsModal({
                         placeholder={PROVIDER_DEFAULTS[settings.llmProvider]?.baseUrl ?? ""}
                       />
                       <p className="text-[10px] text-text-muted/60 mt-1">
-                        Also set via <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_BASE_URL</code> env var
+                        Also set via <code className="text-[10px] bg-surface-alt/50 px-1 rounded-sm">LLM_BASE_URL</code> env var
                       </p>
                     </FieldRow>
                   )}
@@ -401,7 +401,7 @@ export function SettingsModal({
               )}
 
               {activeTab === "metadata" && (
-                <div className="space-y-4" role="tabpanel">
+                <div className="stack-y-4" role="tabpanel">
                   <FieldRow label="Lyrics API URL" description="Base URL for lyrics API (e.g. https://lrclib.net/api)">
                     <InputField
                       value={settings.lyricsApiUrl}
@@ -488,7 +488,7 @@ export function SettingsModal({
                                       clearTags: settings.clearTags.filter((tag) => tag !== tagId),
                                     })
                                   }
-                                  className="inline-flex h-4 w-4 items-center justify-center rounded text-text-muted hover:text-text-primary"
+                                  className="inline-flex h-4 w-4 items-center justify-center rounded-sm text-text-muted hover:text-text-primary"
                                 >
                                   <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                     <path d="M6 6 18 18M18 6 6 18" />
@@ -508,7 +508,7 @@ export function SettingsModal({
               )}
 
               {activeTab === "advanced" && (
-                <div className="space-y-4" role="tabpanel">
+                <div className="stack-y-4" role="tabpanel">
                   <ToggleRow
                     label="Auto-apply Assistant Actions"
                     description="When enabled, the assistant applies low-risk tag changes without manual approval. Medium/high risk actions still require confirmation."
@@ -568,7 +568,7 @@ export function SettingsModal({
               className={`px-4 py-1.5 text-[11.5px] font-medium rounded-lg transition-all ${
                 loading || saving
                   ? "bg-accent/20 text-accent/60 cursor-not-allowed"
-                  : "bg-accent text-white hover:bg-accent/90 shadow-sm active:scale-[0.97]"
+                  : "bg-accent text-white hover:bg-accent/90 shadow-xs active:scale-[0.97]"
               }`}
             >
               {saving ? (
@@ -603,7 +603,7 @@ export function SettingsModal({
 // ── Helpers ──────────────────────────────────────────────────────
 
 const INPUT_CLASS =
-  "w-full bg-white border border-border rounded-lg px-3 py-1.5 text-[12px] text-text-primary placeholder-text-muted/40 outline-none transition-all focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.2)]";
+  "w-full bg-white border border-border rounded-lg px-3 py-1.5 text-[12px] text-text-primary placeholder-text-muted/40 outline-clear transition-all focus:border-accent/60 focus:shadow-[0_0_0_3px_rgba(0,122,255,0.2)]";
 
 function FieldRow({
   label,
@@ -671,7 +671,7 @@ function ToggleRow({
         }`}
       >
         <span
-          className={`absolute top-0.5 left-0.5 inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+          className={`absolute top-0.5 left-0.5 inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
             checked ? "translate-x-4" : "translate-x-0"
           }`}
         />
@@ -787,7 +787,7 @@ function ModelSelector({
         )}
       </div>
       <p className="text-[10px] text-text-muted/60 mt-1">
-        Also set via <code className="text-[10px] bg-surface-alt/50 px-1 rounded">LLM_MODEL</code> env var
+        Also set via <code className="text-[10px] bg-surface-alt/50 px-1 rounded-sm">LLM_MODEL</code> env var
       </p>
     </FieldRow>
   );

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The desktop app now needs macOS 13.3 or later. Before, it named no minimum and also opened on older systems. Its new styling library needs the web view that came with macOS 13.3. It looks the same as before. The web service is not affected.
+
 ## [0.1.12] - 2026-12-24
 
 This is the first version published as a container image, `ghcr.io/ydeng11/soundrobe`.

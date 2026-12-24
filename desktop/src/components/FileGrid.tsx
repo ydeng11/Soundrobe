@@ -523,7 +523,7 @@ export function FileGrid({
             {ci < COLUMNS.length - 1 && (
               <div
                 onMouseDown={(e) => handleResizeStart(e, ci)}
-                className="shrink-0 w-[5px] cursor-col-resize bg-border hover:bg-accent/40 active:bg-accent/60 transition-all duration-200 self-stretch mx-0 rounded-sm group-hover:bg-accent/20"
+                className="shrink-0 w-[5px] cursor-col-resize bg-border hover:bg-accent/40 active:bg-accent/60 transition-all duration-200 self-stretch mx-0 rounded-xs group-hover:bg-accent/20"
               />
             )}
           </React.Fragment>
@@ -714,13 +714,13 @@ const FileGridRow = memo(function FileGridRow({
         isPrimary
           ? "bg-table-selected border-table-selectedBorder shadow-[inset_2px_0_0_0_rgba(0,122,255,0.5)]"
           : isMulti
-            ? "bg-table-selected/60"
+            ? "bg-table-selectedMulti"
             : auditClass
               ? auditClass
               : isAltRow
                 ? "bg-table-alt"
                 : "bg-table-row",
-        "hover:bg-table-selected/40",
+        "hover:bg-table-selectedHover",
       ].join(" ");
 
   return (
@@ -782,7 +782,7 @@ function AuditMarker({ summary }: { summary: TrackAuditSummary }) {
 
   return (
     <span
-      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none ${className}`}
+      className={`shrink-0 rounded-sm border px-1.5 py-0.5 text-[10px] font-medium leading-none ${className}`}
       title={summary.hasManualReview ? "Audit findings need attention" : "Audit fixes were applied"}
     >
       {label}

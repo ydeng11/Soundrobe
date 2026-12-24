@@ -16,7 +16,7 @@ interface Props {
   onRecoveryResolved?: (reviewId: string) => void;
 }
 const buttonClass =
-  "rounded border border-border px-3 py-1.5 text-xs hover:bg-surface-hover disabled:opacity-50";
+  "rounded-sm border border-border px-3 py-1.5 text-xs hover:bg-surface-hover disabled:opacity-50";
 function label(key: string) {
   return key
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -62,7 +62,7 @@ function Artwork({
     };
   }, [reviewId, art.id]);
   return (
-    <figure className="rounded border border-border p-2 min-w-0">
+    <figure className="rounded-sm border border-border p-2 min-w-0">
       {url && (
         <button
           type="button"
@@ -249,7 +249,7 @@ export function AutoTagReview({
     ),
   );
   return (
-    <section className="p-4 space-y-4 text-sm" aria-label="Album review">
+    <section className="p-4 stack-y-4 text-sm" aria-label="Album review">
       <div>
         <h3 className="font-semibold break-all">{review.albumPath}</h3>
         <p>
@@ -288,10 +288,10 @@ export function AutoTagReview({
         ),
       )}
       {review.recoveryRequired && !review.canRevert && (
-        <div className="space-y-2">
+        <div className="stack-y-2">
           <p>Only files recorded for recovery are shown. Review the current metadata before deciding.</p>
           {review.recoveryFiles?.map((file) => (
-            <section key={file.path} className="rounded border border-border p-2">
+            <section key={file.path} className="rounded-sm border border-border p-2">
               <p className="break-all">{file.path}</p>
               {file.currentMetadata && (
                 <details>
@@ -452,7 +452,7 @@ export function AutoTagReview({
           </table>
         </section>
       )}
-      <div className="space-y-2">
+      <div className="stack-y-2">
         {paths.map((path) => {
           const fieldReviews = review.fieldReviews?.filter((field) => field.path === path) ?? [];
           const before: Record<string, unknown> =
@@ -479,7 +479,7 @@ export function AutoTagReview({
             <details
               key={path}
               open={visible.length > 0}
-              className="rounded border border-border p-2"
+              className="rounded-sm border border-border p-2"
             >
               <summary className="cursor-pointer break-all">
                 {path.split(/[\\/]/).pop()} · {changed.length} changed field

@@ -243,7 +243,7 @@ export function ConvertDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-xs"
       onClick={onClose}
       onKeyDown={(event) => {
         if (event.key === "Escape") onClose();
@@ -277,7 +277,7 @@ export function ConvertDialog({
         </div>
 
         <form onSubmit={handleSubmit}>
-          <div className="p-4 space-y-3.5">
+          <div className="p-4 stack-y-3.5">
             <div>
               <label className="block text-[11px] font-medium text-text-muted uppercase tracking-wider mb-2">
                 Direction
@@ -335,7 +335,7 @@ export function ConvertDialog({
                   onChange={(event) =>
                     setSourceTag(event.target.value as ConvertSourceTag)
                   }
-                  className="w-full h-[32px] px-3 text-[12px] bg-surface-alt border border-border rounded-lg text-text-primary outline-none focus:border-accent/60 focus:bg-white transition-colors"
+                  className="w-full h-[32px] px-3 text-[12px] bg-surface-alt border border-border rounded-lg text-text-primary outline-clear focus:border-accent/60 focus:bg-white transition-colors"
                 >
                   {CONVERT_SOURCE_TAGS.map((tag) => (
                     <option key={tag.key} value={tag.key}>
@@ -360,7 +360,7 @@ export function ConvertDialog({
                     ? "%{track}% - %{title}%%{ext}%"
                     : "%{track}% - %{title}%"
                 }
-                className="w-full h-[32px] px-3 text-[12px] bg-surface-alt border border-border rounded-lg text-text-primary placeholder-text-muted/50 outline-none focus:border-accent/60 focus:bg-white transition-colors font-mono"
+                className="w-full h-[32px] px-3 text-[12px] bg-surface-alt border border-border rounded-lg text-text-primary placeholder-text-muted/50 outline-clear focus:border-accent/60 focus:bg-white transition-colors font-mono"
                 spellCheck={false}
               />
               <p className="text-[10.5px] text-text-muted mt-1 leading-relaxed">
@@ -372,7 +372,7 @@ export function ConvertDialog({
               <label className="block text-[11px] font-medium text-text-muted uppercase tracking-wider mb-1.5">
                 Preview
               </label>
-              <div className="bg-surface-alt rounded-lg border border-border p-3 space-y-2 min-h-[60px]">
+              <div className="bg-surface-alt rounded-lg border border-border p-3 stack-y-2 min-h-[60px]">
                 {!track ? (
                   <div className="text-[11px] text-text-muted italic">
                     {trackCount === 0
@@ -401,7 +401,7 @@ export function ConvertDialog({
                           {Object.entries(preview.fields).map(([key, value]) => (
                             <span
                               key={key}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-accent/8 border border-accent/15 rounded text-[10.5px] text-accent font-medium"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-accent/15 rounded-sm text-[10.5px] text-accent font-medium"
                             >
                               <span className="uppercase opacity-70">{key}</span>
                               <span>=</span>

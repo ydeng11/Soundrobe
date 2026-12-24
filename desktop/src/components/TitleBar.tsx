@@ -173,7 +173,7 @@ export function TitleBar({
           <span className="text-text-muted/50 tabular-nums">({trackCount})</span>
           <button
             onClick={onRefresh}
-            className="inline-flex items-center justify-center w-5 h-5 text-text-muted hover:text-text-primary rounded hover:bg-surface-hover transition-all shrink-0"
+            className="inline-flex items-center justify-center w-5 h-5 text-text-muted hover:text-text-primary rounded-sm hover:bg-surface-hover transition-all shrink-0"
             title="Refresh library (⌘R)"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -201,7 +201,7 @@ export function TitleBar({
             value={filterText}
             onChange={(e) => onFilterChange(e.target.value)}
             placeholder="Filter files..."
-            className="w-full h-[26px] bg-surface-alt/80 border border-border/80 rounded-full pl-8 pr-3 text-[12px] text-text-primary placeholder-text-muted/60 outline-none transition-all duration-200 focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.12)]"
+            className="w-full h-[26px] bg-surface-alt/80 border border-border/80 rounded-full pl-8 pr-3 text-[12px] text-text-primary placeholder-text-muted/60 outline-clear transition-all duration-200 focus:border-accent/60 focus:bg-white focus:shadow-[0_0_0_3px_rgba(0,122,255,0.12)]"
           />
           {filterText && (
             <button
@@ -300,7 +300,7 @@ export function TitleBar({
         )}
       </div>
 
-      {onAutoTagResults && <button type="button" onClick={onAutoTagResults} disabled={autoTagging || saving || reverting} className="px-2 py-1 text-xs rounded hover:bg-surface-hover disabled:opacity-50" title="Open auto-tag results and pending reviews">Results</button>}
+      {onAutoTagResults && <button type="button" onClick={onAutoTagResults} disabled={autoTagging || saving || reverting} className="px-2 py-1 text-xs rounded-sm hover:bg-surface-hover disabled:opacity-50" title="Open auto-tag results and pending reviews">Results</button>}
 
       {/* Auto-Tag button */}
       <button
@@ -456,7 +456,7 @@ export function TitleBar({
         onClick={onToggleAssistant}
         aria-label="AI Assistant"
         aria-pressed={assistantOpen}
-        className={`no-drag inline-flex h-7 w-7 items-center justify-center rounded-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+        className={`no-drag inline-flex h-7 w-7 items-center justify-center rounded-lg transition-all focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-accent/40 ${
           assistantOpen
             ? "bg-accent/10 text-accent"
             : "text-text-muted hover:bg-surface-hover hover:text-text-primary"

@@ -103,7 +103,7 @@ export function AutoTagSummaryDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-xs"
       onClick={() => {
         if (!reviewActing) onClose();
       }}
@@ -206,7 +206,7 @@ export function AutoTagSummaryDialog({
               )}
             </div>
 
-            <div className="overflow-y-auto max-h-[55vh] p-3 space-y-1.5">
+            <div className="overflow-y-auto max-h-[55vh] p-3 stack-y-1.5">
               {visibleSummary.items.map((item) => (
                 <div
                   key={item.reviewId ?? item.albumPath}
@@ -223,7 +223,7 @@ export function AutoTagSummaryDialog({
                   {item.reviewId && (
                     <button
                       type="button"
-                      className="shrink-0 rounded border border-border px-2 py-1 text-xs hover:bg-surface-hover"
+                      className="shrink-0 rounded-sm border border-border px-2 py-1 text-xs hover:bg-surface-hover"
                       onClick={() => {
                         setSelectedReview(item.reviewId!);
                         setTab("review");

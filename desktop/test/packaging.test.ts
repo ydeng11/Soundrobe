@@ -28,6 +28,13 @@ describe("desktop app packaging", () => {
     expect(bundle.longDescription).toMatch(/^Soundrobe is /);
   });
 
+  // The app draws with the web view of the installed macOS. Tailwind 4 needs
+  // Safari 16.4, which came with 13.3: on older systems parts would go missing.
+  it("refuses to open on a macOS whose web view is too old for its styles", () => {
+    const plist = readFileSync(resolve(__dirname, "../src-tauri/Info.plist"), "utf8");
+    expect(plist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.3<\/string>/);
+  });
+
   // The app has its own version: the service can move on without it.
   it("keeps the desktop version synchronized across Tauri, Rust, and npm", () => {
     const { version } = readPackageJson();
