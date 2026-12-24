@@ -38,19 +38,23 @@ function writeArtifacts(root: string, version = "1.2.3") {
 }
 
 describe("updater manifest generator", () => {
-  it("extracts plain-text notes from the exact versioned changelog section", () => {
+  it("extracts plain-text notes from the desktop section with that exact version", () => {
     const changelog = `# Changelog
 
 ## [Unreleased]
 
 - Future work
 
-## [1.2.3] - 2026-08-14
+## [Desktop 1.2.3] - 2026-08-14
 
 ### Added
 
 - **Signed updates** — Install from [GitHub](https://github.com/example).
 - Uses \`latest.json\`.
+
+## [1.2.3] - 2026-08-10
+
+- A web service release that has the same number
 
 ## [1.2.2] - 2026-08-01
 
@@ -61,7 +65,7 @@ describe("updater manifest generator", () => {
       "Added\n\n- Signed updates — Install from GitHub.\n- Uses latest.json.",
     );
     expect(() => releaseNotesFromChangelog(changelog, "1.2.4")).toThrow(
-      /missing changelog section.*1\.2\.4/i,
+      /missing changelog section.*Desktop 1\.2\.4/i,
     );
   });
 
@@ -71,7 +75,7 @@ describe("updater manifest generator", () => {
 
     const manifest = buildUpdaterManifest({
       assetsDir: root,
-      tag: "v1.2.3",
+      tag: "desktop-v1.2.3",
       pubDate: "2026-08-14T12:00:00Z",
       notes: "Release notes",
     });
@@ -87,7 +91,7 @@ describe("updater manifest generator", () => {
     ]);
     expect(manifest.version).toBe("1.2.3");
     expect(manifest.platforms["darwin-aarch64-app"]).toEqual({
-      url: "https://github.com/ydeng11/Soundrobe/releases/download/v1.2.3/soundrobe-1.2.3-macos-arm64.app.tar.gz",
+      url: "https://github.com/ydeng11/Soundrobe/releases/download/desktop-v1.2.3/soundrobe-1.2.3-macos-arm64.app.tar.gz",
       signature: "signature-0",
     });
     expect(manifest.platforms["linux-x86_64-deb"].url).toMatch(
@@ -104,7 +108,7 @@ describe("updater manifest generator", () => {
     rmSync(join(root, "soundrobe-1.2.3-linux-arm64.deb.sig"));
 
     expect(() =>
-      buildUpdaterManifest({ assetsDir: root, tag: "v1.2.3" }),
+      buildUpdaterManifest({ assetsDir: root, tag: "desktop-v1.2.3" }),
     ).toThrow(/missing updater signature.*linux-arm64\.deb/i);
   });
 
@@ -119,25 +123,25 @@ describe("updater manifest generator", () => {
     );
 
     expect(() =>
-      buildUpdaterManifest({ assetsDir: root, tag: "v1.2.3" }),
+      buildUpdaterManifest({ assetsDir: root, tag: "desktop-v1.2.3" }),
     ).toThrow(/duplicate updater artifact.*macos-arm64/i);
   });
 
-  it("rejects a tag that is not an exact SemVer release", () => {
+  it.each(["latest", "v1.2.3"])("rejects %s, which is not a desktop release tag", (tag) => {
     const root = fixtureRoot();
-    expect(() =>
-      buildUpdaterManifest({ assetsDir: root, tag: "latest" }),
-    ).toThrow(/tag must match v<semver>/i);
+    expect(() => buildUpdaterManifest({ assetsDir: root, tag })).toThrow(
+      /tag must match desktop-v<semver>/i,
+    );
   });
 
   it("rejects prerelease and build-metadata tags so latest stays stable", () => {
     const root = fixtureRoot();
 
     expect(() =>
-      buildUpdaterManifest({ assetsDir: root, tag: "v1.2.3-beta.1" }),
+      buildUpdaterManifest({ assetsDir: root, tag: "desktop-v1.2.3-beta.1" }),
     ).toThrow(/stable release/i);
     expect(() =>
-      buildUpdaterManifest({ assetsDir: root, tag: "v1.2.3+nightly" }),
+      buildUpdaterManifest({ assetsDir: root, tag: "desktop-v1.2.3+nightly" }),
     ).toThrow(/stable release/i);
   });
 });

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/github/license/ydeng11/Soundrobe)](LICENSE)
 [![Tests](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/tests.yml?branch=main&label=Tests&logo=github)](https://github.com/ydeng11/Soundrobe/actions/workflows/tests.yml)
-[![Release](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/release.yml?branch=main&label=Release&logo=github)](https://github.com/ydeng11/Soundrobe/actions/workflows/release.yml)
+[![Web service image](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/web-service.yml?label=Image&logo=docker)](https://github.com/ydeng11/Soundrobe/actions/workflows/web-service.yml)
 [![CodeQL](https://img.shields.io/github/actions/workflow/status/ydeng11/Soundrobe/codeql.yml?branch=main&label=CodeQL&logo=github)](https://github.com/ydeng11/Soundrobe/actions/workflows/codeql.yml)
 [![Commit activity](https://img.shields.io/github/commit-activity/m/ydeng11/Soundrobe)](https://github.com/ydeng11/Soundrobe/commits/main)
 

@@ -43,15 +43,21 @@ trust this public key.
 
 ## Release flow
 
-The existing Release workflow keeps all three triggers:
+Desktop releases are paused. The Desktop release workflow never runs by itself.
+It has two triggers:
 
-- a pushed `v*.*.*` tag;
-- the nightly schedule, when the synchronized app version is unpublished;
-- manual `workflow_dispatch`.
+- a pushed `desktop-v*.*.*` tag;
+- a manual `workflow_dispatch`, which publishes the current desktop version if
+  it has no release yet.
+
+A `v*.*.*` tag releases the web service image and does not touch the desktop
+app. The service must not get a GitHub release that is marked as the latest:
+installed desktop apps read `latest.json` from whichever release is.
 
 Before release, synchronize the version in `package.json`,
 `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`, then finalize the
-changelog. A pushed tag must exactly equal `v<version>`.
+changelog under a `## [Desktop X.Y.Z] - YYYY-MM-DD` heading. A pushed tag must
+exactly equal `desktop-v<version>`.
 
 The matrix retains the packaged-app smoke tests and builds:
 
@@ -87,7 +93,7 @@ green. Download the published assets into a new temporary directory and
 verify the public release surface:
 
 ```bash
-release_tag=vX.Y.Z
+release_tag=desktop-vX.Y.Z
 verification_dir="$(mktemp -d)"
 gh release download "$release_tag" \
   --repo ydeng11/Soundrobe \

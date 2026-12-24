@@ -27,6 +27,17 @@ jobs:
         with:
           ref: ${{ inputs.version != '' && github.sha || github.ref }}
 
+      - name: Check that the tag matches the service version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          PUSHED_TAG: ${{ github.ref_name }}
+        run: |
+          cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          test "$PUSHED_TAG" = "v$cargo_version" || {
+            echo "Tag $PUSHED_TAG does not match service version $cargo_version" >&2
+            exit 1
+          }
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 

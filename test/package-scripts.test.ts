@@ -27,6 +27,11 @@ interface WorkflowStep {
 }
 
 interface ReleaseWorkflow {
+  on: {
+    push?: { tags?: string[] };
+    schedule?: unknown;
+    workflow_dispatch?: unknown;
+  };
   jobs: Record<
     string,
     {
@@ -601,9 +606,46 @@ describe("package scripts", () => {
     expect(workflow).not.toContain("createCommitStatus");
   });
 
-  it("checks nightly for a new app version before publishing release bundles", () => {
+  // The web service and the desktop app are versioned apart. Before, a nightly
+  // run published desktop bundles whenever the version on main was new, and a
+  // `v*` tag published both, so releasing the service shipped the desktop app.
+  it("releases each product from its own tag, and the desktop app never on a schedule", () => {
+    const read = (name: string): ReleaseWorkflow =>
+      parse(readFileSync(resolve(__dirname, "../.github/workflows", name), "utf8"));
+    const service = read("web-service.yml");
+    const desktop = read("desktop-release.yml");
+
+    expect(service.on.push?.tags).toEqual(["v*.*.*"]);
+    expect(desktop.on.push?.tags).toEqual(["desktop-v*.*.*"]);
+    expect(Object.keys(desktop.on).sort()).toEqual(["push", "workflow_dispatch"]);
+    expect(existsSync(resolve(__dirname, "../.github/workflows/release.yml"))).toBe(false);
+
+    // Installed apps read releases/latest/download/latest.json, so the desktop
+    // release has to be the latest one, and the service must not publish one.
+    const publish = namedStep(desktop, "publish", "Create GitHub release and upload installers");
+    expect(publish.with?.make_latest).toBe(true);
+    expect(JSON.stringify(service)).not.toContain("action-gh-release");
+  });
+
+  it("refuses a service tag that does not match the service version", () => {
+    const service: ReleaseWorkflow = parse(
+      readFileSync(resolve(__dirname, "../.github/workflows/web-service.yml"), "utf8"),
+    );
+    const check = namedStep(service, "publish", "Check that the tag matches the service version");
+    const { version } = readPackageJson() as unknown as { version: string };
+    const run = (tag: string) =>
+      runShell(`cd ${JSON.stringify(resolve(__dirname, ".."))}\n${check.run}`, {}, { PUSHED_TAG: tag });
+
+    expect(check.if).toBe("startsWith(github.ref, 'refs/tags/v')");
+    expect(run(`v${version}`).status).toBe(0);
+    const wrong = run("v999.0.0");
+    expect(wrong.status).not.toBe(0);
+    expect(wrong.output).toContain("v999.0.0");
+  });
+
+  it("publishes a desktop release only for a version that has none", () => {
     const releaseWorkflow = readFileSync(
-      resolve(__dirname, "../.github/workflows/release.yml"),
+      resolve(__dirname, "../.github/workflows/desktop-release.yml"),
       "utf8",
     );
     const parsedWorkflow = parse(releaseWorkflow) as ReleaseWorkflow;
@@ -628,11 +670,7 @@ describe("package scripts", () => {
       "Create GitHub release and upload installers",
     );
 
-    expect(releaseWorkflow).toMatch(/^name: Release$/m);
-    expect(releaseWorkflow).toContain('tags:\n      - "v*.*.*"');
-    expect(releaseWorkflow).toContain("schedule:");
-    expect(releaseWorkflow).toContain('cron: "');
-    expect(releaseWorkflow).toContain("workflow_dispatch:");
+    expect(releaseWorkflow).toMatch(/^name: Desktop release$/m);
     expect(releaseWorkflow).toContain("contents: write");
     expect(releaseWorkflow).toContain("PUSHED_TAG");
     expect(releaseWorkflow).toContain("package_version");

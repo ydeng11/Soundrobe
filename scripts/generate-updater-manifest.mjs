@@ -17,19 +17,19 @@ function walk(root) {
 }
 
 function semverFromTag(tag) {
-  const semver = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-  if (!semver.test(tag)) throw new Error("tag must match v<semver>");
-  if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) {
+  const semver = /^desktop-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  if (!semver.test(tag)) throw new Error("tag must match desktop-v<semver>");
+  if (!/^desktop-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) {
     throw new Error("tag must identify a stable release without prerelease or build metadata");
   }
-  return tag.slice(1);
+  return tag.slice("desktop-v".length);
 }
 
 export function releaseNotesFromChangelog(changelog, version) {
   const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const heading = new RegExp(`^## \\[${escapedVersion}\\](?:\\s+-\\s+.*)?$`, "m");
+  const heading = new RegExp(`^## \\[Desktop ${escapedVersion}\\](?:\\s+-\\s+.*)?$`, "m");
   const match = heading.exec(changelog);
-  if (!match) throw new Error(`missing changelog section for ${version}`);
+  if (!match) throw new Error(`missing changelog section "Desktop ${version}"`);
   const remainder = changelog.slice(match.index + match[0].length).replace(/^\s+/, "");
   const nextSection = remainder.search(/^##\s+/m);
   const section = nextSection >= 0 ? remainder.slice(0, nextSection) : remainder;
