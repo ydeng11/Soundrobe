@@ -286,6 +286,41 @@ describe("package scripts", () => {
     ).toBe(0);
   });
 
+  it("runs both native app checks after one fails, and still fails", () => {
+    const { scripts } = readPackageJson();
+    const executables = {
+      npm: `echo "ran npm $*"; test "$2" != "$FAILING"`,
+      wdio: `echo "ran wdio $*"; test wdio != "$FAILING"`,
+    };
+    const run = (failing: string) => {
+      const { status, output } = runShell(scripts["test:e2e"], executables, { FAILING: failing });
+      return { status, output, ran: output.match(/^ran .*$/gm) };
+    };
+    const build = "ran npm run build:e2e";
+    const everything = [build, "ran wdio run wdio.conf.ts", "ran npm run test:e2e:authority"];
+
+    for (const [failing, command] of [
+      ["wdio", "wdio run wdio.conf.ts"],
+      ["test:e2e:authority", "npm run test:e2e:authority"],
+    ]) {
+      const { status, output, ran } = run(failing);
+      expect(ran, failing).toEqual(everything);
+      expect(status, failing).not.toBe(0);
+      expect(output.trimEnd().split("\n").at(-1), "the last line names what failed").toBe(
+        `Failed checks: ${command}`,
+      );
+    }
+
+    const passing = run("none");
+    expect(passing.ran).toEqual(everything);
+    expect(passing.status).toBe(0);
+
+    // Neither check means anything against an app that did not build.
+    const unbuilt = run("build:e2e");
+    expect(unbuilt.ran).toEqual([build]);
+    expect(unbuilt.status).not.toBe(0);
+  });
+
   it("checks out the history that the evaluation tests read", () => {
     // test_paired_cli.cjs compares provider sources at two pinned commits, which
     // a depth-1 checkout does not contain.
@@ -672,9 +707,6 @@ describe("package scripts", () => {
     );
 
     expect(scripts["build:e2e"]).toContain("--features wdio");
-    expect(scripts["test:e2e"]).toBe(
-      "npm run build:e2e && wdio run wdio.conf.ts && npm run test:e2e:authority",
-    );
     expect(scripts["test:e2e:authority"]).toContain("e2e-tauri/library-authority.mts");
     expect(wdioConfig).toContain("driverProvider: \"embedded\"");
     expect(wdioConfig).toContain("./e2e-tauri/workflows.spec.ts");
