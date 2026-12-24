@@ -13,7 +13,7 @@ if (process.platform !== "darwin" && process.platform !== "linux") {
 
 assert.equal(process.env.SOUNDROBE_E2E_MANIFEST, undefined, "requires a new test workspace");
 const binary = path.resolve(
-  "src-tauri/target", process.argv.includes("--debug") ? "debug" : "release", "soundrobe",
+  "desktop/src-tauri/target", process.argv.includes("--debug") ? "debug" : "release", "soundrobe",
 );
 fs.accessSync(binary, fs.constants.X_OK);
 const { root, manifest } = prepareE2eWorkspace();

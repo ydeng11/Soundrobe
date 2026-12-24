@@ -94,7 +94,7 @@ describe("package scripts", () => {
   it("keeps the Soundrobe identity synchronized across app manifests", () => {
     const packageJson = readPackageJson();
     const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
+      readFileSync(resolve(__dirname, "../desktop/src-tauri/tauri.conf.json"), "utf8"),
     ) as {
       productName: string;
       identifier: string;
@@ -141,7 +141,7 @@ describe("package scripts", () => {
     const packageJson = readFileSync(resolve(__dirname, "../package.json"), "utf8");
     const { version } = JSON.parse(packageJson) as { version: string };
     const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
+      readFileSync(resolve(__dirname, "../desktop/src-tauri/tauri.conf.json"), "utf8"),
     ) as { version: string };
     const cargoToml = readFileSync(
       resolve(__dirname, "../src-tauri/Cargo.toml"),
@@ -158,9 +158,11 @@ describe("package scripts", () => {
 
     expect(version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(tauriConfig.version).toBe(version);
-    expect(cargoToml).toMatch(
-      new RegExp(`^version = "${version.replaceAll(".", "\\.")}"$`, "m"),
-    );
+    const cargoVersion = new RegExp(`^version = "${version.replaceAll(".", "\\.")}"$`, "m");
+    expect(cargoToml).toMatch(cargoVersion);
+    expect(
+      readFileSync(resolve(__dirname, "../desktop/src-tauri/Cargo.toml"), "utf8"),
+    ).toMatch(cargoVersion);
     expect(providers).toContain('env!("CARGO_PKG_VERSION")');
     expect(lyrics).toContain('env!("CARGO_PKG_VERSION")');
   });
@@ -173,18 +175,13 @@ describe("package scripts", () => {
     expect(scripts.dist).toBe("tauri build");
   });
 
-  it("keeps the headless server behind an opt-in Cargo feature", () => {
+  it("builds the service by default and lets the desktop app leave it out", () => {
     const cargoToml = readFileSync(
       resolve(__dirname, "../src-tauri/Cargo.toml"),
       "utf8",
     );
-    const rustLib = readFileSync(
-      resolve(__dirname, "../src-tauri/src/lib.rs"),
-      "utf8",
-    );
 
-    expect(cargoToml).toMatch(/^default = \["desktop"\]$/m);
-    expect(cargoToml).toMatch(/^desktop = \[/m);
+    expect(cargoToml).toMatch(/^default = \["server"\]$/m);
     const serverFeature = cargoToml.match(/^server = \[([^\]]*)\]$/m)?.[1];
     expect(serverFeature).toBeDefined();
     expect(
@@ -203,9 +200,6 @@ describe("package scripts", () => {
     ]);
     expect(cargoToml).toMatch(/^name = "soundrobe-server"$/m);
     expect(cargoToml).toMatch(/^required-features = \["server"\]$/m);
-    expect(cargoToml).toMatch(/^tauri = \{[^\n]*optional = true[^\n]*\}$/m);
-    expect(rustLib).toContain('cfg(all(feature = "desktop", feature = "server"))');
-    expect(rustLib).toContain('compile_error!("desktop and server features are mutually exclusive")');
   });
 
   it("publishes only smoke-tested multi-architecture web images", () => {
@@ -234,7 +228,7 @@ describe("package scripts", () => {
   it("builds the browser workspace and the desktop renderer separately", () => {
     const { scripts } = readPackageJson();
     const readTauriBuild = (file: string) =>
-      (JSON.parse(readFileSync(resolve(__dirname, "../src-tauri", file), "utf8")) as {
+      (JSON.parse(readFileSync(resolve(__dirname, "../desktop/src-tauri", file), "utf8")) as {
         build: { beforeDevCommand?: string; beforeBuildCommand: string };
       }).build;
 
@@ -349,11 +343,11 @@ describe("package scripts", () => {
     expect(checkout?.with?.["fetch-depth"], "unit checkout depth").toBe(0);
   });
 
-  it("gates the headless server runtime, not only the desktop feature", () => {
-    // The server runtime is behind a mutually exclusive feature, so the desktop
-    // gate never compiles it: 466 tests lived outside every check. A guardrail
-    // is only real if both configurations run and report independently, because
-    // a suite that is skipped when its sibling fails cannot fail loudly.
+  it("gates the service and the desktop crate, each on its own", () => {
+    // Testing one crate runs none of the other's tests: when the service was
+    // built only on request, 466 of its tests lived outside every check. A
+    // guardrail is only real if both run and report independently, because a
+    // suite that is skipped when its sibling fails cannot fail loudly.
     const { scripts } = readPackageJson();
     const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
     const workflow = readFileSync(
@@ -361,12 +355,15 @@ describe("package scripts", () => {
       "utf8",
     );
 
-    expect(scripts["test:rust:server"]).toBe(
-      "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml --no-default-features --features server",
+    expect(scripts["test:rust"]).toBe(
+      "cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml",
+    );
+    expect(scripts["test:rust:desktop"]).toBe(
+      "cargo test --no-fail-fast --manifest-path desktop/src-tauri/Cargo.toml",
     );
 
     // The local gate names each suite so every one runs and reports, as
-    // `npm test` does, and adds the server suite.
+    // `npm test` does, and adds the desktop suite.
     const testRecipe = justfile.slice(justfile.indexOf("test: _deps-check"));
     expect(testRecipe).toContain("status=0");
     for (const suite of [
@@ -374,15 +371,16 @@ describe("package scripts", () => {
       "test:rust",
       "test:mock-provider",
       "test:review-eval",
-      "test:rust:server",
+      "test:rust:desktop",
     ]) {
       expect(testRecipe).toContain(`npm run ${suite} || status=1`);
     }
 
-    // CI reports each configuration as its own leg, and runs the one check that
+    // CI reports each crate as its own leg, and runs the one check that
     // follows a provider answer through a real write into the run ledger.
     expect(workflow).toContain("fail-fast: false");
-    expect(workflow).toContain("args: --no-default-features --features server");
+    expect(workflow).toContain("manifest: src-tauri/Cargo.toml");
+    expect(workflow).toContain("manifest: desktop/src-tauri/Cargo.toml");
     expect(workflow).toContain("server::tests::background_smoke");
     expect(workflow).toContain("--ignored --nocapture");
     // Synthetic-media controls need both an encoder and an independent decoder.
@@ -392,7 +390,7 @@ describe("package scripts", () => {
       expect(dependencies.run, `${job} media encoder`).toMatch(/\bffmpeg\b/);
       expect(dependencies.run, `${job} independent FLAC decoder`).toMatch(/\bflac\b/);
     }
-    // `npm test` in the unit job runs the desktop Rust suite too, so it needs
+    // `npm test` in the unit job runs the service's Rust suite too, so it needs
     // the Rust job's runner and tools: 22.04's flac 1.3 passes a FLAC with
     // trailing junk that the staging checks must reject, and the
     // version-competition test needs fpcalc. Kept by hand, the two drifted.
@@ -404,18 +402,18 @@ describe("package scripts", () => {
     );
   });
 
-  it("lints the server feature on Linux and its macOS-only code on macOS", () => {
-    // Clippy sees only what the feature and the platform compile. The desktop
+  it("lints both crates on Linux and the service's macOS-only code on macOS", () => {
+    // Clippy sees only what the crate and the platform compile. The desktop
     // lint covers neither the server runtime nor its macOS-only supervisor.
     const workflow = readTestsWorkflow();
     const serverLint =
-      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --features server -- -D warnings";
+      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings";
 
-    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(
-      "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    expect(namedStep(workflow, "lint", "Run Rust linter").run).toBe(serverLint);
+    expect(namedStep(workflow, "lint", "Run Rust linter (desktop)").run).toBe(
+      "cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings",
     );
-    expect(namedStep(workflow, "lint", "Run Rust linter (server)").run).toBe(serverLint);
-    const macLint = namedStep(workflow, "desktop", "Run Rust linter (server, macOS)");
+    const macLint = namedStep(workflow, "desktop", "Run Rust linter (service, macOS)");
     expect(macLint.run).toContain(serverLint);
     // Only the ARM leg: the Intel leg already decides how long the run takes.
     expect(macLint.if).toContain("matrix.os == 'macos-latest'");
@@ -427,9 +425,9 @@ describe("package scripts", () => {
     const workflow = readTestsWorkflow();
     const checks: Array<[job: string, after: string, steps: string[]]> = [
       ["unit", "install", ["Run unit tests", "Run type tests", "Build renderer"]],
-      ["lint", "install", ["Run Rust linter", "Run Rust linter (server)", "Run TypeScript checks"]],
+      ["lint", "install", ["Run Rust linter", "Run Rust linter (desktop)", "Run TypeScript checks"]],
       ["rust-tests", "tests", ["Run the offline background-tagging smoke"]],
-      ["desktop", "install", ["Run Rust linter (server, macOS)"]],
+      ["desktop", "install", ["Run Rust linter (service, macOS)"]],
     ];
     for (const [job, after, names] of checks) {
       const { steps } = workflow.jobs[job];
@@ -518,7 +516,7 @@ describe("package scripts", () => {
     expect(justfile).toContain(
       'SOUNDROBE_ADDITIONAL_ORIGINS="${SOUNDROBE_ADDITIONAL_ORIGINS:-http://localhost:8080}"',
     );
-    expect(justfile).toContain("--features server --bin soundrobe-server");
+    expect(justfile).toContain("--manifest-path src-tauri/Cargo.toml --bin soundrobe-server");
     expect(justfile).toContain("fe-smoke-openrouter:");
     expect(justfile).toContain("live_openrouter_returns_schema_constrained_json");
     expect(justfile).toContain("fe-smoke-assistant:");
@@ -553,7 +551,7 @@ describe("package scripts", () => {
     const { scripts } = readPackageJson();
     const justfile = readFileSync(resolve(__dirname, "../Justfile"), "utf8");
     const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
+      readFileSync(resolve(__dirname, "../desktop/src-tauri/tauri.conf.json"), "utf8"),
     ) as { bundle: { category: string } };
 
     expect(scripts["dist:mac"]).toBe("tauri build --bundles app,dmg");
@@ -566,23 +564,23 @@ describe("package scripts", () => {
 
   it("keeps updater signing release-only and renderer access behind app commands", () => {
     const tauriConfig = JSON.parse(
-      readFileSync(resolve(__dirname, "../src-tauri/tauri.conf.json"), "utf8"),
+      readFileSync(resolve(__dirname, "../desktop/src-tauri/tauri.conf.json"), "utf8"),
     ) as {
       bundle: { createUpdaterArtifacts?: boolean };
       plugins: { updater: { endpoints: string[]; pubkey: string } };
     };
     const releaseConfig = JSON.parse(
       readFileSync(
-        resolve(__dirname, "../src-tauri/tauri.updater.conf.json"),
+        resolve(__dirname, "../desktop/src-tauri/tauri.updater.conf.json"),
         "utf8",
       ),
     ) as { bundle: { createUpdaterArtifacts: boolean } };
     const capability = readFileSync(
-      resolve(__dirname, "../src-tauri/capabilities/default.json"),
+      resolve(__dirname, "../desktop/src-tauri/capabilities/default.json"),
       "utf8",
     );
     const cargoToml = readFileSync(
-      resolve(__dirname, "../src-tauri/Cargo.toml"),
+      resolve(__dirname, "../desktop/src-tauri/Cargo.toml"),
       "utf8",
     );
 
@@ -595,7 +593,7 @@ describe("package scripts", () => {
     expect(tauriConfig.plugins.updater.pubkey).not.toContain(temporaryKeyMarker);
     expect(tauriConfig.plugins.updater.pubkey.length).toBeGreaterThan(80);
     expect(cargoToml).toMatch(
-      /^tauri-plugin-updater = \{ version = "2\.10\.1", optional = true \}$/m,
+      /^tauri-plugin-updater = "2\.10\.1"$/m,
     );
     expect(capability).not.toContain("updater:");
   });
@@ -722,7 +720,7 @@ describe("package scripts", () => {
         "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
       );
       expect(build.env?.TAURI_SIGNING_PRIVATE_KEY_PASSWORD).toBe("");
-      expect(build.run).toContain("--config src-tauri/tauri.updater.conf.json");
+      expect(build.run).toContain("--config desktop/src-tauri/tauri.updater.conf.json");
     }
     expect(macBuild.env?.APPLE_SIGNING_IDENTITY).toBe("-");
     expect(macBuild.if).toBe("runner.os == 'macOS'");

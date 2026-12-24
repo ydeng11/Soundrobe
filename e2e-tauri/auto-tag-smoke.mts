@@ -6,7 +6,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { startReplay, type Recording } from "./auto-tag-replay.ts";
 
 assert.equal(process.platform, "darwin", "This bounded smoke requires the macOS non-loopback network sandbox; never run unguarded");
-const binary = path.resolve(process.env.SOUNDROBE_E2E_BINARY ?? "src-tauri/target/debug/soundrobe");
+const binary = path.resolve(process.env.SOUNDROBE_E2E_BINARY ?? "desktop/src-tauri/target/debug/soundrobe");
 fs.accessSync(binary, fs.constants.X_OK);
 const started = Date.now();
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "soundrobe-autotag-smoke-"));

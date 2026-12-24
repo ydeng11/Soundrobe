@@ -4,7 +4,7 @@
   "version": "0.1.11",
   "identifier": "com.ihelio.soundrobe",
   "build": {
-    "frontendDist": "../desktop/dist",
+    "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
     "beforeDevCommand": "npm run dev:desktop-web",
     "beforeBuildCommand": "npm run build:desktop-web"

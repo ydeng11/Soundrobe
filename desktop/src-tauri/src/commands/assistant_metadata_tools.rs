@@ -13,13 +13,13 @@ use crate::commands::assistant::{
     mutating_tool_execution, mutating_tool_no_changes, push_string_action, track_field_string,
     track_path, unique_planned_destination, MutatingToolExecution,
 };
-use crate::commands::organizer::sanitize_dir_name;
 use crate::state::assistant::{
     AssistantAction, AssistantActionBatch, AssistantCompletionContract,
     AssistantCompletionExpectation, AssistantCompletionPostcondition,
     AssistantCompletionScopeSnapshot,
 };
 use serde_json::Value;
+use soundrobe_lib::commands::organizer::sanitize_dir_name;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -369,7 +369,7 @@ fn split_artists_expected_paths(input: &AssistantSendInput, scope_paths: &[Strin
 }
 
 fn extra_field_string(path: &str, field: &str) -> Result<Option<String>, String> {
-    crate::commands::tracks::try_read_extra_tags(Path::new(path))
+    soundrobe_lib::commands::tracks::try_read_extra_tags(Path::new(path))
         .map_err(|error| format!("Could not read extra tags for {path}: {error}"))
         .map(|tags| {
             tags.into_iter()
@@ -414,7 +414,7 @@ fn completion_scope_snapshot(
                 None
             } else {
                 Some(
-                    crate::commands::tracks::try_read_extra_tags(Path::new(path)).map_err(
+                    soundrobe_lib::commands::tracks::try_read_extra_tags(Path::new(path)).map_err(
                         |error| format!("Could not read extra tags for {path}: {error}"),
                     )?,
                 )
@@ -683,12 +683,12 @@ pub(crate) fn validate_native_completion_contract(
 }
 
 pub(crate) fn op_chinese_to_simplified(text: &str) -> Option<String> {
-    let converted = crate::state::providers::convert_chinese_text(text, "simplified");
+    let converted = soundrobe_lib::state::providers::convert_chinese_text(text, "simplified");
     (converted != text).then_some(converted)
 }
 
 pub(crate) fn op_chinese_to_traditional(text: &str) -> Option<String> {
-    let converted = crate::state::providers::convert_chinese_text(text, "traditional");
+    let converted = soundrobe_lib::state::providers::convert_chinese_text(text, "traditional");
     (converted != text).then_some(converted)
 }
 
@@ -2614,7 +2614,7 @@ mod tests {
             std::env::temp_dir().join(format!("soundrobe-extra-contract-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../test/fixtures/tauri/media-corpus/minimal.flac");
+            .join("../../test/fixtures/tauri/media-corpus/minimal.flac");
         let first = root.join("a.flac");
         let second = root.join("b.flac");
         std::fs::copy(&fixture, &first).unwrap();

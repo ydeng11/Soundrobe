@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 
@@ -18,6 +18,7 @@ describe("repository layout", () => {
       "tsconfig.json",
       "src",
       "src-tauri",
+      "desktop/src-tauri",
       "test",
       "e2e-tauri",
       "data/artist-aliases.json",
@@ -32,12 +33,33 @@ describe("repository layout", () => {
 
   it("packages the desktop renderer, not the browser workspace, into the desktop app", () => {
     const tauriConfig = JSON.parse(
-      readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"),
+      readFileSync(resolve(repositoryRoot, "desktop/src-tauri/tauri.conf.json"), "utf8"),
     ) as { build: { frontendDist: string } };
     const viteConfig = readFileSync(resolve(repositoryRoot, "desktop/vite.config.ts"), "utf8");
 
-    expect(tauriConfig.build.frontendDist).toBe("../desktop/dist");
+    expect(tauriConfig.build.frontendDist).toBe("../dist");
     expect(viteConfig).toContain('ignored: ["**/src-tauri/**"]');
+  });
+
+  // The container builds this crate, so anything the desktop app needs from
+  // Tauri has to stay on the desktop side of the path dependency.
+  it("keeps Tauri and the desktop app out of the service's Rust crate", () => {
+    const read = (path: string) => readFileSync(resolve(repositoryRoot, path), "utf8");
+    const locked = (path: string) =>
+      [...read(path).matchAll(/^name = "([^"]+)"$/gm)].map(([, name]) => name!);
+    const shell = (name: string) => /^(tauri|wry|tao|webkit2gtk|soundrobe-desktop)/.test(name);
+
+    expect(locked("src-tauri/Cargo.lock").filter(shell)).toEqual([]);
+    expect(locked("desktop/src-tauri/Cargo.lock").filter(shell)).toContain("tauri");
+    expect(read("src-tauri/Cargo.toml")).not.toMatch(/tauri[-\w]*\s*=|^desktop\b/m);
+    expect(read("desktop/src-tauri/Cargo.toml")).toMatch(
+      /^soundrobe = \{ path = "\.\.\/\.\.\/src-tauri", default-features = false \}$/m,
+    );
+    const sources = readdirSync(resolve(repositoryRoot, "src-tauri/src"), { recursive: true })
+      .map((file) => `src-tauri/src/${file}`)
+      .filter((file) => file.endsWith(".rs"));
+    expect(sources.length).toBeGreaterThan(50);
+    expect(sources.filter((file) => /tauri::|feature = "desktop"/.test(read(file)))).toEqual([]);
   });
 
   it("keeps root utility scripts in their existing CommonJS runtime", () => {
@@ -72,7 +94,7 @@ describe("repository layout", () => {
 
   it("wires auto-tag review state and commands into the desktop runtime", () => {
     const desktop = readFileSync(
-      resolve(repositoryRoot, "src-tauri/src/desktop.rs"),
+      resolve(repositoryRoot, "desktop/src-tauri/src/lib.rs"),
       "utf8",
     );
 
@@ -80,7 +102,7 @@ describe("repository layout", () => {
     // records review snapshots. Missing either the store or a handler prevents
     // the native library workflow from starting.
     expect(desktop).toContain(
-      "app.manage(commands::auto_tag_review::ReviewStore::default());",
+      "app.manage(ReviewStore::default());",
     );
 
     for (const command of [

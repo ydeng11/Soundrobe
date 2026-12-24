@@ -8,16 +8,9 @@
 //! are converted to rejected JavaScript `Error` objects so renderer
 //! behavior is unchanged.
 //!
-//! Crate layout follows the plan's behavioral groups:
-//!   - [`state`] — managed state (configuration, task registry, cancellation
-//!     tokens, write queue, provider clients, SQLite connections).
-//!   - [`commands`] — Tauri commands (library, tracks, directories, covers,
-//!     configuration, dataset, tasks, audit, assistant, organizer, conversation).
-//!   - [`infra`] — filesystem, SQLite, HTTP, logging, artwork, encoding
-//!     conversion, and audio tag I/O.
-//!
-//! Each slice is ported behind a failing contract test first (TDD); nothing
-//! here is wired to the renderer until its parity row is green.
+//! Reading, tagging and writing music lives in `soundrobe_lib`
+//! (`src-tauri/`), shared with the web service. Here are the native window,
+//! dialogs, menus, updates, and the AI assistant.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -28,20 +21,24 @@ use tauri::webview::PageLoadEvent;
 use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-use crate::commands;
+pub mod commands;
+pub mod infra;
+pub mod state;
+
 use crate::commands::shell::ContextMenuState;
-use crate::infra::logging::DebugState;
 use crate::state::assistant::{AssistantRuntimeState, AssistantServicesState};
-use crate::state::audit::AuditState;
-use crate::state::config::ConfigState;
-use crate::state::conversation::ConversationState;
-use crate::state::providers::ProviderState;
 use crate::state::quit_guard::QuitGuard;
-use crate::state::sqlite::CacheState;
-use crate::state::tasks::TaskRegistry;
 use crate::state::updater::UpdaterState;
 use crate::state::window_state::{DisplayWorkArea, PositionAction, WindowState};
-use crate::state::write_queue::WriteQueue;
+use soundrobe_lib::commands::auto_tag_review::ReviewStore;
+use soundrobe_lib::infra::logging::DebugState;
+use soundrobe_lib::state::audit::AuditState;
+use soundrobe_lib::state::config::ConfigState;
+use soundrobe_lib::state::conversation::ConversationState;
+use soundrobe_lib::state::providers::ProviderState;
+use soundrobe_lib::state::sqlite::CacheState;
+use soundrobe_lib::state::tasks::TaskRegistry;
+use soundrobe_lib::state::write_queue::WriteQueue;
 
 #[cfg(target_os = "macos")]
 const GUARDED_QUIT_MENU_ID: &str = "app.guarded-quit";
@@ -155,12 +152,12 @@ fn guarded_default_menu<R: tauri::Runtime>(
 /// `~/.soundrobe/soundrobe.log`. `SOUNDROBE_LOG` controls the filter without
 /// changing the persisted path.
 pub fn init_logging() {
-    let data_dir = dirs::home_dir().map(|home| crate::state::paths::app_dir(&home));
+    let data_dir = dirs::home_dir().map(|home| soundrobe_lib::state::paths::app_dir(&home));
     init_logging_in(data_dir.as_deref());
 }
 
 pub fn init_logging_in(data_dir: Option<&std::path::Path>) {
-    crate::infra::logging::init_tracing(data_dir);
+    soundrobe_lib::infra::logging::init_tracing(data_dir);
 }
 
 /// Build and launch the Tauri application. Stays the single entry point for
@@ -218,7 +215,7 @@ pub fn run() {
             // Config())` config bootstrapping (the full auto-tag TaskManager
             // port lands in a later slice; config is the first managed state).
             if let Some(home) = dirs::home_dir() {
-                let paths = crate::state::paths::AppDataPaths::desktop(home);
+                let paths = soundrobe_lib::state::paths::AppDataPaths::desktop(home);
                 paths
                     .prepare()
                     .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })?;
@@ -230,16 +227,15 @@ pub fn run() {
                 let debug_enabled = raw_config.debug.unwrap_or(false);
                 let cache = CacheState::new_in(data_dir.clone());
                 let _ = cache.initialize(raw_config.cache_path.as_deref());
-                let worker = crate::state::worker::WorkerStore::new_in(data_dir.clone());
+                let worker = soundrobe_lib::state::worker::WorkerStore::new_in(data_dir.clone());
                 if !worker.initialize() {
                     return Err(std::io::Error::other(
                         "durable worker state could not be initialized",
                     )
                     .into());
                 }
-                let reviews =
-                    commands::auto_tag_review::ReviewStore::new_with_worker(worker.clone())
-                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                let reviews = ReviewStore::new_with_worker(worker.clone())
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
                 write_recovery = Some(std::sync::Arc::new(worker.clone()));
                 app.manage(worker);
                 app.manage(reviews);
@@ -265,7 +261,7 @@ pub fn run() {
                 );
                 let _ = task_state.initialize();
                 app.manage(task_state);
-                app.manage(commands::auto_tag_review::ReviewStore::default());
+                app.manage(ReviewStore::default());
             }
             app.manage(AssistantRuntimeState::default());
             app.manage(AssistantServicesState::default());

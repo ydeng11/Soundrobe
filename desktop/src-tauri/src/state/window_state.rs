@@ -18,7 +18,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::paths::canonical_path;
+use soundrobe_lib::state::paths::canonical_path;
 
 /// Defaults from Electron's `createWindow`: `1200 x 800`.
 pub const DEFAULT_WIDTH: i32 = 1200;
@@ -148,7 +148,7 @@ impl WindowState {
     /// file in one step so a load never finds it half-written.
     pub fn save(path: &Path, state: &WindowState) -> std::io::Result<()> {
         let json = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
-        crate::infra::fs::replace_file(path, (json + "\n").as_bytes(), 0o666)
+        soundrobe_lib::infra::fs::replace_file(path, (json + "\n").as_bytes(), 0o666)
     }
 }
 

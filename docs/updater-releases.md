@@ -24,7 +24,7 @@ a key-transition release is shipped first.
 ## Signing-key custody
 
 Tauri update signatures are mandatory. The public key is embedded in
-`src-tauri/tauri.conf.json`; it is safe to publish. The corresponding private
+`desktop/src-tauri/tauri.conf.json`; it is safe to publish. The corresponding private
 key must remain private and stable for the lifetime of installations that
 trust this public key.
 
@@ -55,7 +55,7 @@ app. The service must not get a GitHub release that is marked as the latest:
 installed desktop apps read `latest.json` from whichever release is.
 
 Before release, synchronize the version in `package.json`,
-`src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`, then finalize the
+`desktop/src-tauri/tauri.conf.json`, and `desktop/src-tauri/Cargo.toml`, then finalize the
 changelog under a `## [Desktop X.Y.Z] - YYYY-MM-DD` heading. A pushed tag must
 exactly equal `desktop-v<version>`.
 
@@ -65,7 +65,7 @@ The matrix retains the packaged-app smoke tests and builds:
 - Windows x64 NSIS installers;
 - Linux x64 and ARM64 AppImage and deb packages.
 
-Only the workflow adds `src-tauri/tauri.updater.conf.json`, which enables
+Only the workflow adds `desktop/src-tauri/tauri.updater.conf.json`, which enables
 `createUpdaterArtifacts`. It supplies `TAURI_SIGNING_PRIVATE_KEY` to the Tauri
 build and renames each updater bundle together with its `.sig` file. macOS is
 explicitly ad-hoc signed with `APPLE_SIGNING_IDENTITY=-`; this is code signing,

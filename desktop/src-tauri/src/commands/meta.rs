@@ -20,9 +20,9 @@ pub struct AppInfo {
 /// staging belong to the server.
 #[tauri::command]
 pub async fn state_notices(
-    config: tauri::State<'_, crate::state::config::ConfigState>,
-) -> Result<Vec<crate::state::notices::StateNotice>, crate::error::ApiError> {
-    let aliases = crate::state::notices::StateNotice::of_aliases(&config.alias_file_path());
+    config: tauri::State<'_, soundrobe_lib::state::config::ConfigState>,
+) -> Result<Vec<soundrobe_lib::state::notices::StateNotice>, soundrobe_lib::error::ApiError> {
+    let aliases = soundrobe_lib::state::notices::StateNotice::of_aliases(&config.alias_file_path());
     Ok(aliases.into_iter().chain(config.notice()).collect())
 }
 
@@ -30,7 +30,7 @@ pub async fn state_notices(
 /// `invoke("app_info")` directly. No Electron equivalent; this is the one
 /// scaffold-only command and is the only command wired until slices land.
 #[tauri::command]
-pub async fn app_info() -> Result<AppInfo, crate::error::ApiError> {
+pub async fn app_info() -> Result<AppInfo, soundrobe_lib::error::ApiError> {
     Ok(AppInfo {
         identifier: "com.ihelio.soundrobe",
         version: env!("CARGO_PKG_VERSION"),

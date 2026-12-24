@@ -84,7 +84,7 @@ web-local library_root: _deps-check
         AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
         SOUNDROBE_WEB_ROOT="$PWD/dist" \
         SOUNDROBE_DATA_DIR="$data_dir" \
-        cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server
+        cargo run --manifest-path src-tauri/Cargo.toml --bin soundrobe-server
 
 # Serves `library` alone, for a library that sits beside unrelated folders.
 # SOUNDROBE_STAGING_DIR, when set, may name a folder beside the library, never
@@ -108,14 +108,13 @@ web-library library: _deps-check
         AUTO_TAG_ACOUSTID_ENABLED="${AUTO_TAG_ACOUSTID_ENABLED:-true}" \
         SOUNDROBE_WEB_ROOT="$PWD/dist" \
         SOUNDROBE_DATA_DIR="$data_dir" \
-        cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin soundrobe-server
+        cargo run --manifest-path src-tauri/Cargo.toml --bin soundrobe-server
 
 build: _deps-check
     npm run build
 
 # The local gate. Every suite runs and is reported separately, so one failing
-# suite cannot hide the rest. It adds the server suite to `npm test`: the
-# headless runtime is a mutually exclusive feature the desktop run never compiles.
+# suite cannot hide the rest. It adds the desktop crate's suite to `npm test`.
 # CI runs the same set, as separate legs and steps, for the same reason.
 test: _deps-check
     #!/usr/bin/env bash
@@ -125,7 +124,7 @@ test: _deps-check
     npm run test:rust || status=1
     npm run test:mock-provider || status=1
     npm run test:review-eval || status=1
-    npm run test:rust:server || status=1
+    npm run test:rust:desktop || status=1
     exit "$status"
 
 typecheck: _deps-check
@@ -135,17 +134,17 @@ check: typecheck test
     echo "✓ All checks passed"
 
 smoke-openrouter:
-    cd src-tauri && cargo test --all-features live_openrouter_returns_schema_constrained_json -- --ignored --nocapture
+    cd src-tauri && cargo test live_openrouter_returns_schema_constrained_json -- --ignored --nocapture
 
 # Explicitly selected real-data gate; the Rust test copies media before reading tags.
 smoke-auto-tag-latency source:
-    SOUNDROBE_LATENCY_SOURCE={{quote(source)}} cargo test --manifest-path src-tauri/Cargo.toml --all-features live_auto_tag_deepseek_latency -- --ignored --nocapture
+    SOUNDROBE_LATENCY_SOURCE={{quote(source)}} cargo test --manifest-path src-tauri/Cargo.toml live_auto_tag_deepseek_latency -- --ignored --nocapture
 
 smoke-assistant-ai:
-    cd src-tauri && cargo test --all-features -- --ignored --nocapture same_intent_read_only_produces_safe_outcome mutating_request_always_has_action_batch_or_tool_call live_missing_genre_value_reaches_conditional_patch_after_inspection live_navidrome_artists_intent_preserves_display_credit_and_collaborators live_group_by_base_title_reaches_schema_valid_mutation
+    cd desktop/src-tauri && cargo test -- --ignored --nocapture same_intent_read_only_produces_safe_outcome mutating_request_always_has_action_batch_or_tool_call live_missing_genre_value_reaches_conditional_patch_after_inspection live_navidrome_artists_intent_preserves_display_credit_and_collaborators live_group_by_base_title_reaches_schema_valid_mutation
 
 smoke-group-albums:
-    cd src-tauri && cargo test --all-features -- --ignored --nocapture live_group_by_base_title_reaches_schema_valid_mutation
+    cd desktop/src-tauri && cargo test -- --ignored --nocapture live_group_by_base_title_reaches_schema_valid_mutation
 
 smoke-assistant: _deps-check
     npm run build:e2e && npx wdio run wdio.conf.ts --spec e2e-tauri/live-openrouter.spec.ts
@@ -156,7 +155,7 @@ smoke-cover-picker: _deps-check
 # Offline and deterministic: generated FLACs from the reviewed synthetic album,
 # resolved through a stubbed provider. No credentials, no real media, no network.
 smoke-background:
-    cd src-tauri && cargo test --no-default-features --features server --lib server::tests::background_smoke -- --ignored --nocapture
+    cd src-tauri && cargo test --lib server::tests::background_smoke -- --ignored --nocapture
 
 # Deterministic corpus/profile/selection contracts; no credentials or media writes.
 eval-auto-tag:
@@ -260,7 +259,7 @@ eval-auto-tag-dummies corpus output:
     [[ "$output" = /* ]] || output="$PWD/$output"
     SOUNDROBE_AUTO_TAG_EVAL_CORPUS="$corpus" \
         SOUNDROBE_AUTO_TAG_EVAL_DUMMY_DIR="$output" \
-        cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features server \
+        cargo test --manifest-path src-tauri/Cargo.toml \
         --lib materialize_auto_tag_eval_dummies -- --ignored --nocapture
 
 # Bounded, resumable live evidence collection; planning is offline by default.

@@ -6,8 +6,6 @@ use crate::commands::tracks::{
 };
 use crate::error::ApiError;
 use crate::state::config::AutoTagConfig;
-#[cfg(feature = "desktop")]
-use crate::state::config::ConfigState;
 use crate::state::write_queue::WriteQueue;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, BIG5, EUC_KR, GB18030, SHIFT_JIS, WINDOWS_1252};
@@ -32,8 +30,6 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(feature = "desktop")]
-use tauri::State;
 use tokio::sync::Semaphore;
 
 pub const DEFAULT_BASE_URL: &str = "https://lrclib.net/api";
@@ -47,7 +43,7 @@ const AUDIO_EXTENSIONS: &[&str] = &[
 ];
 
 /// Resolve the lyrics API base URL from config, falling back to LRCLIB.
-pub(crate) fn resolve_lyrics_base_url(config: &AutoTagConfig) -> String {
+pub fn resolve_lyrics_base_url(config: &AutoTagConfig) -> String {
     config
         .lyrics_api_url
         .as_ref()
@@ -387,37 +383,6 @@ pub struct LyricsBatchReport {
     pub unsupported: usize,
     pub failed: usize,
     pub results: Vec<LyricsTrackResult>,
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn lyrics_fetch(
-    track_name: String,
-    artist_name: String,
-    album_name: Option<String>,
-    duration: Option<f64>,
-    config: State<'_, ConfigState>,
-) -> Result<Option<LyricsDocument>, ApiError> {
-    let base_url = resolve_lyrics_base_url(&config.raw());
-    Ok(fetch_lyrics_at(
-        &base_url,
-        &track_name,
-        &artist_name,
-        album_name.as_deref(),
-        duration,
-    )
-    .await)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn album_download_lyrics(
-    album_path: String,
-    config: State<'_, ConfigState>,
-    queue: State<'_, WriteQueue>,
-) -> Result<LyricsBatchReport, ApiError> {
-    let base_url = resolve_lyrics_base_url(&config.raw());
-    Ok(download_album_lyrics_at(Path::new(&album_path), &base_url, &queue).await?)
 }
 
 pub async fn download_album_lyrics_at(

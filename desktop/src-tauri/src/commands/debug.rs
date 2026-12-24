@@ -1,8 +1,9 @@
 //! Debug subscription and mode commands.
 
-use crate::infra::logging::DebugState;
-use crate::state::config::ConfigState;
+use crate::state::events::AppEvents;
 use serde_json::{json, Value};
+use soundrobe_lib::infra::logging::DebugState;
+use soundrobe_lib::state::config::ConfigState;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
@@ -39,7 +40,7 @@ pub fn debug_set_mode(
             .log_file()
             .map(|path| format!("Debug logging enabled → {}", path.to_string_lossy()))
             .unwrap_or_else(|| "Debug logging enabled".to_string());
-        debug.emit(&app, "info", "debug", message, None);
+        debug.emit(&AppEvents(app), "info", "debug", message, None);
     }
 }
 

@@ -1,12 +1,8 @@
-//! Infrastructure for the Tauri shell.
-//!
-//! Per the plan: filesystem, SQLite ([`rusqlite`]), HTTP ([`reqwest`] with
-//! Rust TLS), logging, artwork ([`image`]), encoding
-//! ([`chardetng`]/[`encoding_rs`]), and audio tag I/O ([`lofty`]).
-//! Blocking filesystem/audio/SQLite work is dispatched through bounded Rust
-//! blocking tasks and never holds a SQLite lock across a network request.
-//!
-//! Not yet ported — populated per slice.
+//! Filesystem, SQLite ([`rusqlite`]), HTTP ([`reqwest`] with Rust TLS),
+//! logging, artwork ([`image`]), encoding ([`chardetng`]/[`encoding_rs`]), and
+//! audio tag I/O ([`lofty`]). Blocking filesystem/audio/SQLite work is
+//! dispatched through bounded Rust blocking tasks and never holds a SQLite lock
+//! across a network request.
 
 /// Returns true when a key is non-empty and not a redacted placeholder.
 /// The renderer's `getConfig()` returns masked values starting with "****"
@@ -17,8 +13,6 @@ pub fn is_not_redacted(key: &str) -> bool {
 }
 
 pub mod acoustid;
-#[cfg(feature = "desktop")]
-pub mod agent_completion;
 pub mod aliases;
 pub mod artwork;
 pub mod audio_evidence;
@@ -31,7 +25,6 @@ pub mod http;
 /// Shared logging initialisation and debug-mode tracing. Used by both the
 /// desktop runtime and the self-hosted server so the service can expose its own
 /// log in Monitoring.
-#[cfg(any(feature = "desktop", feature = "server"))]
 pub mod logging;
 #[cfg(test)]
 pub(crate) mod mock_run_authority;

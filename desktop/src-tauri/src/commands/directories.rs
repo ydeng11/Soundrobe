@@ -10,9 +10,9 @@
 //! `TrackData` reader. Its exposed command is read-only: one unparseable audio
 //! file becomes a minimal row instead of rejecting the whole directory.
 
-use crate::commands::library::is_audio_file;
-use crate::commands::tracks::{read_track_metadata, unreadable_track_data, TrackData};
 use serde::Serialize;
+use soundrobe_lib::commands::library::is_audio_file;
+use soundrobe_lib::commands::tracks::{read_track_metadata, unreadable_track_data, TrackData};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -307,7 +307,7 @@ mod tests {
         fs::create_dir_all(dir.join("nested")).unwrap();
         fs::write(dir.join(".hidden.mp3"), b"not counted").unwrap();
         let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
+            .join("../..")
             .join("test/fixtures/tauri/media-corpus/minimal.ogg");
         fs::copy(corpus, dir.join("track.ogg")).unwrap();
 

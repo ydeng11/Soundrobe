@@ -3,13 +3,9 @@
 use crate::commands::library::is_audio_file;
 use crate::commands::tracks::read_track_metadata;
 use crate::error::ApiError;
-#[cfg(feature = "desktop")]
-use crate::state::write_queue::WriteQueue;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "desktop")]
-use tauri::State;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -44,31 +40,11 @@ pub struct SortByAlbumFile {
     pub error: Option<String>,
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn files_sort_by_album(
-    source_dir: String,
-    options: Option<SortByAlbumOptions>,
-    queue: State<'_, WriteQueue>,
-) -> Result<SortByAlbumResult, ApiError> {
-    let copy = options.and_then(|options| options.copy).unwrap_or(true);
-    let recovery = queue.recovery_worker();
-    queue
-        .run_checked(async move {
-            crate::state::write_queue::spawn_write_blocking(move || {
-                sort_by_album_guarded(Path::new(&source_dir), copy, recovery)
-            })
-            .await
-            .map_err(|error| ApiError::WriteTask(error.to_string()))?
-        })
-        .await?
-}
-
 pub fn sort_by_album(source_dir: &Path, copy: bool) -> Result<SortByAlbumResult, ApiError> {
     sort_by_album_guarded(source_dir, copy, None)
 }
 
-pub(crate) fn sort_by_album_guarded(
+pub fn sort_by_album_guarded(
     source_dir: &Path,
     copy: bool,
     recovery: Option<std::sync::Arc<crate::state::worker::WorkerStore>>,
@@ -173,7 +149,7 @@ fn collect_all_audio_files(path: &Path) -> Result<Vec<PathBuf>, ApiError> {
     Ok(results)
 }
 
-pub(crate) fn sanitize_dir_name(name: &str) -> String {
+pub fn sanitize_dir_name(name: &str) -> String {
     let mut value = name
         .chars()
         .filter(|character| !((*character as u32) <= 0x1f || *character == '\u{7f}'))

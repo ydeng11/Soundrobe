@@ -65,7 +65,7 @@ just smoke-cover-picker
 
 Ordinary `just build` and `just dist` development builds do not create updater
 artifacts and do not need updater signing credentials. The release workflow
-adds `src-tauri/tauri.updater.conf.json` and supplies the updater signing key
+adds `desktop/src-tauri/tauri.updater.conf.json` and supplies the updater signing key
 only in GitHub Actions. See [Updater releases](updater-releases.md) before
 changing updater configuration, artifact names, or release automation.
 

@@ -250,7 +250,7 @@ impl ProviderState {
             apple_catalog_base: (!cfg!(test)).then(|| "https://itunes.apple.com".into()),
             artist_cache: Mutex::new(HashMap::new()),
         };
-        #[cfg(feature = "wdio")]
+        #[cfg(feature = "provider-replay")]
         if let Ok(endpoint) = std::env::var("SOUNDROBE_E2E_PROVIDER_BASE") {
             let base = replay_provider_base(&endpoint).expect("E2E provider must be a literal loopback endpoint");
             return Self { musicbrainz_base: format!("{base}/mb"), discogs_base: format!("{base}/dg"),
@@ -8636,7 +8636,7 @@ mod e2e_endpoint_tests {
 }
 
 // Only the explicitly built E2E app accepts this transport override.
-#[cfg(any(test, feature = "wdio"))]
+#[cfg(any(test, feature = "provider-replay"))]
 fn replay_provider_base(value: &str) -> Result<String, &'static str> {
     let url = reqwest::Url::parse(value).map_err(|_| "invalid replay URL")?;
     if url.scheme() != "http" || url.host_str() != Some("127.0.0.1")

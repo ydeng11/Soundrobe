@@ -30,8 +30,8 @@ jobs:
           PUSHED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
           package_version="$(node -p "require('./package.json').version")"
-          tauri_version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          cargo_version="$(sed -n 's/^version = \"\([^\"]*\)\"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          tauri_version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          cargo_version="$(sed -n 's/^version = \"\([^\"]*\)\"/\1/p' desktop/src-tauri/Cargo.toml | head -n 1)"
           release_tag="desktop-v$package_version"
 
           test -z "$PUSHED_TAG" || test "$PUSHED_TAG" = "$release_tag" || {
@@ -119,27 +119,27 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: ${{ matrix.command }} -- --config src-tauri/tauri.updater.conf.json
+        run: ${{ matrix.command }} -- --config desktop/src-tauri/tauri.updater.conf.json
       - name: Build signed updater release bundles
         if: runner.os != 'macOS'
         env:
           CI: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: ${{ matrix.command }} -- --config src-tauri/tauri.updater.conf.json
+        run: ${{ matrix.command }} -- --config desktop/src-tauri/tauri.updater.conf.json
       - name: Rename macOS release bundles
         if: runner.os == 'macOS'
         shell: bash
         run: |
           shopt -s nullglob
-          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
-          updaters=(src-tauri/target/release/bundle/macos/*.app.tar.gz)
+          version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          dmgs=(desktop/src-tauri/target/release/bundle/dmg/*.dmg)
+          updaters=(desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz)
           test "${#dmgs[@]}" -eq 1 || { echo "Expected exactly one DMG" >&2; exit 1; }
           test "${#updaters[@]}" -eq 1 || { echo "Expected exactly one macOS updater archive" >&2; exit 1; }
           test -f "${updaters[0]}.sig" || { echo "Missing macOS updater signature" >&2; exit 1; }
-          dmg_target="src-tauri/target/release/bundle/dmg/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.dmg"
-          updater_target="src-tauri/target/release/bundle/macos/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.app.tar.gz"
+          dmg_target="desktop/src-tauri/target/release/bundle/dmg/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.dmg"
+          updater_target="desktop/src-tauri/target/release/bundle/macos/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.app.tar.gz"
           mv "${dmgs[0]}" "$dmg_target"
           mv "${updaters[0]}" "$updater_target"
           mv "${updaters[0]}.sig" "${updater_target}.sig"
@@ -147,8 +147,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $version = node -p "require('./src-tauri/tauri.conf.json').version"
-          $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
+          $version = node -p "require('./desktop/src-tauri/tauri.conf.json').version"
+          $installers = @(Get-ChildItem "desktop/src-tauri/target/release/bundle/nsis/*-setup.exe")
           if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer" }
           $signature = "$($installers[0].FullName).sig"
           if (-not (Test-Path $signature)) { throw "Missing NSIS updater signature" }
@@ -160,15 +160,15 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          appimages=(src-tauri/target/release/bundle/appimage/*.AppImage)
-          debs=(src-tauri/target/release/bundle/deb/*.deb)
+          version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          appimages=(desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
+          debs=(desktop/src-tauri/target/release/bundle/deb/*.deb)
           test "${#appimages[@]}" -eq 1 || { echo "Expected exactly one AppImage" >&2; exit 1; }
           test "${#debs[@]}" -eq 1 || { echo "Expected exactly one deb package" >&2; exit 1; }
           test -f "${appimages[0]}.sig" || { echo "Missing AppImage updater signature" >&2; exit 1; }
           test -f "${debs[0]}.sig" || { echo "Missing deb updater signature" >&2; exit 1; }
-          appimage_target="src-tauri/target/release/bundle/appimage/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.AppImage"
-          deb_target="src-tauri/target/release/bundle/deb/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.deb"
+          appimage_target="desktop/src-tauri/target/release/bundle/appimage/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.AppImage"
+          deb_target="desktop/src-tauri/target/release/bundle/deb/soundrobe-${version}-${{ matrix.release_os }}-${{ matrix.release_arch }}.deb"
           mv "${appimages[0]}" "$appimage_target"
           mv "${appimages[0]}.sig" "${appimage_target}.sig"
           mv "${debs[0]}" "$deb_target"
@@ -177,8 +177,8 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          app="$(find src-tauri/target/release/bundle/macos -name '*.app' -print -quit)"
-          dmg="$(find src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
+          app="$(find desktop/src-tauri/target/release/bundle/macos -name '*.app' -print -quit)"
+          dmg="$(find desktop/src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
           test -n "$app"
           test -n "$dmg"
           codesign --verify --deep --strict "$app"
@@ -193,7 +193,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          $installer = Get-ChildItem "desktop/src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found" }
           $install = Start-Process $installer.FullName -ArgumentList "/S" -PassThru -Wait
           if ($install.ExitCode -ne 0) { throw "NSIS installer exited with $($install.ExitCode)" }
@@ -207,7 +207,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          appimage="$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' -print -quit)"
+          appimage="$(find desktop/src-tauri/target/release/bundle/appimage -name '*.AppImage' -print -quit)"
           test -n "$appimage"
           chmod +x "$appimage"
           set +e
@@ -219,7 +219,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          deb="$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)"
+          deb="$(find desktop/src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)"
           test -n "$deb"
           sudo dpkg -i "$deb"
           set +e
@@ -230,7 +230,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.artifact }}
-          path: src-tauri/target/release/bundle/**
+          path: desktop/src-tauri/target/release/bundle/**
           if-no-files-found: error
 
   publish:

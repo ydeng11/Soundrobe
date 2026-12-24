@@ -19,10 +19,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::Mutex;
-#[cfg(feature = "desktop")]
-use tauri::{AppHandle, State};
-#[cfg(feature = "desktop")]
-use tauri_plugin_dialog::{DialogExt, FilePath};
 
 /// Prepared cover results live on local disk rather than accumulating one
 /// base64 string per album in memory. The renderer keeps its own hot cache
@@ -138,12 +134,6 @@ const COVER_NAMES: &[&str] = &[
 const COVER_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "mp4", "wav", "ogg", "opus", "ape"];
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn cover_data_url(album_path: String, preferred_track: Option<String>) -> Option<String> {
-    cached_cover_data_url(&album_path, preferred_track.as_deref())
-}
-
 pub fn cached_cover_data_url(album_path: &str, preferred_track: Option<&str>) -> Option<String> {
     // Fast path: return the prepared local-cache result, including a known
     // missing cover, without rescanning media or transforming an image.
@@ -155,35 +145,6 @@ pub fn cached_cover_data_url(album_path: &str, preferred_track: Option<&str>) ->
     let url = cover_data_url_at(Path::new(album_path), preferred_track);
     cover_cache_set(album_path, url.clone());
     url
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_set(
-    app: AppHandle,
-    album_path: String,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<String>, ApiError> {
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("Choose Cover Artwork")
-        .set_directory(&album_path)
-        .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
-        .blocking_pick_file();
-    let Some(source) = picked.as_ref().and_then(FilePath::as_path) else {
-        return Ok(None);
-    };
-    Ok(set_cover_from_path_queued(&queue, PathBuf::from(album_path), source.to_path_buf()).await?)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_remove(
-    album_path: String,
-    queue: State<'_, WriteQueue>,
-) -> Result<bool, ApiError> {
-    Ok(remove_cover_queued(&queue, PathBuf::from(album_path)).await?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -200,47 +161,7 @@ enum ArtworkKind {
 
 pub(crate) type ArtworkDownload = (Vec<u8>, &'static str, PathBuf);
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_download(
-    album_path: String,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<String>, ApiError> {
-    let remote = remote_client(&providers, &config);
-    let Some((bytes, _source, _path)) =
-        download_album_artwork_with_policy(Path::new(&album_path), &remote, &queue, false).await?
-    else {
-        return Ok(None);
-    };
-    let url = format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    );
-    Ok(Some(url))
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn cover_download_artist_art(
-    album_path: String,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<ArtistArtResult>, ApiError> {
-    let remote = remote_client(&providers, &config);
-    Ok(
-        download_artist_artwork_at(Path::new(&album_path), &remote, &queue)
-            .await?
-            .map(|(_bytes, source, path)| ArtistArtResult {
-                path: path.to_string_lossy().into_owned(),
-                source: source.to_string(),
-            }),
-    )
-}
-
-pub(crate) fn remote_client(
+pub fn remote_client(
     providers: &ProviderState,
     config: &ConfigState,
 ) -> RemoteArtworkClient {
@@ -412,7 +333,7 @@ async fn download_artwork_at(
     Ok(written.then_some((bytes, source, destination)))
 }
 
-async fn download_album_artwork_with_policy(
+pub async fn download_album_artwork_with_policy(
     album_path: &Path,
     remote: &RemoteArtworkClient,
     queue: &WriteQueue,
@@ -441,7 +362,7 @@ pub(crate) async fn download_album_artwork_at(
     download_album_artwork_with_policy(album_path, remote, queue, true).await
 }
 
-pub(crate) async fn download_artist_artwork_at(
+pub async fn download_artist_artwork_at(
     album_path: &Path,
     remote: &RemoteArtworkClient,
     queue: &WriteQueue,

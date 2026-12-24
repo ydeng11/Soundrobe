@@ -1,22 +1,15 @@
-//! Soundrobe shared Rust runtime.
-
-#[cfg(all(feature = "desktop", feature = "server"))]
-compile_error!("desktop and server features are mutually exclusive");
+//! Soundrobe's library, metadata and tagging code, and the web service over it.
+//!
+//! The `server` feature adds the service. The desktop app in
+//! `desktop/src-tauri` builds without it and calls the rest, so nothing here
+//! may depend on Tauri.
 
 pub mod state;
 
-#[cfg(any(feature = "desktop", feature = "server"))]
 pub mod commands;
-mod error;
-#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod error;
 pub mod infra;
-#[cfg(any(feature = "desktop", feature = "server"))]
 pub mod staging;
-
-#[cfg(feature = "desktop")]
-mod desktop;
-#[cfg(feature = "desktop")]
-pub use desktop::{init_logging, init_logging_in, run};
 
 #[cfg(feature = "server")]
 pub mod server;

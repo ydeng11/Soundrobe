@@ -6,9 +6,6 @@ use super::{
 use crate::error::ApiError;
 use crate::infra::hash::Sha256;
 use crate::state::worker::{FieldReviewObligation, WorkerStore};
-#[cfg(any(feature = "desktop", test))]
-use crate::state::write_queue::WriteQueue;
-#[cfg(feature = "desktop")]
 use base64::Engine;
 use lofty::file::TaggedFileExt;
 use serde::{Deserialize, Serialize};
@@ -20,8 +17,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-#[cfg(feature = "desktop")]
-use tauri::State;
 
 /// Delete only journals belonging to processes that are definitely no longer
 /// alive. PID reuse conservatively retains an old journal until a later startup.
@@ -263,7 +258,7 @@ struct ReviewData {
     images: HashMap<String, PathBuf>,
     trusted_assisted_genre_proposals: HashSet<String>,
 }
-pub(crate) struct TargetWriteLease {
+pub struct TargetWriteLease {
     _authority: Option<Arc<crate::state::library_authority::AuthorityLease>>,
     worker: Arc<WorkerStore>,
     revision: String,
@@ -274,7 +269,7 @@ pub(crate) struct TargetWriteLease {
     active: bool,
 }
 impl TargetWriteLease {
-    pub(crate) fn mutation_started(&mut self) {
+    pub fn mutation_started(&mut self) {
         self.discard_owner = false;
     }
     fn release(&mut self) -> Result<(), ApiError> {
@@ -427,7 +422,7 @@ fn register_staged_ordinary_target(
     })
 }
 
-pub(crate) fn stage_ordinary_targets(
+pub fn stage_ordinary_targets(
     worker: Option<Arc<WorkerStore>>,
     paths: &[PathBuf],
 ) -> Result<Vec<TargetWriteLease>, ApiError> {
@@ -1066,6 +1061,22 @@ impl ReviewStore {
         }
         self.records.lock().unwrap().push(Arc::clone(&journal));
         Ok(journal)
+    }
+    /// One of a review's saved pictures, as a `data:` URL.
+    pub fn artwork(&self, review_id: &str, artwork_id: &str) -> Result<String, ApiError> {
+        let journal = self.journal(review_id)?;
+        let data = journal.data.lock().unwrap();
+        let path = data
+            .images
+            .get(artwork_id)
+            .ok_or_else(|| failure("Artwork unavailable"))?;
+        let bytes = fs::read(path)?;
+        let format = image::guess_format(&bytes).map_err(|e| failure(e.to_string()))?;
+        let mime = format.to_mime_type();
+        Ok(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
     }
     fn journal(&self, id: &str) -> Result<Arc<ReviewJournal>, ApiError> {
         self.find_journal(id)
@@ -1719,86 +1730,10 @@ fn recovered_review(
     Ok(Some(detail))
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn auto_tag_reviews_clear(store: State<'_, ReviewStore>) -> Result<(), ApiError> {
-    store.clear()
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn auto_tag_reviews_list(store: State<'_, ReviewStore>) -> Result<Vec<ReviewDetail>, ApiError> {
-    store.list()
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn auto_tag_review_get(
-    review_id: String,
-    store: State<'_, ReviewStore>,
-) -> Result<ReviewDetail, ApiError> {
-    store.get(&review_id)
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn auto_tag_review_keep(
-    review_id: String,
-    store: State<'_, ReviewStore>,
-    queue: State<'_, WriteQueue>,
-) -> Result<ReviewDetail, ApiError> {
-    queue
-        .run_exclusive_checked(async { store.keep(&review_id) })
-        .await?
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn auto_tag_review_revert(
-    review_id: String,
-    store: State<'_, ReviewStore>,
-    queue: State<'_, WriteQueue>,
-) -> Result<ReviewDetail, ApiError> {
-    queue
-        .run_exclusive_checked(async { store.revert(&review_id) })
-        .await?
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn auto_tag_review_keep_recovery_file(
-    review_id: String,
-    path: PathBuf,
-    expected_sha256: String,
-    store: State<'_, ReviewStore>,
-    queue: State<'_, WriteQueue>,
-) -> Result<Option<ReviewDetail>, ApiError> {
-    queue
-        .run_exclusive_checked(async {
-            store.keep_recovery_file(&review_id, &path, &expected_sha256)
-        })
-        .await?
-}
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn auto_tag_review_artwork(
-    review_id: String,
-    artwork_id: String,
-    store: State<'_, ReviewStore>,
-) -> Result<String, ApiError> {
-    let journal = store.journal(&review_id)?;
-    let data = journal.data.lock().unwrap();
-    let path = data
-        .images
-        .get(&artwork_id)
-        .ok_or_else(|| failure("Artwork unavailable"))?;
-    let bytes = fs::read(path)?;
-    let format = image::guess_format(&bytes).map_err(|e| failure(e.to_string()))?;
-    let mime = format.to_mime_type();
-    Ok(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::write_queue::WriteQueue;
 
     /// Serves Discogs release 42 with a `Genre:` notes line and one model reply.
     fn synthetic_genre_server(
@@ -3502,20 +3437,6 @@ mod tests {
                 .unwrap_err();
         assert!(error.to_string().contains("pending reversal"), "{error}");
         assert!(!renamed.parent().unwrap().exists());
-        #[cfg(feature = "desktop")]
-        {
-            let moved = root.join("assistant/new/track.flac");
-            let error = crate::commands::assistant::relocate_file_queued(
-                &queue,
-                track.clone(),
-                moved.clone(),
-                &root.canonicalize().unwrap(),
-            )
-            .await
-            .unwrap_err();
-            assert!(error.to_string().contains("pending reversal"), "{error}");
-            assert!(!moved.parent().unwrap().exists());
-        }
         let findings = serde_json::from_value(json!([{"index":0,"field":"title","status":"error","message":"fix","corrected":{"title":"Other"},"source":"deterministic","confidence":0.99,"autoFixEligible":true,"autoFixed":false}])).unwrap();
         let error = crate::commands::audit::apply_audit_fixes_for_album_results(
             &queue,

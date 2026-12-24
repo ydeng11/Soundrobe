@@ -1,6 +1,6 @@
 //! Shared task progress polling and cancellation commands.
 
-use crate::state::tasks::{TaskProgress, TaskRegistry};
+use soundrobe_lib::state::tasks::{TaskProgress, TaskRegistry};
 use tauri::State;
 
 #[tauri::command]

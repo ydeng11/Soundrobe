@@ -13,7 +13,7 @@
 //!     rethrows those failures; that exact error parity is GUI-unobservable and
 //!     remains pending a real-display smoke test.
 
-use crate::error::ApiError;
+use soundrobe_lib::error::ApiError;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -119,9 +119,13 @@ impl ContextMenuState {
         let mut pending = self
             .pending
             .lock()
-            .map_err(|_| ApiError::ContextMenuStatePoisoned)?;
+            .map_err(|_| ApiError::Message("track context menu state unavailable".into()))?;
         if pending.is_some() {
-            return Err(ApiError::ContextMenuAlreadyActive);
+            // A second menu would overwrite the first request's labels and
+            // resolve the wrong renderer promise.
+            return Err(ApiError::Message(
+                "track context menu already active".into(),
+            ));
         }
         let (sender, receiver) = oneshot::channel();
         *pending = Some(PendingContextMenu {
@@ -207,7 +211,7 @@ fn copy_all_details(request: &PendingContextMenu) -> String {
     )
 }
 
-fn build_track_context_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Menu<R>, ApiError> {
+fn build_track_context_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let extra_tags = MenuItem::with_id(app, MENU_EXTRA_TAGS, "Extra Tags...", true, None::<&str>)?;
     let delete_files =
         MenuItem::with_id(app, MENU_DELETE_FILES, "Delete File(s)", true, None::<&str>)?;
@@ -226,7 +230,7 @@ fn build_track_context_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Men
     let first_separator = PredefinedMenuItem::separator(app)?;
     let second_separator = PredefinedMenuItem::separator(app)?;
     let third_separator = PredefinedMenuItem::separator(app)?;
-    Ok(Menu::with_items(
+    Menu::with_items(
         app,
         &[
             &extra_tags,
@@ -241,7 +245,11 @@ fn build_track_context_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Men
             &third_separator,
             &copy_all,
         ],
-    )?)
+    )
+}
+
+fn tauri_error(error: tauri::Error) -> ApiError {
+    ApiError::Message(format!("tauri error: {error}"))
 }
 
 /// Called by the single global Tauri menu-event listener in `run()`. Copy
@@ -277,10 +285,10 @@ pub async fn track_context_menu(
     };
 
     let selection = state.begin(track_path, labels)?;
-    let menu = build_track_context_menu(&app)?;
+    let menu = build_track_context_menu(&app).map_err(tauri_error)?;
     if let Err(error) = window.popup_menu(&menu) {
         state.finish();
-        return Err(error.into());
+        return Err(tauri_error(error));
     }
     let action = tokio::time::timeout(Duration::from_millis(500), selection)
         .await

@@ -1,7 +1,7 @@
-use crate::error::ApiError;
 use crate::state::updater::UpdaterState;
-use crate::state::write_queue::WriteQueue;
 use serde::Serialize;
+use soundrobe_lib::error::ApiError;
+use soundrobe_lib::state::write_queue::WriteQueue;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -188,7 +188,7 @@ pub async fn updater_install(
 mod tests {
     use super::{coordinate_pending_install, updater_enabled};
     use crate::state::updater::PendingUpdateState;
-    use crate::state::write_queue::WriteQueue;
+    use soundrobe_lib::state::write_queue::WriteQueue;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 

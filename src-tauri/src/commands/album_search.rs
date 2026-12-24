@@ -8,12 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "desktop")]
-use tauri::State;
 
 use crate::commands::auto_tag::fill_manual_candidate_genre_if_missing;
 use crate::commands::lyrics::LyricsDocument;
-#[cfg(any(feature = "desktop", feature = "server"))]
 use crate::commands::track_matcher::match_remote_candidate_tracks;
 use crate::commands::{
     library::collect_audio_files,
@@ -183,15 +180,15 @@ pub struct ApplyCandidateRequest {
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-pub(crate) fn discogs_token(config: &ConfigState) -> Option<String> {
+pub fn discogs_token(config: &ConfigState) -> Option<String> {
     config.raw().discogs_token.clone()
 }
 
-pub(crate) fn normalise_page_size(page_size: Option<u32>) -> u32 {
+pub fn normalise_page_size(page_size: Option<u32>) -> u32 {
     page_size.unwrap_or(10).clamp(1, 100)
 }
 
-pub(crate) fn normalise_page(page: Option<u32>) -> u32 {
+pub fn normalise_page(page: Option<u32>) -> u32 {
     page.unwrap_or(1).clamp(1, 10_000)
 }
 
@@ -501,7 +498,7 @@ fn insert_number(
 /// omits empty ones downstream. Returns `Err` when both artist and album
 /// are empty after trimming.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn search_releases_inner(
+pub async fn search_releases_inner(
     provider: &str,
     trimmed_artist: Option<String>,
     trimmed_album: Option<String>,
@@ -656,38 +653,8 @@ pub(crate) async fn search_releases_inner(
     }
 }
 
-/// Lightweight paged release search.
-/// Returns summary records only — no per-result track detail fetch.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn album_search_releases(
-    request: SearchReleasesRequest,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-) -> Result<SearchReleasesResponse, String> {
-    let page = normalise_page(request.page);
-    let page_size = normalise_page_size(request.page_size);
-
-    let token = discogs_token(&config);
-    search_releases_inner(
-        &request.provider,
-        request.artist.clone(),
-        request.album.clone(),
-        request.year.clone(),
-        request.country.clone(),
-        request.format.clone(),
-        request.catalog_number.clone(),
-        request.barcode.clone(),
-        page,
-        page_size,
-        &providers,
-        token,
-    )
-    .await
-}
-
 /// Read only the provider track count; never run genre or candidate enrichment.
-pub(crate) async fn release_track_count_inner(
+pub async fn release_track_count_inner(
     request: &ResolveReleaseRequest,
     providers: &ProviderState,
     config: &ConfigState,
@@ -718,29 +685,7 @@ pub(crate) async fn release_track_count_inner(
     }
 }
 
-/// Read only the provider track count; never run genre or candidate enrichment.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn album_release_track_count(
-    request: ResolveReleaseRequest,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-) -> Result<Option<u32>, String> {
-    release_track_count_inner(&request, &providers, &config).await
-}
-
-/// Resolve a single release by provider + ID, returning full `ProviderAlbum` with tracks.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn album_resolve_release(
-    request: ResolveReleaseRequest,
-    providers: State<'_, ProviderState>,
-    config: State<'_, ConfigState>,
-) -> Result<ProviderAlbum, String> {
-    resolve_release_inner(&request, &providers, &config).await
-}
-
-pub(crate) async fn resolve_release_inner(
+pub async fn resolve_release_inner(
     request: &ResolveReleaseRequest,
     providers: &ProviderState,
     config: &ConfigState,
@@ -775,7 +720,6 @@ pub(crate) async fn resolve_release_inner(
 /// Preview local-to-remote track matching for a selected release.
 /// The release was already resolved on the renderer side, so this command
 /// receives the full `ProviderAlbum` and runs matching against local tracks.
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn album_preview_release_match(
     request: PreviewMatchRequest,
 ) -> Result<PreviewMatchResult, String> {
@@ -921,22 +865,7 @@ pub async fn album_preview_release_match(
     })
 }
 
-/// Apply a user-edited album candidate to the given album directory.
-/// Validates the positional track selection, applies the configured
-/// Chinese-script conversion, then writes only explicitly selected rows.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn album_search_apply_candidate(
-    request: ApplyCandidateRequest,
-    config: State<'_, ConfigState>,
-    queue: State<'_, WriteQueue>,
-) -> Result<usize, String> {
-    apply_search_candidate(&request, &config, &queue)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn apply_search_candidate(
+pub async fn apply_search_candidate(
     request: &ApplyCandidateRequest,
     config: &ConfigState,
     queue: &WriteQueue,

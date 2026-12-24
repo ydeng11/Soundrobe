@@ -18,16 +18,6 @@ pub fn emit_event<S: EventSink, T: Serialize>(sink: &S, channel: &str, payload: 
     }
 }
 
-#[cfg(feature = "desktop")]
-impl EventSink for tauri::AppHandle {
-    fn emit_value(&self, channel: &str, payload: Value) {
-        use tauri::Emitter;
-        if let Err(error) = self.emit(channel, payload) {
-            tracing::warn!(%error, channel, "failed to emit desktop event");
-        }
-    }
-}
-
 const DEFAULT_REPLAY_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -1,9 +1,9 @@
 //! Assistant runtime initialization and conversation-history query commands.
 
-use crate::error::ApiError;
 use crate::state::assistant::AssistantRuntimeState;
-use crate::state::config::ConfigState;
-use crate::state::conversation::{
+use soundrobe_lib::error::ApiError;
+use soundrobe_lib::state::config::ConfigState;
+use soundrobe_lib::state::conversation::{
     ConversationEntry, ConversationState, CurrentSession, SessionSummary,
 };
 use tauri::State;

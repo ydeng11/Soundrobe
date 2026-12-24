@@ -93,7 +93,7 @@ impl WriteQueue {
         })))
     }
 
-    pub(crate) fn with_library_authority(self) -> Result<Self, AuthorityError> {
+    pub fn with_library_authority(self) -> Result<Self, AuthorityError> {
         let profile = self
             .0
             .profile_lock
@@ -111,7 +111,7 @@ impl WriteQueue {
         Ok(self)
     }
 
-    pub(crate) fn admit_existing_file(
+    pub fn admit_existing_file(
         &self,
         path: &Path,
     ) -> Result<Option<Arc<AuthorityLease>>, AuthorityError> {
@@ -155,7 +155,7 @@ impl WriteQueue {
         Ok(Some(lease))
     }
 
-    pub(crate) fn reconcile_at_startup(
+    pub fn reconcile_at_startup(
         &self,
         worker: &crate::state::worker::WorkerStore,
     ) -> Result<(), String> {
@@ -212,7 +212,7 @@ impl WriteQueue {
         Ok(())
     }
 
-    pub(crate) fn with_recovery_worker(
+    pub fn with_recovery_worker(
         self,
         worker: Arc<crate::state::worker::WorkerStore>,
     ) -> io::Result<Self> {
@@ -223,7 +223,7 @@ impl WriteQueue {
         Ok(self)
     }
 
-    pub(crate) fn recovery_worker(&self) -> Option<Arc<crate::state::worker::WorkerStore>> {
+    pub fn recovery_worker(&self) -> Option<Arc<crate::state::worker::WorkerStore>> {
         self.0.recovery.get().cloned()
     }
 
@@ -622,7 +622,7 @@ pub(crate) async fn with_queue_lease<F: Future>(
     }
 }
 
-pub(crate) fn spawn_write_blocking<F, T>(operation: F) -> tokio::task::JoinHandle<T>
+pub fn spawn_write_blocking<F, T>(operation: F) -> tokio::task::JoinHandle<T>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,

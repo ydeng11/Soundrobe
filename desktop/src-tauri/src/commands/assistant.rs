@@ -1,10 +1,18 @@
 //! Assistant runtime and tool-service commands.
 
-use crate::commands::{
-    assistant_tools::{
-        context_tool_catalog, execute_context_tool, prettify_tag, registered_tool_is_read_only,
-        validate_registered_tool_args, AssistantToolResult,
-    },
+use crate::commands::assistant_tools::{
+    context_tool_catalog, execute_context_tool, prettify_tag, registered_tool_is_read_only,
+    validate_registered_tool_args, AssistantToolResult,
+};
+use crate::state::assistant::{
+    AssistantAction, AssistantActionBatch, AssistantCompletionPostcondition, AssistantRuntimeState,
+    AssistantServicesConfig, AssistantServicesSnapshot, AssistantServicesState,
+};
+use crate::state::events::emit_event;
+use lofty::file::TaggedFileExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use soundrobe_lib::commands::{
     dataset::dataset_status_at,
     lyrics::{fetch_lyrics_at, DEFAULT_BASE_URL},
     mutations::{
@@ -15,22 +23,14 @@ use crate::commands::{
     organizer::sanitize_dir_name,
     tracks::{read_extra_tags, read_track_metadata, try_read_extra_tags},
 };
-use crate::error::ApiError;
-use crate::infra::is_not_redacted;
-use crate::infra::openrouter::{ChatMessage, OpenRouterClient};
-use crate::state::assistant::{
-    AssistantAction, AssistantActionBatch, AssistantCompletionPostcondition, AssistantRuntimeState,
-    AssistantServicesConfig, AssistantServicesSnapshot, AssistantServicesState,
-};
-use crate::state::config::ConfigState;
-use crate::state::conversation::{ConversationEntry, ConversationState};
-use crate::state::events::emit_event;
-use crate::state::providers::convert_chinese_text;
-use crate::state::providers::{DiscogsClient, MusicBrainzClient, ProviderState};
-use crate::state::write_queue::WriteQueue;
-use lofty::file::TaggedFileExt;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use soundrobe_lib::error::ApiError;
+use soundrobe_lib::infra::is_not_redacted;
+use soundrobe_lib::infra::openrouter::{ChatMessage, OpenRouterClient};
+use soundrobe_lib::state::config::ConfigState;
+use soundrobe_lib::state::conversation::{ConversationEntry, ConversationState};
+use soundrobe_lib::state::providers::convert_chinese_text;
+use soundrobe_lib::state::providers::{DiscogsClient, MusicBrainzClient, ProviderState};
+use soundrobe_lib::state::write_queue::WriteQueue;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -220,7 +220,7 @@ mod credential_tests {
 struct NativeAssistantToolServices<'a> {
     input: &'a AssistantSendInput,
     providers: &'a ProviderState,
-    config: &'a crate::state::config::AutoTagConfig,
+    config: &'a soundrobe_lib::state::config::AutoTagConfig,
     assistant: &'a AssistantServicesSnapshot,
 }
 
@@ -775,7 +775,7 @@ pub async fn assistant_send(
     let session_id = current.session_id.clone();
     let context = build_assistant_context(&input);
     let tools = context_tool_catalog();
-    let endpoint = crate::infra::openrouter::LlmEndpoint::from_config(
+    let endpoint = soundrobe_lib::infra::openrouter::LlmEndpoint::from_config(
         raw_config.llm_provider.as_deref(),
         raw_config.llm_base_url.as_deref(),
     );
@@ -3774,7 +3774,10 @@ fn action_patch(field: &str, new_value: Option<&str>) -> Result<TrackPatch, ApiE
         .map_err(|error| ApiError::Message(format!("Invalid assistant tag update: {error}")))
 }
 
-fn track_data_field_value(track: &crate::commands::tracks::TrackData, field: &str) -> Value {
+fn track_data_field_value(
+    track: &soundrobe_lib::commands::tracks::TrackData,
+    field: &str,
+) -> Value {
     match field {
         "title" => serde_json::to_value(&track.title),
         "artist" => serde_json::to_value(&track.artist),
@@ -4028,7 +4031,7 @@ fn verify_metadata_batch_readback(batch: &AssistantActionBatch) -> Value {
             continue;
         }
         if expectation.operation == "remove" && matches!(field, "artists" | "albumArtists") {
-            match crate::commands::tracks::read_plural_tag_values(Path::new(path), field) {
+            match soundrobe_lib::commands::tracks::read_plural_tag_values(Path::new(path), field) {
                 Ok(values) if values.is_empty() => verified += 1,
                 Ok(values) => failures.push(serde_json::json!({
                     "trackPath": path, "field": field, "expected": Value::Null,
@@ -4217,7 +4220,7 @@ fn finish_metadata_apply(
 async fn apply_standard_actions(
     batch: &AssistantActionBatch,
     metadata_only: bool,
-    undo_tracks: &BTreeMap<String, crate::commands::tracks::TrackData>,
+    undo_tracks: &BTreeMap<String, soundrobe_lib::commands::tracks::TrackData>,
     progress: Option<TrackWriteProgress>,
     max_folder_concurrency: usize,
 ) -> Value {
@@ -4298,7 +4301,7 @@ async fn apply_standard_actions(
     }
 }
 
-fn undo_metadata(track: &crate::commands::tracks::TrackData) -> Value {
+fn undo_metadata(track: &soundrobe_lib::commands::tracks::TrackData) -> Value {
     serde_json::json!({
         "title": track.title,
         "artist": track.artist,
@@ -4328,7 +4331,7 @@ async fn apply_extra_actions(
     batch: &AssistantActionBatch,
     batch_id: &str,
     mark_status: bool,
-    undo_tags: &BTreeMap<String, Vec<crate::commands::tracks::ExtraTag>>,
+    undo_tags: &BTreeMap<String, Vec<soundrobe_lib::commands::tracks::ExtraTag>>,
     progress: Option<(AssistantApplyProgress, u64, u64)>,
 ) -> Value {
     tracing::debug!(
@@ -4648,8 +4651,8 @@ pub(crate) async fn relocate_file_queued(
     let recovery = queue.recovery_worker();
     queue
         .run_checked(async move {
-            crate::state::write_queue::spawn_write_blocking(move || {
-                let mut owners = super::auto_tag_review::stage_ordinary_targets(
+            soundrobe_lib::state::write_queue::spawn_write_blocking(move || {
+                let mut owners = soundrobe_lib::commands::auto_tag_review::stage_ordinary_targets(
                     recovery,
                     &[source.clone(), destination.clone()],
                 )?;
@@ -5297,10 +5300,10 @@ pub fn assistant_complete_task_actions(
 #[cfg(test)]
 mod apply_contract_tests {
     use super::*;
-    use crate::commands::mutations::{write_track_dispatch, Patch, StringList, TrackPatch};
-    use crate::commands::tracks::read_track_metadata;
     use crate::state::assistant::AssistantAction;
-    use crate::state::write_queue::WriteQueue;
+    use soundrobe_lib::commands::mutations::{write_track_dispatch, Patch, StringList, TrackPatch};
+    use soundrobe_lib::commands::tracks::read_track_metadata;
+    use soundrobe_lib::state::write_queue::WriteQueue;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5311,7 +5314,7 @@ mod apply_contract_tests {
         let patch = action_patch("artists", Some("Artist A; Artist B")).unwrap();
         assert_eq!(
             patch.artists.value(),
-            Some(&crate::commands::mutations::StringList::Many(vec![
+            Some(&soundrobe_lib::commands::mutations::StringList::Many(vec![
                 "Artist A".into(),
                 "Artist B".into()
             ]))
@@ -5510,7 +5513,7 @@ mod apply_contract_tests {
             ..Default::default()
         };
         let providers = ProviderState::default();
-        let config = crate::state::config::AutoTagConfig::default();
+        let config = soundrobe_lib::state::config::AutoTagConfig::default();
         let assistant = AssistantServicesSnapshot::default();
         let execution = execute_create_plan(
             &serde_json::json!({
@@ -5586,7 +5589,7 @@ mod apply_contract_tests {
             ..Default::default()
         };
         let providers = ProviderState::default();
-        let config = crate::state::config::AutoTagConfig::default();
+        let config = soundrobe_lib::state::config::AutoTagConfig::default();
         let assistant = AssistantServicesSnapshot::default();
 
         let execution = execute_create_plan(
@@ -5658,7 +5661,7 @@ mod apply_contract_tests {
     async fn read_only_plan_does_not_count_as_mutation_completion_evidence() {
         let input = AssistantSendInput::default();
         let providers = ProviderState::default();
-        let config = crate::state::config::AutoTagConfig::default();
+        let config = soundrobe_lib::state::config::AutoTagConfig::default();
         let assistant = AssistantServicesSnapshot::default();
         let execution = execute_create_plan(
             &serde_json::json!({
@@ -6177,7 +6180,7 @@ mod apply_contract_tests {
         let path = root.join("extra-remove.flac");
         fs::copy(flac_fixture(), &path).unwrap();
         let queue = WriteQueue::default();
-        crate::commands::mutations::write_extra_tags_queued(
+        soundrobe_lib::commands::mutations::write_extra_tags_with_readback(
             &queue,
             path.clone(),
             vec![ExtraTagUpdate {
@@ -6274,7 +6277,7 @@ mod apply_contract_tests {
         let updated = read_track_metadata(&path).unwrap();
         assert_eq!(updated.artist.as_deref(), Some("Display Artist"));
         assert!(
-            crate::commands::tracks::read_plural_tag_values(&path, "artists")
+            soundrobe_lib::commands::tracks::read_plural_tag_values(&path, "artists")
                 .unwrap()
                 .is_empty()
         );
@@ -6667,10 +6670,10 @@ mod apply_contract_tests {
             },
         )
         .unwrap();
-        crate::commands::mutations::write_extra_tags_queued(
+        soundrobe_lib::commands::mutations::write_extra_tags_with_readback(
             &queue,
             path.clone(),
-            vec![crate::commands::mutations::ExtraTagUpdate {
+            vec![soundrobe_lib::commands::mutations::ExtraTagUpdate {
                 key: "MOOD".into(),
                 value: "Calm".into(),
             }],
@@ -6723,7 +6726,7 @@ mod apply_contract_tests {
             read_track_metadata(&path).unwrap().title.as_deref(),
             Some("After")
         );
-        assert!(crate::commands::tracks::read_extra_tags(&path)
+        assert!(soundrobe_lib::commands::tracks::read_extra_tags(&path)
             .iter()
             .any(|tag| tag.key == "MOOD" && tag.value == "Energetic"));
         fs::remove_dir_all(root).unwrap();
@@ -7182,12 +7185,12 @@ mod apply_contract_tests {
 
     fn media_fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../test/fixtures/tauri/media-corpus/minimal.mp3")
+            .join("../../test/fixtures/tauri/media-corpus/minimal.mp3")
     }
 
     fn flac_fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../test/fixtures/tauri/media-corpus/minimal.flac")
+            .join("../../test/fixtures/tauri/media-corpus/minimal.flac")
     }
 
     fn temp_dir() -> PathBuf {
@@ -7574,6 +7577,67 @@ mod assistant_behaviour_tests {
         assert!(!block_mutating_after_repeated_clarification(None, false));
     }
 
+    /// Intent: an undo that stopped halfway still owns its files, so the
+    /// assistant must not move one away before that undo is finished.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn relocation_refuses_a_file_whose_undo_is_unfinished() {
+        use soundrobe_lib::commands::{
+            auto_tag_review::{ReviewStore, ACTIVE_REVIEW},
+            mutations::write_track_with_readback,
+        };
+        use soundrobe_lib::state::worker::WorkerStore;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let album = root.join("album");
+        fs::create_dir_all(&album).unwrap();
+        let track = album.join("01.flac");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../test/fixtures/tauri/writer-corpus/padded.flac"),
+            &track,
+        )
+        .unwrap();
+        let worker = WorkerStore::new_in(root.join("state"));
+        assert!(worker.initialize());
+        let store = ReviewStore::new_with_worker(worker.clone()).unwrap();
+        let queue = WriteQueue::default()
+            .with_recovery_worker(std::sync::Arc::new(worker))
+            .unwrap();
+        let journal = store.begin("review", &album).unwrap();
+        let patch = serde_json::from_value(serde_json::json!({"title": "Reviewed"})).unwrap();
+        ACTIVE_REVIEW
+            .scope(
+                journal,
+                write_track_with_readback(&queue, track.clone(), patch),
+            )
+            .await
+            .unwrap();
+        store
+            .finish("review", "applied", serde_json::json!({}))
+            .unwrap();
+        fs::set_permissions(&album, fs::Permissions::from_mode(0o555)).unwrap();
+        let undo = store.revert("review");
+        fs::set_permissions(&album, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(undo.is_err());
+
+        let moved = root.join("assistant/new/track.flac");
+        let error = relocate_file_queued(
+            &queue,
+            track.clone(),
+            moved.clone(),
+            &root.canonicalize().unwrap(),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("pending reversal"), "{error}");
+        assert!(track.exists());
+        assert!(!moved.parent().unwrap().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn files_relocate_schema_requires_destination() {
         let err = crate::commands::assistant_tools::validate_registered_tool_args(
@@ -7689,7 +7753,7 @@ mod assistant_behaviour_tests {
         let patch = action_patch("genre", None).unwrap();
         assert_eq!(
             patch.genre,
-            crate::commands::mutations::Patch::<String>::Null
+            soundrobe_lib::commands::mutations::Patch::<String>::Null
         );
     }
 
@@ -9215,8 +9279,8 @@ mod assistant_behaviour_tests {
 #[cfg(test)]
 mod assistant_ai_tests {
     use super::*;
-    use crate::infra::openrouter::OpenRouterClient;
     use serde_json::json;
+    use soundrobe_lib::infra::openrouter::OpenRouterClient;
     use std::sync::atomic::AtomicBool;
 
     fn credentials() -> Option<(String, String)> {
@@ -9708,7 +9772,7 @@ mod assistant_ai_tests {
                         NativeAssistantToolServices {
                             input: &input,
                             providers: &ProviderState::default(),
-                            config: &crate::state::config::AutoTagConfig::default(),
+                            config: &soundrobe_lib::state::config::AutoTagConfig::default(),
                             assistant: &AssistantServicesSnapshot::default(),
                         },
                     )

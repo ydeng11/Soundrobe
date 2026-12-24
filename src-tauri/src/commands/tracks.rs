@@ -4,8 +4,6 @@
 //! Atomic mutation cores live in `commands::mutations`; extra tags, rename, and
 //! remaining formats are enabled only as their differential contracts turn green.
 
-#[cfg(feature = "desktop")]
-use crate::commands::covers::warm_album_cover;
 use crate::commands::library::is_audio_file;
 use crate::commands::lyrics::{id3_lyrics_document, read_embedded_lyrics, LyricsDocument};
 use crate::commands::mutations::possible_date;
@@ -135,7 +133,7 @@ impl TrackData {
 /// let a caller supply the basename title, while all metadata stays null and
 /// codec/duration advertise an unreadable file. Used by directory/album reads
 /// so one malformed track never rejects the whole container.
-pub(crate) fn unreadable_track_data(path: &Path, size_bytes: u64, title: String) -> TrackData {
+pub fn unreadable_track_data(path: &Path, size_bytes: u64, title: String) -> TrackData {
     let mut track = TrackData::unreadable(path, size_bytes);
     track.title = Some(title);
     track
@@ -270,21 +268,6 @@ fn detect_external_cover(album_path: &Path) -> Option<String> {
     None
 }
 
-/// `album:read` / `readAlbum()`. Read-only; propagates an unreadable album
-/// directory while containing individual malformed track files in the result.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn album_read(album_path: String) -> Result<AlbumDetail, ApiError> {
-    let path = PathBuf::from(album_path);
-    tokio::task::spawn_blocking(move || {
-        let album = read_album(&path)?;
-        warm_album_cover(&album);
-        Ok(album)
-    })
-    .await
-    .map_err(|error| ApiError::ReadTask(error.to_string()))?
-}
-
 /// Read multiple albums in parallel by spawning one blocking task per folder.
 /// Albums that fail to read (e.g. missing directory) return an error; partial
 /// failures inside a single album (malformed tracks) are contained in the
@@ -308,12 +291,6 @@ pub async fn read_albums(album_paths: &[PathBuf]) -> Vec<Result<AlbumDetail, Api
         }
     }
     results
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn track_extra_tags_read(track_path: String) -> Vec<ExtraTag> {
-    read_extra_tags(Path::new(&track_path))
 }
 
 pub fn read_extra_tags(path: &Path) -> Vec<ExtraTag> {
@@ -3000,20 +2977,6 @@ mod tests {
         );
         assert_eq!(result.cover_info.data_url, None);
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// Intent: album loading now performs cover decoding and encoding, so the
-    /// Tauri command must keep that blocking work off the async runtime thread.
-    #[test]
-    #[cfg(feature = "desktop")]
-    fn album_read_command_is_async() {
-        fn assert_future<F>(_: F)
-        where
-            F: std::future::Future<Output = Result<AlbumDetail, ApiError>>,
-        {
-        }
-
-        assert_future(album_read("/missing/album".to_string()));
     }
 
     /// Intent: one malformed track is visible but must downgrade a otherwise

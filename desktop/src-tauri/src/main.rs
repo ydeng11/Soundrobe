@@ -16,6 +16,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         soundrobe_lib::state::library_authority::nominate(std::path::Path::new(&root), owner)?;
         return Ok(());
     }
-    soundrobe_lib::run();
+    soundrobe_desktop::run();
     Ok(())
 }

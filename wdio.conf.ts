@@ -7,7 +7,7 @@ const workspace = prepareE2eWorkspace();
 const authorityPhase = process.env.SOUNDROBE_E2E_AUTHORITY_PHASE;
 
 const binary = process.env.SOUNDROBE_E2E_BINARY ?? path.resolve(
-  "src-tauri/target/release",
+  "desktop/src-tauri/target/release",
   process.platform === "win32" ? "soundrobe.exe" : "soundrobe",
 );
 
