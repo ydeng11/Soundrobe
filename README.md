@@ -20,17 +20,15 @@ artwork.
 ## Run it
 
 Soundrobe needs Docker with Compose, a music folder it may write to, and a folder
-for its own data. No image is published yet, so build it from this repository:
+for its own data. In a copy of this repository, run:
 
 ```bash
-docker build -t soundrobe:local .
 cp .env.web.example .env.web
 mkdir -p data/soundrobe
 ```
 
 In `.env.web`, set:
 
-- `SOUNDROBE_IMAGE` to `soundrobe:local`
 - `SOUNDROBE_PUBLIC_URL` to the exact address you will open in the browser, such
   as `http://localhost:8080`
 - `SOUNDROBE_LIBRARY_1_PATH` to your music folder
@@ -45,6 +43,9 @@ that once, then start the service:
 docker compose --env-file .env.web run --rm soundrobe --nominate-library /libraries/music
 docker compose --env-file .env.web up -d
 ```
+
+This runs the latest published image. To run your own build, use
+`docker build -t soundrobe:local .` and set `SOUNDROBE_IMAGE` to `soundrobe:local`.
 
 The service has no login of its own, so keep it on a private network or behind a
 reverse proxy that asks for one. [Web service](docs/web-service.md) covers this,

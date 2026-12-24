@@ -8,15 +8,11 @@ reverse-proxy boundary.
 
 ## Local container
 
-Build the image:
-
-```sh
-docker build -t soundrobe:local .
-```
-
-Copy `.env.web.example` to `.env.web`. Set `SOUNDROBE_IMAGE` to
-`soundrobe:local`, the public URL, at least one library bind path, and
-`SOUNDROBE_UID` and `SOUNDROBE_GID` to the account that owns the library. Create
+Copy `.env.web.example` to `.env.web`. Set the public URL, at least one library
+bind path, and `SOUNDROBE_UID` and `SOUNDROBE_GID` to the account that owns the
+library. The example names the latest published image; to run your own build, run
+`docker build -t soundrobe:local .` and set `SOUNDROBE_IMAGE` to
+`soundrobe:local`. Create
 the `SOUNDROBE_CONFIG_DIR` folder as that account too: Docker would create it as
 root, and the service could not write to it. Then validate and start the Compose
 stack:
@@ -100,9 +96,9 @@ starts the same server as `just web-library` and follows the same settings.
 
 ## Updates and checks
 
-No image is published yet. From the first release on, the repository publishes
-`ghcr.io/ydeng11/soundrobe:<version>` and `:latest` for version tags after an
-amd64 container smoke test. Manual workflow runs may
+The repository publishes `ghcr.io/ydeng11/soundrobe:<version>` and `:latest` for
+version tags, for amd64 and arm64, after an amd64 container smoke test. The first
+one is 0.1.12. Manual workflow runs may
 provide an explicit version and always include a commit-SHA tag. Publication
 proves the image build and CI smoke test only; it does not verify a particular
 NAS, reverse proxy, DNS, or HTTPS deployment.
