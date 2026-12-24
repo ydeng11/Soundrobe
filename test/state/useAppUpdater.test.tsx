@@ -73,7 +73,8 @@ describe("useAppUpdater", () => {
     window.api.checkForUpdate = vi.fn().mockRejectedValue(new Error("offline"));
     const { result } = renderHook(() => useAppUpdater(false));
 
-    await waitFor(() => expect(window.api.checkForUpdate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.supported).toBe(true));
+    expect(window.api.checkForUpdate).toHaveBeenCalledTimes(1);
     expect(result.current.checkMessage).toBeNull();
 
     await act(async () => result.current.checkManually());
@@ -83,7 +84,7 @@ describe("useAppUpdater", () => {
   it("reports a manual no-update result", async () => {
     window.api.checkForUpdate = vi.fn().mockResolvedValue(null);
     const { result } = renderHook(() => useAppUpdater(false));
-    await waitFor(() => expect(window.api.checkForUpdate).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.supported).toBe(true));
 
     await act(async () => result.current.checkManually());
 
