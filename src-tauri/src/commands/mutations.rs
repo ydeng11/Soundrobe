@@ -1135,6 +1135,7 @@ pub(crate) fn remove_embedded_cover_at(path: &Path) -> Result<(), ApiError> {
                 )?;
                 let mut tag = aiff.id3v2().cloned().unwrap_or_default();
                 found(tag.remove(&frame_id("APIC")).count())?;
+                trim_impossible_dates(&mut tag);
                 // Saving the ID3v2 tag alone rewrites only its chunk.
                 tag.save_to_path(temporary, WriteOptions::new())?;
                 Ok(())
@@ -2849,8 +2850,9 @@ fn write_id3_tag_atomic(
             .cloned()
             .unwrap_or_default()
     };
+    trim_impossible_dates(&mut tag);
     edit(&mut tag)?;
-    let use_id3v23 = tag_has_lyrics(&tag) && id3v23_holds_date(&tag);
+    let use_id3v23 = tag_has_lyrics(&tag) && id3v23_holds(&tag);
     normalize_empty_id3_picture_descriptions(&mut tag, use_id3v23);
     normalize_user_url_encodings(&mut tag, use_id3v23)?;
     let original_wav_ranges = if wav {
@@ -3271,6 +3273,7 @@ pub fn write_wav_atomic(path: &Path, patch: &TrackPatch) -> Result<TrackWriteOut
         ParseOptions::new().read_properties(false),
     )?;
     let mut tag = parsed.id3v2().cloned().unwrap_or_default();
+    trim_impossible_dates(&mut tag);
     for row in &PLURAL_TAGS {
         preserve_omitted_list_from_tag(&mut tag, row.txxx, (row.patch)(patch));
     }
@@ -3781,7 +3784,44 @@ fn read_flac(path: &Path) -> Result<FlacFile, ApiError> {
 fn read_id3v2(path: &Path) -> Result<Id3v2Tag, ApiError> {
     let mut file = File::open(path)?;
     let parsed = MpegFile::read_from(&mut file, ParseOptions::new().read_properties(false))?;
-    Ok(parsed.id3v2().cloned().unwrap_or_default())
+    let mut tag = parsed.id3v2().cloned().unwrap_or_default();
+    trim_impossible_dates(&mut tag);
+    Ok(tag)
+}
+
+/// Lofty reads a date such as 1999-13-45 but refuses to save a tag that holds
+/// one (or leaves it out of ID3v2.3), so cut it to the part that is a date.
+fn trim_impossible_dates(tag: &mut Id3v2Tag) {
+    for id in ["TDEN", "TDOR", "TDRC", "TDRL", "TDTG"] {
+        let Some(Frame::Timestamp(frame)) = tag.get(&frame_id(id)) else {
+            continue;
+        };
+        let possible = possible_date(frame.timestamp);
+        if possible != frame.timestamp {
+            let frame = TimestampFrame::new(frame_id(id), frame.encoding, possible);
+            // Two dates are different frames to Lofty, so an insert alone adds one.
+            drop(tag.remove(&frame_id(id)));
+            tag.insert(Frame::Timestamp(frame));
+        }
+    }
+}
+
+/// `date` without its smallest parts, down to where Lofty can save the rest.
+pub(crate) fn possible_date(mut date: Timestamp) -> Timestamp {
+    while id3_date_frame(date).as_bytes(WriteOptions::new()).is_err() {
+        let parts = [
+            &mut date.second,
+            &mut date.minute,
+            &mut date.hour,
+            &mut date.day,
+            &mut date.month,
+        ];
+        let Some(smallest) = parts.into_iter().find(|part| part.is_some()) else {
+            break;
+        };
+        *smallest = None;
+    }
+    date
 }
 
 /// Lofty serializes a missing APIC description as one zero byte regardless of
@@ -3790,7 +3830,22 @@ fn read_id3v2(path: &Path) -> Result<Id3v2Tag, ApiError> {
 /// UTF-8 while preserving the picture, frame flags, and all non-picture frames.
 fn should_use_id3v23(tag: &Id3v2Tag, patch: &TrackPatch) -> bool {
     // Callers apply the date first, so `tag` holds the one this save writes.
-    (!patch.lyrics.is_omitted() || tag_has_lyrics(tag)) && id3v23_holds_date(tag)
+    (!patch.lyrics.is_omitted() || tag_has_lyrics(tag)) && id3v23_holds(tag)
+}
+
+/// Whether an ID3v2.3 save keeps everything in `tag`. Lofty leaves out the
+/// frames that ID3v2.4 added, keeps only the year of the original release date
+/// (TDOR), and files musicians (TMCL) under producers and engineers (TIPL).
+fn id3v23_holds(tag: &Id3v2Tag) -> bool {
+    id3v23_holds_date(tag)
+        && tag.into_iter().all(|frame| match frame {
+            Frame::Timestamp(date) if frame.id_str() == "TDOR" => date.timestamp.month.is_none(),
+            _ => !matches!(
+                frame.id_str(),
+                "ASPI" | "EQU2" | "RVA2" | "SEEK" | "SIGN" | "TDEN" | "TDRL" | "TDTG" | "TMCL"
+                    | "TMOO" | "TPRO" | "TSOA" | "TSOP" | "TSOT" | "TSST"
+            ),
+        })
 }
 
 /// ID3v2.3 splits a date into a four-digit TYER, a day and month in TDAT, and
@@ -12209,6 +12264,184 @@ mod tests {
             let (root, path) = seeded(name);
             save(&path, serde_json::json!({"year": null}));
             assert_eq!(read_track_metadata(&path).unwrap().year, None, "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Saves with lyrics prefer ID3v2.3, which has no frame for these. Lofty
+    /// leaves them out of such a save (and cuts TDOR to a year, and files
+    /// musicians under producers), so one of them keeps the file on ID3v2.4.
+    #[test]
+    fn saves_with_lyrics_keep_tags_only_id3v24_holds() {
+        use lofty::id3::v2::KeyValueFrame;
+        let text = |id: &'static str| {
+            let value = format!("{id} value");
+            Frame::Text(TextInformationFrame::new(frame_id(id), TextEncoding::UTF8, value))
+        };
+        let date = |id: &'static str, date: &str| {
+            let date = date.parse().unwrap();
+            Frame::Timestamp(TimestampFrame::new(frame_id(id), TextEncoding::UTF8, date))
+        };
+        let musicians = vec![(Cow::Borrowed("guitar"), Cow::Borrowed("Gil"))];
+        let frames = ["TSOA", "TSOP", "TSOT", "TSST", "TMOO", "TPRO"]
+            .map(text)
+            .into_iter()
+            .chain([
+                date("TDRL", "2001-02-03"),
+                date("TDEN", "2020-01-01"),
+                date("TDTG", "2020-01-01"),
+                date("TDOR", "1987-06-05"),
+                Frame::KeyValue(KeyValueFrame::new(frame_id("TMCL"), TextEncoding::UTF8, musicians)),
+            ])
+            .collect::<Vec<_>>();
+        for (name, wav) in [("track.mp3", false), ("track.wav", true)] {
+            for frame in &frames {
+                let (root, path) = if wav {
+                    copy_to_temp(&media_fixture("minimal.wav"), name)
+                } else {
+                    copy_valid_mpeg_fixture()
+                };
+                let mut tag = Id3v2Tag::new();
+                tag.insert(frame.clone());
+                tag.save_to_path(&path, WriteOptions::new()).unwrap();
+                let id = frame.id_str().to_string();
+                let check = |after: &str| {
+                    let tag = read_any_id3v2(&path);
+                    let stored = tag.into_iter().find(|stored| stored.id_str() == id);
+                    assert_eq!(stored.as_ref(), Some(frame), "{name} {id} after {after}");
+                };
+                check("seeding");
+                save(&path, serde_json::json!({"lyrics": "la la"}));
+                check("adding lyrics");
+                save(&path, serde_json::json!({"title": "Other"}));
+                check("a title edit");
+                // More tags sends every row it shows; a missing one is a removal.
+                let mut rows = crate::commands::tracks::read_extra_tags(&path)
+                    .into_iter()
+                    .map(|row| ExtraTagUpdate { key: row.key, value: row.value })
+                    .collect::<Vec<_>>();
+                rows.push(ExtraTagUpdate { key: "CUSTOM".into(), value: "x".into() });
+                write_extra_tags_dispatch(&path, &rows).unwrap();
+                check("a More tags edit");
+                let lyrics = read_track_metadata(&path).unwrap().lyrics.unwrap();
+                assert_eq!(lyrics.plain_lyrics, "la la", "{name} {id}");
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+
+    /// Taggers write dates that do not exist, or an ID3v2.3 TDAT as month then
+    /// day. Lofty reads them but refuses to save them (ID3v2.4) or leaves them
+    /// out (ID3v2.3), so the year looked empty, and every save of the file
+    /// failed or, with lyrics, deleted the date. The part that is a date stays.
+    #[test]
+    fn an_impossible_date_keeps_the_part_that_is_one() {
+        let raw_tag = |version: u8, frames: &[(&str, &str)]| {
+            let mut body = Vec::new();
+            for (id, text) in frames {
+                let size = u8::try_from(text.len() + 1).unwrap();
+                body.extend_from_slice(id.as_bytes());
+                body.extend_from_slice(&[0, 0, 0, size, 0, 0, 0]);
+                body.extend_from_slice(text.as_bytes());
+            }
+            let size = u8::try_from(body.len()).unwrap();
+            assert!(size < 128, "one synchsafe byte");
+            [&[b'I', b'D', b'3', version, 0, 0, 0, 0, 0, size], body.as_slice()].concat()
+        };
+        let seeded = |wav: bool, tag: Vec<u8>| {
+            if wav {
+                let (root, path) = copy_to_temp(&media_fixture("minimal.wav"), "track.wav");
+                let mut bytes = Vec::new();
+                write_wav_without(&fs::read(&path).unwrap(), &mut bytes, wav_chunk_is_id3).unwrap();
+                append_wav_chunk(&mut bytes, b"ID3 ", &tag, true);
+                fs::write(&path, bytes).unwrap();
+                (root, path)
+            } else {
+                let (root, path) = copy_valid_mpeg_fixture();
+                let audio = mpeg_payload(&fs::read(&path).unwrap()).unwrap().to_vec();
+                fs::write(&path, [tag, audio].concat()).unwrap();
+                (root, path)
+            }
+        };
+        let shown = |path: &Path| read_track_metadata(path).unwrap().date;
+        for (version, frames, expected) in [
+            (4, vec![("TDRC", "1999-13-45")], "1999"),
+            (4, vec![("TDRC", "1999-12-45")], "1999-12"),
+            (4, vec![("TDRC", "1999-12-01T24:00:00")], "1999-12-01"),
+            (3, vec![("TYER", "1999"), ("TDAT", "1225")], "1999"),
+        ] {
+            for (wav, lyrics) in [(false, false), (false, true), (true, false), (true, true)] {
+                let case = format!("{frames:?} wav={wav} lyrics={lyrics}");
+                let open = || {
+                    let mut frames = frames.clone();
+                    frames.push(("TIT2", "Title"));
+                    if lyrics {
+                        frames.push(("USLT", "eng\0la la"));
+                    }
+                    seeded(wav, raw_tag(version, &frames))
+                };
+                let (root, path) = open();
+                assert_eq!(shown(&path).as_deref(), Some(expected), "{case}: read");
+                let album = crate::state::album::read_album(&root).unwrap();
+                assert_eq!(album.tracks[0].year.as_deref(), Some("1999"), "{case}: album read");
+                save(&path, serde_json::json!({"title": "Other"}));
+                assert_eq!(shown(&path).as_deref(), Some(expected), "{case}: title edit");
+                assert_eq!(stored_date(&path).as_deref(), Some(expected), "{case}: title edit");
+                fs::remove_dir_all(root).unwrap();
+
+                let (root, path) = open();
+                let row = ExtraTagUpdate { key: "CUSTOM".into(), value: "x".into() };
+                write_extra_tags_dispatch(&path, &[row]).unwrap();
+                assert_eq!(stored_date(&path).as_deref(), Some(expected), "{case}: More tags");
+                fs::remove_dir_all(root).unwrap();
+
+                let (root, path) = open();
+                save(&path, serde_json::json!({"year": null}));
+                let tag = read_any_id3v2(&path);
+                assert!(tag.get(&frame_id("TDRC")).is_none(), "{case}: cleared");
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+
+        // Any other date frame blocked the save too, even one that set the year.
+        let (root, path) = seeded(false, raw_tag(4, &[("TDRC", "1999"), ("TDOR", "1987-13-01")]));
+        save(&path, serde_json::json!({"year": "2001-05-06"}));
+        assert_eq!(stored_date(&path).as_deref(), Some("2001-05-06"));
+        let tag = read_any_id3v2(&path);
+        let Some(Frame::Timestamp(original)) = tag.get(&frame_id("TDOR")) else {
+            panic!("the original release date is kept");
+        };
+        assert_eq!(original.timestamp.to_string(), "1987");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Older saves put the album artist and its list into ALBUM ARTIST, each
+    /// name once. The list must show every name, or the editor offers only the
+    /// first and saving it drops the others.
+    #[test]
+    fn a_merged_ape_album_artist_shows_every_name() {
+        for (stored, credit, names) in [
+            ("Lead\0Second Lead", "Lead", vec!["Lead", "Second Lead"]),
+            (
+                "Lead & Second Lead\0Lead\0Second Lead",
+                "Lead & Second Lead",
+                vec!["Lead", "Second Lead"],
+            ),
+            ("Lead", "Lead", vec!["Lead"]),
+        ] {
+            let (root, path) = copy_to_temp(&media_fixture("ape-id3v1-fallback.ape"), "track.ape");
+            let mut tag = ApeTag::new();
+            let item = ItemValue::Text(stored.to_string());
+            tag.insert(ApeItem::new("ALBUM ARTIST".to_string(), item).unwrap());
+            let core = ape_audio_core(&fs::read(&path).unwrap()).unwrap().to_vec();
+            fs::write(&path, core).unwrap();
+            tag.save_to_path(&path, WriteOptions::new()).unwrap();
+            let track = read_track_metadata(&path).unwrap();
+            assert_eq!(track.album_artist.as_deref(), Some(credit), "{stored:?}");
+            assert_eq!(track.album_artists, names, "{stored:?}");
+            let album = crate::state::album::read_album(&root).unwrap();
+            assert_eq!(album.tracks[0].album_artist.as_deref(), Some(credit), "{stored:?}");
+            assert_eq!(album.tracks[0].album_artists, names, "{stored:?}");
             fs::remove_dir_all(root).unwrap();
         }
     }

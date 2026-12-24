@@ -8,6 +8,7 @@
 use crate::commands::covers::{cover_cache_source, cover_cache_warm};
 use crate::commands::library::is_audio_file;
 use crate::commands::lyrics::{id3_lyrics_document, read_embedded_lyrics, LyricsDocument};
+use crate::commands::mutations::possible_date;
 use crate::commands::plural_tags::{self, split_list, PluralTag, PLURAL_TAGS};
 use crate::error::ApiError;
 use crate::state::providers::split_artist_name_occurrences;
@@ -804,7 +805,7 @@ fn apply_wav_native_fields(
         track.album_artist = Some(album_artist.to_owned());
     }
     if let Some(date) = id3v2.date() {
-        track.date = Some(date.to_string());
+        track.date = Some(possible_date(date).to_string());
         track.year = year_of(&track.date);
     }
     if let Some(genre) = id3v2.get_text(&fid("TCON")) {
@@ -1173,8 +1174,9 @@ fn from_tags(
         album_artists = album_artist.iter().cloned().collect();
     }
 
-    let date =
-        first_string(tags, ItemKey::RecordingDate).or_else(|| first_string(tags, ItemKey::Year));
+    let date = first_string(tags, ItemKey::RecordingDate)
+        .or_else(|| first_string(tags, ItemKey::Year))
+        .or_else(|| impossible_id3_date(tags));
 
     TrackData {
         path: path.to_string_lossy().into_owned(),
@@ -1209,6 +1211,14 @@ fn from_tags(
         codec: codec_name(extension),
         duration,
     }
+}
+
+/// Lofty leaves an ID3 date that cannot exist, such as 1999-13-45, out of its
+/// generic tag. Show the part that can, which is also what the next save keeps.
+pub(crate) fn impossible_id3_date(tags: &[Tag]) -> Option<String> {
+    let tag = tags.iter().find(|tag| tag.tag_type() == TagType::Id3v2)?;
+    let date = Id3v2Tag::from(tag.clone()).date()?;
+    Some(possible_date(date).to_string())
 }
 
 fn is_year_only(date: &Option<String>) -> bool {
@@ -2375,7 +2385,8 @@ fn ape_track_from_parts(
     }
     let (sample_rate, duration) = stream_info;
     let duration = duration.unwrap_or(0.0);
-    let album_artist = first_tag(&tags, "ALBUM ARTIST").or_else(|| first_tag(&tags, "ALBUMARTIST"));
+    let album_artist_item = tags.get("ALBUM ARTIST").or_else(|| tags.get("ALBUMARTIST"));
+    let album_artist = album_artist_item.and_then(|values| values.first()).cloned();
     let date = first_tag(&tags, "DATE").or_else(|| first_tag(&tags, "YEAR"));
     let track = parse_number_pair(
         first_tag(&tags, "TRACK")
@@ -2397,11 +2408,11 @@ fn ape_track_from_parts(
             .cloned()
             .unwrap_or_else(|| ape_artist_item_names(tags.get("ARTIST"))),
         album: first_tag(&tags, "ALBUM"),
-        album_artist: album_artist.clone(),
+        album_artist,
         album_artists: plural_tags::ALBUM_ARTISTS
             .values_in(&tags)
             .cloned()
-            .unwrap_or_else(|| album_artist.into_iter().collect()),
+            .unwrap_or_else(|| ape_artist_item_names(album_artist_item)),
         remixers: plural_tags::REMIXERS
             .values_in(&tags)
             .cloned()
@@ -2432,9 +2443,9 @@ fn ape_track_from_parts(
     }
 }
 
-/// The names in an APE ARTIST item that stands without an ARTISTS list. Older
-/// saves merged both there as "Lead feat. Guest", "Lead", "Guest", so a first
-/// value that credits exactly the names after it is not a name itself.
+/// The names in an APE ARTIST or ALBUM ARTIST item that stands without its
+/// list. Older saves merged both there as "Lead feat. Guest", "Lead", "Guest",
+/// so a first value that credits exactly the names after it is not a name.
 fn ape_artist_item_names(values: Option<&Vec<String>>) -> Vec<String> {
     let values = values.map(Vec::as_slice).unwrap_or_default();
     if let [credit, names @ ..] = values {
