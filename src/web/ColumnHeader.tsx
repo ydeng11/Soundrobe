@@ -3,7 +3,8 @@
  * and the handle that sets the column's width.
  *
  * The filter box is `position: fixed` and placed from the funnel, so the
- * table wrap's scrolling does not clip it. The width is reported in pixels, or
+ * table wrap's scrolling does not clip it; it follows the funnel when
+ * anything scrolls and closes once the funnel is out of view. The width is reported in pixels, or
  * `null` to go back to the column's share of the reference widths.
  */
 
@@ -29,6 +30,17 @@ const POPOVER_WIDTH = 220;
 const POPOVER_GAP = 4;
 
 type DragState = { startX: number; startWidth: number; pointerId: number };
+type Area = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
+
+/** Where the filter box goes: under the funnel, inside the window. */
+const placeUnder = (funnel: DOMRect) => ({
+  top: funnel.bottom + POPOVER_GAP,
+  left: Math.max(POPOVER_GAP, Math.min(funnel.left, window.innerWidth - POPOVER_WIDTH - POPOVER_GAP)),
+});
+
+/** Wholly past one of the area's edges. */
+const isOutside = (box: DOMRect, area: Area) =>
+  box.bottom <= area.top || box.top >= area.bottom || box.right <= area.left || box.left >= area.right;
 
 export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, width }: ColumnHeaderCellProps) {
   const cellRef = React.useRef<HTMLTableCellElement>(null);
@@ -43,22 +55,33 @@ export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, widt
     if (returnFocus) funnelRef.current?.focus();
   }, []);
 
+  const open = popover !== null;
   React.useEffect(() => {
-    if (!popover) return undefined;
+    if (!open) return undefined;
     inputRef.current?.focus({ preventScroll: true });
     const onDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (!popoverRef.current?.contains(target) && !funnelRef.current?.contains(target)) closePopover(false);
     };
-    // A fixed box would be left behind by a scrolled table, so scrolling closes it.
-    const onScroll = () => closePopover(false);
+    // Filtering itself scrolls, so a scroll moves the box instead of closing it.
+    const follow = () => {
+      const funnel = funnelRef.current;
+      if (!funnel) return;
+      const box = funnel.getBoundingClientRect();
+      const table = funnel.closest(".sr-table-wrap")?.getBoundingClientRect();
+      const screen = { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight };
+      if (isOutside(box, screen) || (table && isOutside(box, table))) closePopover(false);
+      else setPopover((current) => current && placeUnder(box));
+    };
     document.addEventListener("pointerdown", onDown);
-    document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
     return () => {
       document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
     };
-  }, [popover, closePopover]);
+  }, [open, closePopover]);
 
   const toggleFilter = () => {
     const box = funnelRef.current?.getBoundingClientRect();
@@ -66,10 +89,7 @@ export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, widt
       closePopover(false);
       return;
     }
-    setPopover({
-      top: box.bottom + POPOVER_GAP,
-      left: Math.max(POPOVER_GAP, Math.min(box.left, window.innerWidth - POPOVER_WIDTH - POPOVER_GAP)),
-    });
+    setPopover(placeUnder(box));
   };
 
   const currentWidth = () => width ?? cellRef.current?.getBoundingClientRect().width ?? MIN_COLUMN_WIDTH;

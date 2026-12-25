@@ -183,6 +183,86 @@ describe("column filters in the header", () => {
   });
 });
 
+describe("the filter box while the page scrolls", () => {
+  // Filtering shortens the list, which scrolls things by itself. Closing on that lost the rest of the word.
+  const at = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, right: left + width, bottom: top + height, width, height }) as DOMRect;
+
+  /** Opens the Title filter over a 800x400 table at (100, 100); `moveFunnel` is where the next event finds the funnel. */
+  function openFilter() {
+    const { view } = setup({ filters: { title: "nu" }, onFiltersChange: vi.fn() });
+    let funnelAt = at(300, 110, 22, 22);
+    const funnel = screen.getByRole("button", { name: "Filter Title" });
+    funnel.getBoundingClientRect = () => funnelAt;
+    const wrap = view.container.querySelector<HTMLElement>(".sr-table-wrap")!;
+    wrap.getBoundingClientRect = () => at(100, 100, 800, 400);
+    fireEvent.click(funnel);
+    return {
+      funnel,
+      wrap,
+      box: () => screen.queryByRole("textbox", { name: "Filter Title" }) as HTMLInputElement | null,
+      place: () => {
+        const { top, left } = screen.getByRole("group", { name: "Title filter" }).style;
+        return { top, left };
+      },
+      moveFunnel: (left: number, top: number) => {
+        funnelAt = at(left, top, 22, 22);
+      },
+    };
+  }
+
+  it("stays open beside its funnel, with its text and focus", () => {
+    const { wrap, box, place, moveFunnel } = openFilter();
+    const input = box()!;
+    expect(place()).toEqual({ top: "136px", left: "300px" });
+    moveFunnel(240, 160);
+    fireEvent.scroll(wrap);
+    expect(box()).toBe(input);
+    expect(input.value).toBe("nu");
+    expect(document.activeElement).toBe(input);
+    expect(place()).toEqual({ top: "186px", left: "240px" });
+  });
+
+  it("leaves focus on Clear when the table scrolls under it", () => {
+    const { wrap, moveFunnel } = openFilter();
+    const clear = screen.getByRole("button", { name: "Clear" });
+    clear.focus();
+    moveFunnel(300, 130);
+    fireEvent.scroll(wrap);
+    expect(document.activeElement).toBe(clear);
+  });
+
+  it("follows its funnel when the window is resized, inside the window's edges", () => {
+    const { place, moveFunnel } = openFilter();
+    moveFunnel(880, 110);
+    fireEvent(window, new Event("resize"));
+    // jsdom's window is 1024px wide and the box 220px, so it stops 4px short of the edge.
+    expect(place()).toEqual({ top: "136px", left: "800px" });
+  });
+
+  it.each([
+    ["sideways out of the table", 40, 110],
+    ["above the table", 300, 40],
+    ["below the window", 300, 900],
+  ])("closes without moving focus back once the funnel is scrolled %s", (_where, left, top) => {
+    const { funnel, wrap, box, moveFunnel } = openFilter();
+    moveFunnel(left, top);
+    fireEvent.scroll(wrap);
+    expect(box()).toBeNull();
+    // Focusing the funnel would scroll the table back to it, against the person's own scroll.
+    expect(document.activeElement).not.toBe(funnel);
+    expect(funnel.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes on a press outside the box and its funnel", () => {
+    const { box } = openFilter();
+    fireEvent.pointerDown(box()!);
+    expect(box()).not.toBeNull();
+    fireEvent.pointerDown(document.body);
+    expect(box()).toBeNull();
+  });
+});
+
 describe("sorting from the header", () => {
   it("toggles a column between ascending and descending and marks the active one", () => {
     const onSortChange = vi.fn();
