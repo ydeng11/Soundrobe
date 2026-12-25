@@ -51,18 +51,20 @@ const okWrite = () =>
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const input = (label: string | RegExp) => screen.getByLabelText(label) as HTMLInputElement;
 
+type ListLabel = "Artist" | "Album artist" | "Genre";
+
 /** The values a list field shows, one entry each. */
-const valuesOf = (label: "Artist" | "Genre") =>
+const valuesOf = (label: ListLabel) =>
   screen.queryAllByLabelText(new RegExp(`^${label}: `)).map((element) => (element as HTMLInputElement).value);
 
 /** Types into a list field's add box and presses Enter. */
-function add(label: "Artist" | "Genre", text: string) {
+function add(label: ListLabel, text: string) {
   fireEvent.change(input(label), { target: { value: text } });
   fireEvent.keyDown(input(label), { key: "Enter" });
 }
 
 /** Retypes one value in place and presses Enter. */
-function rename(label: "Artist" | "Genre", from: string, to: string) {
+function rename(label: ListLabel, from: string, to: string) {
   const chip = input(new RegExp(`^${label}: ${from}`));
   fireEvent.change(chip, { target: { value: to } });
   fireEvent.keyDown(chip, { key: "Enter" });
@@ -352,6 +354,88 @@ describe("TagEditor with several tracks", () => {
     const G = track("/m/g.flac", { title: "G", artists: ["Lead", "Guest"] });
     render(<Harness selection={[A, G]} writeTracks={okWrite()} />);
     expect(button("Give Guest to the other 1 track").disabled).toBe(false);
+  });
+});
+
+describe("TagEditor album artists", () => {
+  const ORCHESTRA = track("/m/k.flac", {
+    albumArtist: "Carlos Kleiber & Wiener Philharmoniker",
+    albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
+  });
+
+  it("shows each album artist on its own, and renaming the second writes the first and the new second", async () => {
+    const writeTracks = okWrite();
+    render(<Harness selection={[ORCHESTRA]} writeTracks={writeTracks} />);
+    expect(valuesOf("Album artist")).toEqual(["Carlos Kleiber", "Wiener Philharmoniker"]);
+    // "lead" is a track credit; an album credit has none.
+    expect(input("Album artist: Carlos Kleiber")).toBeTruthy();
+
+    rename("Album artist", "Wiener", "Vienna Philharmonic");
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([{
+      path: ORCHESTRA.path,
+      fields: {
+        albumArtists: ["Carlos Kleiber", "Vienna Philharmonic"],
+        albumArtist: "Carlos Kleiber & Vienna Philharmonic",
+      },
+    }]);
+  });
+
+  it("says which tag a chip button edits when one name is both artist and album artist", () => {
+    // Most albums credit the same name twice; two buttons called "Remove Lead"
+    // cannot be told apart by someone who only hears them.
+    const G = track("/m/g.flac", { artists: ["Lead", "Guest"], albumArtist: "Guest", albumArtists: ["Guest"] });
+    render(<Harness selection={[A, G]} writeTracks={okWrite()} />);
+    expect(button("Give Guest to the other 1 track")).toBeTruthy();
+    expect(button("Give album artist Guest to the other 1 track")).toBeTruthy();
+    fireEvent.click(button("Remove album artist Lead from 1 track"));
+    expect(valuesOf("Album artist")).toEqual(["Guest"]);
+    expect(valuesOf("Artist")).toEqual(["Lead", "Guest"]);
+  });
+
+  it("removes and adds album artists one at a time, with the keys Artist has", async () => {
+    const writeTracks = okWrite();
+    render(<Harness selection={[ORCHESTRA]} writeTracks={writeTracks} />);
+    fireEvent.click(button("Remove album artist Wiener Philharmoniker"));
+    add("Album artist", "Earth, Wind & Fire");
+    expect(valuesOf("Album artist")).toEqual(["Carlos Kleiber", "Earth, Wind & Fire"]);
+    fireEvent.change(input("Album artist"), { target: { value: "Zedd & Kesha" } });
+    fireEvent.keyDown(input("Album artist"), { key: "s", ctrlKey: true });
+
+    await waitFor(() => expect(writeTracks).toHaveBeenCalledTimes(1));
+    expect(writeTracks).toHaveBeenCalledWith([{
+      path: ORCHESTRA.path,
+      fields: {
+        albumArtists: ["Carlos Kleiber", "Earth, Wind & Fire", "Zedd & Kesha"],
+        albumArtist: "Carlos Kleiber & Earth, Wind & Fire & Zedd & Kesha",
+      },
+    }]);
+  });
+
+  it("asks for the first album artist, then for another", () => {
+    render(<Harness selection={[track("/m/n.flac", { albumArtist: null, albumArtists: [] })]} writeTracks={okWrite()} />);
+    expect(input("Album artist").placeholder).toBe("Add album artist");
+    add("Album artist", "Band");
+    expect(input("Album artist").placeholder).toBe("Add another album artist");
+  });
+
+  it("shows how many tracks carry an album artist and writes only the ones that change", async () => {
+    const writeTracks = okWrite();
+    render(<Harness selection={[A, ORCHESTRA]} writeTracks={writeTracks} />);
+    expect(input("Album artist: Wiener Philharmoniker, on 1 of 2 tracks")).toBeTruthy();
+    expect(input("Album artist: Lead, on 1 of 2 tracks")).toBeTruthy();
+
+    rename("Album artist", "Wiener", "Vienna Philharmonic");
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    expect(writeTracks).toHaveBeenCalledWith([{
+      path: ORCHESTRA.path,
+      fields: {
+        albumArtists: ["Carlos Kleiber", "Vienna Philharmonic"],
+        albumArtist: "Carlos Kleiber & Vienna Philharmonic",
+      },
+    }]);
   });
 });
 

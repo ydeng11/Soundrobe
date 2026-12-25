@@ -74,6 +74,23 @@ describe("multi-value key tags", () => {
     expect(parseEntry("genre", "Rock; Funk / Soul")).toEqual(["Rock", "Funk / Soul"]);
     expect(parseEntry("genre", " ; ")).toEqual([]);
   });
+
+  it("reads every album artist, so a second name is not hidden behind the credit", () => {
+    const t = track("/a.flac", {
+      albumArtist: "Carlos Kleiber",
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
+    });
+    expect(readKeyField(t, "albumArtist")).toEqual(["Carlos Kleiber", "Wiener Philharmoniker"]);
+    expect(readKeyField(track("/a.flac", { albumArtist: null, albumArtists: ["Band"] }), "albumArtist")).toEqual(["Band"]);
+    expect(readKeyField(track("/a.flac", { albumArtist: " ", albumArtists: [] }), "albumArtist")).toEqual([]);
+  });
+
+  it("never splits an album artist, so a text-only credit stays one name", () => {
+    const t = track("/a.flac", { albumArtist: "Zedd & Kesha", albumArtists: [] });
+    expect(readKeyField(t, "albumArtist")).toEqual(["Zedd & Kesha"]);
+    expect(parseEntry("albumArtist", " Earth, Wind & Fire ")).toEqual(["Earth, Wind & Fire"]);
+    expect(parseEntry("albumArtist", "Simon; Garfunkel")).toEqual(["Simon; Garfunkel"]);
+  });
 });
 
 describe("keyFieldPatch", () => {
@@ -114,12 +131,24 @@ describe("keyFieldPatch", () => {
     expect(keyFieldPatch({ genre: ["  "] }, t)).toEqual({ genre: null });
   });
 
-  it("keeps the joined album artist and its first list entry in step", () => {
-    const t = track("/a.flac", { albumArtists: ["Lead", "Other"] });
-    expect(keyFieldPatch({ albumArtist: "Band" }, t)).toEqual({
-      albumArtist: "Band",
-      albumArtists: ["Band", "Other"],
+  it("writes the album artists shown and a credit naming the same people", () => {
+    // Writing the edited credit over the first name alone left the second name
+    // in the list, so ALBUMARTIST and ALBUMARTISTS named different people.
+    const t = track("/a.flac", {
+      albumArtist: "Carlos Kleiber & Wiener Philharmoniker",
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
     });
+    expect(keyFieldPatch({ albumArtist: ["Carlos Kleiber", "Vienna Philharmonic"] }, t)).toEqual({
+      albumArtists: ["Carlos Kleiber", "Vienna Philharmonic"],
+      albumArtist: "Carlos Kleiber & Vienna Philharmonic",
+    });
+    expect(keyFieldPatch({ albumArtist: [" Band ", "Band", ""] }, t)).toEqual({ albumArtists: ["Band"], albumArtist: "Band" });
+    expect(keyFieldPatch({ albumArtist: [] }, t)).toEqual({ albumArtists: [], albumArtist: null });
+  });
+
+  it("leaves the album artist out of the write when it was not edited", () => {
+    const t = track("/a.flac", { albumArtist: "Lead feat. Guest", albumArtists: ["Lead", "Guest"] });
+    expect(keyFieldPatch({ year: "2020" }, t)).toEqual({ year: "2020" });
   });
 
   it("writes only the fields the draft names and turns blanks into null", () => {
@@ -136,10 +165,6 @@ describe("keyFieldPatch", () => {
     expect(invalidNumberField({ trackNumber: "seven" })).toBe("trackNumber");
     expect(invalidNumberField({ disc: "1.5" })).toBe("disc");
     expect(invalidNumberField({ trackNumber: " 7 ", disc: "" })).toBeNull();
-  });
-
-  it("reads the album artist fallback the table shows", () => {
-    expect(readKeyField(track("/a.flac", { albumArtist: null, albumArtists: ["Band"] }), "albumArtist")).toBe("Band");
   });
 });
 
@@ -230,6 +255,17 @@ describe("planWrites", () => {
     }]);
     const cleared = rowsOf([file]).map((row) => (row.field === "artists" ? { ...row, removed: true } : row));
     expect(planWrites([file], cleared)[0].fields).toEqual({ artists: [], artist: null });
+  });
+
+  it("credits every album artist in More tags, not only the first name", () => {
+    const file = fileTagsOf(track("/k.flac", { albumArtist: "Carlos Kleiber", albumArtists: ["Carlos Kleiber"] }), []);
+    const rows = [...rowsOf([file]), { ...newRow("albumArtists"), value: "Wiener Philharmoniker" }];
+    expect(planWrites([file], rows)[0].fields).toEqual({
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
+      albumArtist: "Carlos Kleiber & Wiener Philharmoniker",
+    });
+    const cleared = rowsOf([file]).map((row) => (row.field === "albumArtists" ? { ...row, removed: true } : row));
+    expect(planWrites([file], cleared)[0].fields).toEqual({ albumArtists: [], albumArtist: null });
   });
 
   it("renaming a value touches only the files that carry it", () => {

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Album artist** in the browser workspace is now a list, like **Artist**: every name the file lists has its own chip that can be renamed, removed or added. The album artist credit is then written as those names joined with " & ", by the editor and by **More tags** alike. Before, the editor showed one text box, editing it left any further name in place, and **More tags** wrote only the first name as the credit. **Album** now spans the editor panel too.
 - **Convert** in the browser workspace now opens on the file-name preset that fits the files, such as **Track - Title** for `01 - So What.flac`. Before, it always opened on **Track Title**, which gave such a file the title "- So What". Before you press **Convert**, it also says how many files do not fit the pattern and will not be changed, and how many would get a value that starts with a separator such as "-" or "_"; the button counts only the files that fit.
 - A column's filter box in the track table now stays open while you type. It follows its funnel button when the list or the page scrolls, and closes only once you scroll the button out of view. Before, filtering a scrolled list closed the box after the first letter.
 - The browser workspace's track table now gives the columns different widths again, as intended: Track is the widest and Year among the narrowest, so much more of each title shows. Before, every column you had not resized was as wide as the others.

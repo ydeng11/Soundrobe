@@ -2,8 +2,8 @@
  * Key-tag editor for the browser workspace and the album edit dialog.
  *
  * One track shows its key tags; several show only the tags they can share.
- * Artists and genres are lists, so each value is its own chip that can be
- * renamed in place or removed, with a box after them to add more. Every other
+ * Artists, album artists and genres are lists, so each value is its own chip
+ * that can be renamed in place or removed, with a box after them to add more. Every other
  * tag lives in the More tags dialog, opened from the footer. Edits are per-file
  * drafts held by `useTagDrafts`, so Save is the only thing that writes and
  * Cancel always leaves the files alone.
@@ -184,6 +184,8 @@ function ValueField({
           const partial = count < total;
           const shown = edit?.from === value ? edit.text : value;
           const lead = field === "artists" && total === 1 && values.length > 1 && index === 0;
+          // The same name is often both artist and album artist; its buttons must say which.
+          const subject = field === "albumArtist" ? `album artist ${value}` : value;
           return (
             <span
               // Position, not value: a rename keeps its chip, so a click on its x
@@ -215,8 +217,8 @@ function ValueField({
                 <button
                   type="button"
                   className="sr-value__give"
-                  aria-label={`Give ${value} to the other ${plural(total - count, "track")}`}
-                  title={`Give ${value} to the other ${plural(total - count, "track")}`}
+                  aria-label={`Give ${subject} to the other ${plural(total - count, "track")}`}
+                  title={`Give ${subject} to the other ${plural(total - count, "track")}`}
                   disabled={readOnly}
                   onClick={() => {
                     setNotice(null);
@@ -229,7 +231,7 @@ function ValueField({
               <button
                 type="button"
                 className="sr-value__remove"
-                aria-label={`Remove ${value}${partial ? ` from ${plural(count, "track")}` : ""}`}
+                aria-label={`Remove ${subject}${partial ? ` from ${plural(count, "track")}` : ""}`}
                 disabled={readOnly}
                 onClick={() => {
                   setNotice(null);
@@ -443,7 +445,8 @@ export function TagEditor({
     );
   };
 
-  const anyField = (key: KeyField) => (isListKey(key) ? valueField(key) : field(key));
+  const anyField = (key: KeyField) =>
+    isListKey(key) ? valueField(key) : field(key, key === "album" ? "sr-tags__field--wide" : "");
 
   const numberField = (key: "trackNumber" | "disc", total: number | null) => {
     const id = `${uid}-${key}`;
@@ -547,8 +550,8 @@ export function TagEditor({
             <div className="sr-tags__fields">
               {field("title", "sr-tags__field--wide")}
               {valueField("artists")}
-              {field("albumArtist")}
-              {field("album")}
+              {valueField("albumArtist")}
+              {field("album", "sr-tags__field--wide")}
               {valueField("genre")}
               {field("year")}
               <div className="sr-tags__field sr-tags__field--pair">

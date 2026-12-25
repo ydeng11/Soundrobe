@@ -2924,7 +2924,7 @@
 }
 
 /*
- * Artists and genres: one chip per value inside a box shaped like the text
+ * Artists, album artists and genres: one chip per value inside a box shaped like the text
  * inputs, then an add box. A chip's text is itself an input, so renaming is
  * typing. A dashed chip with a count is on only some of the selected tracks;
  * a primary chip is a value the files do not hold yet.

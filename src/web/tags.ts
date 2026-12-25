@@ -41,7 +41,7 @@ export function listWords(words: readonly string[]): string {
   return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
-export type ListKeyField = "artists" | "genre";
+export type ListKeyField = "artists" | "albumArtist" | "genre";
 export type ScalarKeyField = Exclude<KeyField, ListKeyField>;
 /** A list for the multi-value fields, text for the rest. */
 export type KeyValue<K extends KeyField> = K extends ListKeyField ? readonly string[] : string;
@@ -49,7 +49,7 @@ export type KeyValue<K extends KeyField> = K extends ListKeyField ? readonly str
 export type TagDraft = { [K in KeyField]?: KeyValue<K> };
 
 export function isListKey(key: KeyField): key is ListKeyField {
-  return key === "artists" || key === "genre";
+  return key === "artists" || key === "albumArtist" || key === "genre";
 }
 
 /**
@@ -60,7 +60,7 @@ export function splitGenre(text: string | null): string[] {
   return (text ?? "").split(";").map((value) => value.trim()).filter(Boolean);
 }
 
-/** New values from what a person typed: one artist name as written, or ";"-separated genres. */
+/** New values from what a person typed: one artist or album artist name as written, or ";"-separated genres. */
 export function parseEntry(key: ListKeyField, text: string): string[] {
   if (key === "genre") return splitGenre(text);
   const name = text.trim();
@@ -75,7 +75,10 @@ function readAny(track: TrackData, key: KeyField): string | readonly string[] {
       return (track.artists.length > 0 ? track.artists : track.artist ? [track.artist] : [])
         .filter((name) => name.trim());
     case "album": return track.album ?? "";
-    case "albumArtist": return track.albumArtist ?? track.albumArtists[0] ?? "";
+    case "albumArtist": {
+      const names = track.albumArtists.filter((name) => name.trim());
+      return names.length > 0 ? names : track.albumArtist?.trim() ? [track.albumArtist] : [];
+    }
     case "year": return track.year ?? "";
     case "genre": return splitGenre(track.genre);
     case "disc": return track.discNumber != null ? String(track.discNumber) : "";
@@ -143,7 +146,7 @@ const cleanList = (list: readonly string[]): string[] =>
   [...new Set(list.map((value) => value.trim()).filter(Boolean))];
 
 /**
- * The artist credit players show (ARTIST, TPE1), for a changed artist list:
+ * The credit players show (ARTIST, TPE1, ALBUMARTIST, TPE2), for a changed list of names:
  * one name as it is, several joined with " & " ("The Killers & Toni Halliday"
  * over the list The Killers, Toni Halliday), none as no credit.
  */
@@ -153,7 +156,8 @@ const artistCredit = (names: readonly string[]): string | null =>
 /**
  * The write payload for the fields a draft touched. Artists go as the whole
  * list, lead first, with the credit players show when the list changed: the
- * writers set that credit only from it. Genres go joined with "; ", which the
+ * writers set that credit only from it. Album artists go as the whole list with
+ * the credit naming the same people. Genres go joined with "; ", which the
  * native writers split back into one entry per genre. Callers check
  * `invalidNumberField` first.
  */
@@ -165,17 +169,15 @@ export function keyFieldPatch(draft: TagDraft, track: TrackData): Record<string,
       if (key === "artists") {
         patch.artists = list;
         if (!sameValue(list, readKeyField(track, "artists"))) patch.artist = artistCredit(list);
+      } else if (key === "albumArtist") {
+        patch.albumArtists = list;
+        patch.albumArtist = artistCredit(list);
       } else patch.genre = list.length > 0 ? list.join("; ") : null;
       continue;
     }
     const trimmed = value.trim();
     if (key === "trackNumber" || key === "disc") {
       patch[key === "disc" ? "discNumber" : "trackNumber"] = trimmed ? Number(trimmed) : null;
-    } else if (key === "albumArtist") {
-      patch.albumArtist = trimmed || null;
-      patch.albumArtists = trimmed
-        ? [trimmed, ...track.albumArtists.slice(1)]
-        : track.albumArtists.slice(1);
     } else {
       patch[key] = trimmed || null;
     }
@@ -471,7 +473,7 @@ export function planWrites(files: FileTags[], rows: TagRow[]): FileWrite[] {
       } else if (isList(field)) {
         fields[field] = after;
         // Keep the joined display field in step with the list it summarises.
-        if (field === "albumArtists") fields.albumArtist = after[0] ?? null;
+        if (field === "albumArtists") fields.albumArtist = artistCredit(after);
         if (field === "artists") fields.artist = artistCredit(after);
       } else {
         fields[field] = after[0] ?? null;
