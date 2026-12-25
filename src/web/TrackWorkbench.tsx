@@ -54,8 +54,8 @@ export interface TrackWorkbenchProps {
   onWritten: (updated: TrackData[]) => void;
   /** Items added to the row menu after More tags…; the menu closes first. */
   menuExtras?: readonly RowMenuItem[];
-  /** Adds "Delete N tracks…" to the row menu; called with the tracks the menu acts on. */
-  onDeleteTracks?: (paths: string[]) => void;
+  /** Adds "Delete N tracks…" to the row menu; called with the tracks the menu acts on and how many a filter hides. */
+  onDeleteTracks?: (paths: string[], hidden: number) => void;
   /** Shown in place of the table when there is nothing to list. */
   empty?: React.ReactNode;
   /** False hides the editor, leaving the table the whole width. */
@@ -116,6 +116,9 @@ export function TrackWorkbench({
   const editorTracks = selectedPaths
     .map((path) => suggestionTracks.find((track) => track.path === path))
     .filter((track): track is TrackData => Boolean(track));
+  // The folder filter, Needs attention and the column filters can each take a selected row off screen.
+  const shownPaths = new Set(displayedTracks.map((track) => track.path));
+  const hiddenAmong = (paths: readonly string[]) => paths.filter((path) => !shownPaths.has(path)).length;
 
   const selectTracks = (paths: string[]) => {
     revealInspector.current = paths.length > 0 && editorVisible && revealEditorOnSelect;
@@ -150,6 +153,13 @@ export function TrackWorkbench({
     else await onOpenDrafts?.(folder, paths);
     focusLater({ kind: "row", path: paths[0] });
   };
+  // The pressed button goes away with the hidden rows, so focus moves to a row that stayed.
+  const deselectHidden = () => {
+    const kept = editorTracks.map((track) => track.path).filter((path) => shownPaths.has(path));
+    onSelectionChange(kept);
+    const next = kept[0] ?? displayedTracks[0]?.path;
+    if (next) focusLater({ kind: "row", path: next });
+  };
   const openMenu = (path: string, x: number, y: number) => {
     const inSelection = selectedPaths.includes(path);
     if (!inSelection) onSelectionChange([path]);
@@ -178,9 +188,11 @@ export function TrackWorkbench({
   const menuItems: RowMenuItem[] = [];
   if (menu && menuTrack) {
     const count = menu.paths.length;
+    const hidden = hiddenAmong(menu.paths);
+    const reach = `${count} track${count === 1 ? "" : "s"}${hidden > 0 ? `, ${hidden} hidden` : ""}`;
     menuItems.push({
       label: "More tags…",
-      hint: `${count} track${count === 1 ? "" : "s"}`,
+      hint: reach,
       onSelect: () => openMoreTags(menu.paths),
     });
     for (const extra of menuExtras) {
@@ -203,10 +215,10 @@ export function TrackWorkbench({
     });
     if (onDeleteTracks) {
       menuItems.push({
-        label: `Delete ${count} track${count === 1 ? "" : "s"}…`,
+        label: `Delete ${reach}…`,
         onSelect: () => {
           setMenu(null);
-          onDeleteTracks(menu.paths);
+          onDeleteTracks(menu.paths, hidden);
         },
       });
     }
@@ -271,6 +283,8 @@ export function TrackWorkbench({
             onReturnToTable={() => selectedTrackPath && focusLater({ kind: "row", path: selectedTrackPath })}
             library={library}
             onShowDrafts={(paths, folder) => void showDrafts(paths, folder)}
+            hiddenCount={hiddenAmong(editorTracks.map((track) => track.path))}
+            onDeselectHidden={deselectHidden}
           />
         </aside>
       </div>
@@ -291,6 +305,7 @@ export function TrackWorkbench({
             .map((path) => suggestionTracks.find((track) => track.path === path))
             .filter((track): track is TrackData => Boolean(track))}
           focusField={moreTags.focusField}
+          hiddenCount={hiddenAmong(moreTags.paths)}
           onClose={closeMoreTags}
           onWritten={onWritten}
           onApplied={(updated) => {

@@ -142,6 +142,14 @@ export function cellMark(track: TrackData, field: KeyField, draft?: TagDraft): C
     : { kind: "value", text: fileText(track, field) };
 }
 
+/** How many of these files hold a value that their unsaved edit would remove. */
+export function removedCount(
+  files: ReadonlyArray<{ track: TrackData; draft?: TagDraft }>,
+  field: KeyField,
+): number {
+  return files.filter(({ track, draft }) => cellMark(track, field, draft).kind === "removal").length;
+}
+
 // Each edit to a multi-value field applies to one file's own list, so with
 // several files the More tags rule holds: a new value goes to every file, a
 // rename or removal only to the files that carry it, and each file keeps its order.

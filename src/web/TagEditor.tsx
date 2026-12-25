@@ -29,6 +29,7 @@ import {
   parseEntry,
   readKeyField,
   removeValue,
+  removedCount,
   renameValue,
   unionOf,
   type KeyField,
@@ -60,6 +61,9 @@ export interface TagEditorProps {
   library?: LibraryPlaces;
   /** Selects unsaved files outside the selection; `folder` is the one to open first, null for the open one. */
   onShowDrafts?: (paths: string[], folder: string | null) => void;
+  /** How many of the selected tracks a filter has taken off screen; edits still reach them. */
+  hiddenCount?: number;
+  onDeselectHidden?: () => void;
 }
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iP/.test(navigator.platform);
@@ -352,6 +356,8 @@ export function TagEditor({
   onReturnToTable,
   library,
   onShowDrafts,
+  hiddenCount = 0,
+  onDeselectHidden,
 }: TagEditorProps) {
   const uid = React.useId().replace(/:/g, "");
   const rootRef = React.useRef<HTMLDivElement>(null);
@@ -461,22 +467,41 @@ export function TagEditor({
     </div>
   );
 
-  /** How many of the tracks still lack a required tag, counting what has been typed. */
-  const lacking = (key: KeyField) => tracks.filter((track) => {
-    const { kind } = cellMark(track, key, drafts.drafts[track.path]?.fields);
-    return kind === "missing" || (kind === "removal" && REQUIRED_FIELDS.includes(key));
-  }).length;
-
-  /** Under a field several tracks share: how many of them lack it. */
-  const missingNote = (count: number) => multi.length > 0 && count > 0 && (
-    <p className="sr-tags__field-note">Missing on {count === multi.length ? `all ${count}` : `${count} of ${multi.length}`}</p>
+  /** How many of the tracks Save would take this tag from. */
+  const removing = (key: KeyField) => removedCount(
+    tracks.map((track) => ({ track, draft: drafts.drafts[track.path]?.fields })),
+    key,
   );
+  /** How many of the tracks had no value for a required tag and still have none. */
+  const blank = (key: KeyField) => tracks.filter(
+    (track) => cellMark(track, key, drafts.drafts[track.path]?.fields).kind === "missing",
+  ).length;
+  /** How many of the tracks still lack a required tag, counting what has been typed. */
+  const lacking = (key: KeyField) => blank(key) + (REQUIRED_FIELDS.includes(key) ? removing(key) : 0);
+
+  /** Under a field: what Save would remove, or else how many of several tracks lack it. */
+  const fieldNote = (key: KeyField) => {
+    const removed = removing(key);
+    const without = multi.length > 0 ? blank(key) : 0;
+    if (removed > 0) {
+      return (
+        <p className="sr-tags__field-note" role="status">
+          Save will remove {FIELD_LABEL[key]} from {single ? "this file" : plural(removed, "file")}.
+          {without > 0 && ` Already missing on ${without}.`}
+        </p>
+      );
+    }
+    return without > 0 && (
+      <p className="sr-tags__field-note">
+        Missing on {without === multi.length ? `all ${without}` : `${without} of ${multi.length}`}
+      </p>
+    );
+  };
 
   const field = (key: ScalarKeyField, className = "") => {
     const state = single ? null : fillState(key);
     const current = single ? drafts.value(single.path, key) : state!.value;
-    const lackCount = lacking(key);
-    const missing = lackCount > 0;
+    const missing = lacking(key) > 0;
     const reviewNotes = reviewNotesOf(key);
     const id = `${uid}-${key}`;
     return (
@@ -501,15 +526,14 @@ export function TagEditor({
             onKeyDown={(event) => onFieldKey(event, key)}
           />
         </div>
-        {missingNote(lackCount)}
+        {fieldNote(key)}
       </div>
     );
   };
 
   const valueField = (key: ListKeyField) => {
     const values = unionOf(tracks.map((track) => drafts.value(track.path, key)));
-    const lackCount = lacking(key);
-    const missing = lackCount > 0;
+    const missing = lacking(key) > 0;
     const reviewNotes = reviewNotesOf(key);
     const id = `${uid}-${key}`;
     const noun = FIELD_LABEL[key].toLowerCase();
@@ -533,7 +557,7 @@ export function TagEditor({
           onRename={(from, to) => drafts.updateList(editing, key, (list) => renameValue(list, from, to))}
           onFieldKey={(event) => onFieldKey(event, key)}
         />
-        {missingNote(lackCount)}
+        {fieldNote(key)}
       </div>
     );
   };
@@ -559,6 +583,7 @@ export function TagEditor({
           />
           {total != null && <span className="sr-tags__of">of {total}</span>}
         </div>
+        {fieldNote(key)}
       </div>
     );
   };
@@ -633,6 +658,12 @@ export function TagEditor({
   // The file name sits on the line below and never stands in for a title.
   const title = single ? drafts.value(single.path, "title").trim() : "";
   const limits = canStep ?? { prev: true, next: true };
+  const allHidden = hiddenCount === tracks.length;
+  const hiddenWords = !allHidden
+    ? `${hiddenCount} of them ${hiddenCount === 1 ? "is" : "are"} hidden by the filters.`
+    : single ? "This track is hidden by the filters." : `All ${hiddenCount} are hidden by the filters.`;
+  const deselectWords = allHidden ? "Clear selection"
+    : hiddenCount === 1 ? "Deselect the hidden track" : `Deselect the ${hiddenCount} hidden tracks`;
 
   return (
     <div className="sr-tags" ref={rootRef} data-testid="track-editor" data-tone={tone}>
@@ -644,8 +675,14 @@ export function TagEditor({
                 {!single ? `${tracks.length} tracks selected`
                   : title || <span className="sr-mark-missing">Missing title</span>}
               </h2>
+              {hiddenCount > 0 && (
+                <>
+                  <p>{hiddenWords}</p>
+                  <p><button type="button" className="sr-textbtn" onClick={onDeselectHidden}>{deselectWords}</button></p>
+                </>
+              )}
               <p title={single?.path}>
-                {single ? fileNameOf(single.path) : "Blank fields stay as they are"}
+                {single ? fileNameOf(single.path) : "Only the fields you change are written."}
                 {single && hasLrc !== undefined && (
                   <>
                     {" · LRC "}

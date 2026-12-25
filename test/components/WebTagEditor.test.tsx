@@ -10,7 +10,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { TrackData } from "../../src/shared/desktop-api";
 import { TagEditor, type TagEditorProps } from "../../src/web/TagEditor";
 import { useTagDrafts } from "../../src/web/useTagDrafts";
@@ -771,5 +771,79 @@ describe("TagEditor required tags that several tracks lack", () => {
   it("says nothing is missing in words only when something is", () => {
     render(<Harness selection={[A, B]} writeTracks={okWrite()} />);
     expect(screen.getByTestId("editor-message").textContent).toBe("No changes");
+  });
+});
+
+// An emptied field is a change that deletes a tag from files, so it is said at the field.
+describe("TagEditor when a field is cleared", () => {
+  const six = Array.from({ length: 6 }, (_, index) =>
+    track(`/m/${index + 1}.flac`, { title: `T${index + 1}`, trackNumber: index + 1 }));
+  const fieldOf = (label: string) => input(label).closest(".sr-tags__field") as HTMLElement;
+  const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
+
+  it("says how many files will lose the tag, before Save is pressed", () => {
+    const writeTracks = okWrite();
+    render(<Harness selection={six} open={six} writeTracks={writeTracks} />);
+    type("Album", "");
+    expect(within(fieldOf("Album")).getByRole("status").textContent).toBe("Save will remove Album from 6 files.");
+    expect(writeTracks).not.toHaveBeenCalled();
+
+    type("Album", "Album");
+    expect(fieldOf("Album").textContent).not.toContain("Save will remove");
+  });
+
+  it("restores each file's own value when a mixed field is cleared, so there is nothing to warn about", () => {
+    render(<Harness selection={[A, B]} writeTracks={okWrite()} />);
+    type("Album", "One name");
+    type("Album", "");
+    expect(fieldOf("Album").textContent).not.toContain("Save will remove");
+    expect(button("Save to 2").disabled).toBe(true);
+  });
+
+  it("counts the files left with no value at all, beside those that never had one", () => {
+    const files = [
+      track("/m/1.flac", { genre: "Rock" }),
+      track("/m/2.flac", { genre: "Rock; Pop" }),
+      track("/m/3.flac", { genre: null }),
+    ];
+    render(<Harness selection={files} open={files} writeTracks={okWrite()} />);
+    fireEvent.click(button("Remove Rock from 2 tracks"));
+    expect(fieldOf("Genre").textContent).toContain("Save will remove Genre from 1 file. Already missing on 1.");
+    expect(fieldOf("Genre").textContent).not.toContain("Missing on");
+  });
+
+  it("speaks of the one file when one track is edited, track number included", () => {
+    render(<Harness selection={[A]} writeTracks={okWrite()} />);
+    type("Year", "");
+    type("Track", "");
+    expect(fieldOf("Year").textContent).toContain("Save will remove Year from this file.");
+    expect(fieldOf("Track").textContent).toContain("Save will remove Track from this file.");
+  });
+});
+
+// Edits and Delete reach the whole selection, including rows a filter has taken off screen.
+describe("TagEditor when a filter hides selected tracks", () => {
+  const files = (count: number) => Array.from({ length: count }, (_, index) => track(`/m/${index + 1}.flac`));
+
+  it.each([
+    [3, 2, "2 of them are hidden by the filters.", "Deselect the 2 hidden tracks"],
+    [3, 1, "1 of them is hidden by the filters.", "Deselect the hidden track"],
+    [3, 3, "All 3 are hidden by the filters.", "Clear selection"],
+    [1, 1, "This track is hidden by the filters.", "Clear selection"],
+  ])("with %i selected and %i hidden, says so and offers one action", (count, hidden, words, action) => {
+    const onDeselectHidden = vi.fn();
+    render(
+      <Harness selection={files(count)} writeTracks={okWrite()} hiddenCount={hidden} onDeselectHidden={onDeselectHidden} />,
+    );
+    expect(screen.getByText(words)).toBeTruthy();
+    fireEvent.click(button(action));
+    expect(onDeselectHidden).toHaveBeenCalledTimes(1);
+  });
+
+  it("says only what is written, and nothing about filters while every track is on screen", () => {
+    render(<Harness selection={[A, B]} writeTracks={okWrite()} hiddenCount={0} />);
+    expect(screen.getByText("Only the fields you change are written.")).toBeTruthy();
+    expect(screen.queryByText("Blank fields stay as they are")).toBeNull();
+    expect(screen.queryByText(/hidden by the filters/)).toBeNull();
   });
 });

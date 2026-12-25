@@ -17,6 +17,7 @@ import {
   parseEntry,
   planWrites,
   readKeyField,
+  removedCount,
   rowsOf,
 } from "../../src/web/tags";
 
@@ -377,5 +378,18 @@ describe("what a table cell shows", () => {
     expect(cellMark(track("/a.flac"), "year", { year: "" })).toEqual({ kind: "removal", fileText: "2019" });
     expect(cellMark(track("/a.flac"), "genre", { genre: [] })).toEqual({ kind: "removal", fileText: "Ambient" });
     expect(cellMark(bare, "year", { year: " " })).toEqual({ kind: "missing" });
+  });
+});
+
+describe("how many files Save will strip", () => {
+  it("counts the files that hold a value the edit leaves blank, not the ones already blank", () => {
+    const files = [
+      { track: track("/a.flac", { genre: "Rock" }), draft: { genre: "" } },
+      { track: track("/b.flac", { genre: "Rock; Pop" }), draft: { genre: "Pop" } },
+      { track: track("/c.flac", { genre: null }), draft: { genre: "" } },
+      { track: track("/d.flac", { genre: "Jazz" }) },
+    ];
+    expect(removedCount(files, "genre")).toBe(1);
+    expect(removedCount(files, "album")).toBe(0);
   });
 });

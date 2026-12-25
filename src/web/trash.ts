@@ -13,6 +13,12 @@ export function confirmTrash(subject: string, note?: string): boolean {
   );
 }
 
+/** What the prompt adds when `count` of the files are not on screen. */
+export function hiddenNote(count: number): string | undefined {
+  if (count === 0) return undefined;
+  return `${count} of them ${count === 1 ? "is" : "are"} hidden by a filter.`;
+}
+
 /** What the prompt adds when deleting would also drop unsaved edits of `count` files. */
 export function unsavedNote(count: number, oneFile: boolean): string | undefined {
   if (count === 0) return undefined;

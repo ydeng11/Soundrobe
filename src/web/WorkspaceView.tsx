@@ -17,7 +17,7 @@ import {
 import { DirectoryTree } from "./DirectoryTree";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
-import { confirmTrash, isWithin, trackSubject, unsavedNote } from "./trash";
+import { confirmTrash, hiddenNote, isWithin, trackSubject, unsavedNote } from "./trash";
 import { TrackTools } from "./TrackTools";
 import { TrackWorkbench } from "./TrackWorkbench";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
@@ -401,10 +401,11 @@ export function WorkspaceView({
    * Ask, move to the library trash, then re-read what is shown. The open folder
    * stays open unless it was deleted or sat inside what was deleted.
    */
-  const trashItems = async (paths: string[], subject: string, removedFolder?: string) => {
+  const trashItems = async (paths: string[], subject: string, removedFolder?: string, hidden = 0) => {
     if (!root) return;
     const unsaved = Object.keys(drafts.drafts).filter((path) => paths.some((target) => isWithin(path, target)));
-    if (!confirmTrash(subject, unsavedNote(unsaved.length, !removedFolder && paths.length === 1))) return;
+    const notes = [hiddenNote(hidden), unsavedNote(unsaved.length, !removedFolder && paths.length === 1)];
+    if (!confirmTrash(subject, notes.filter(Boolean).join(" "))) return;
     setError(null);
     setNotice(null);
     try {
@@ -851,7 +852,7 @@ export function WorkspaceView({
           library={{ roots, openRoot: root?.path ?? null }}
           onOpenDrafts={openDrafts}
           menuExtras={findAlbumMetadata}
-          onDeleteTracks={(paths) => void trashItems(paths, trackSubject(paths, fileNameOf))}
+          onDeleteTracks={(paths, hidden) => void trashItems(paths, trackSubject(paths, fileNameOf), undefined, hidden)}
           editorVisible={detailsVisible}
           revealEditorOnSelect={!folderBrowserStartsOpen()}
           empty={emptyState}

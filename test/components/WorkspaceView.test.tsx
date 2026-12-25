@@ -810,6 +810,67 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     });
   });
 
+  describe("selected tracks that a filter hides", () => {
+    const three = () => [
+      { ...makeTrack(`${ALBUM}/01.mp3`, "Airbag"), genre: null },
+      makeTrack(`${ALBUM}/02.mp3`, "Paranoid Android"),
+      makeTrack(`${ALBUM}/03.mp3`, "Let Down"),
+    ];
+    const filters: Array<[string, () => void]> = [
+      ["the folder filter", () => fireEvent.change(screen.getByPlaceholderText("Filter tracks in this folder"), {
+        target: { value: "airbag" },
+      })],
+      ["a column filter", () => {
+        fireEvent.click(screen.getByRole("button", { name: "Filter Track" }));
+        fireEvent.change(screen.getByRole("textbox", { name: "Filter Track" }), { target: { value: "airbag" } });
+      }],
+      ["Needs attention", () => fireEvent.click(screen.getByRole("button", { name: "Needs attention (1)" }))],
+    ];
+    const selectAllThen = async (hide: () => void, overrides: Record<string, unknown> = {}) => {
+      await setup(three(), overrides);
+      fireEvent.click(within(rowOf("01.mp3")).getByRole("button"));
+      fireEvent.click(within(rowOf("03.mp3")).getByRole("button"), { shiftKey: true });
+      hide();
+      expect(screen.getAllByTestId("workspace-row")).toHaveLength(1);
+    };
+    const openMenu = async () => {
+      fireEvent.contextMenu(within(rowOf("01.mp3")).getByRole("button"));
+      return screen.findByRole("menu");
+    };
+    const editor = () => within(screen.getByTestId("track-editor"));
+
+    it.each(filters)("counts them in the editor and the row menu under %s", async (_name, hide) => {
+      await selectAllThen(hide);
+      expect(editor().getByText("2 of them are hidden by the filters.")).toBeTruthy();
+
+      const menu = await openMenu();
+      expect(within(menu).getByRole("menuitem", { name: /More tags/ }).textContent).toBe("More tags…3 tracks, 2 hidden");
+      expect(within(menu).getByRole("menuitem", { name: "Delete 3 tracks, 2 hidden…" })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /More tags/ }));
+      expect((await screen.findByRole("dialog", { name: "More tags" })).textContent)
+        .toContain("3 files selected, 2 hidden by a filter");
+    });
+
+    it("drops them from the selection in one action and moves focus to the row that stays", async () => {
+      await selectAllThen(filters[1][1]);
+      fireEvent.click(editor().getByRole("button", { name: "Deselect the 2 hidden tracks" }));
+
+      expect(editor().getByRole("heading", { name: "Airbag" })).toBeTruthy();
+      expect(editor().queryByText(/hidden by the filters/)).toBeNull();
+      expect(document.activeElement).toBe(rowOf("01.mp3"));
+      const menu = await openMenu();
+      expect(within(menu).getByRole("menuitem", { name: "Delete 1 track…" })).toBeTruthy();
+    });
+
+    it("says before deleting that some of the files are out of sight", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await selectAllThen(filters[0][1]);
+      fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: /^Delete/ }));
+      expect(confirm.mock.calls[0][0]).toContain("2 of them are hidden by a filter.");
+      confirm.mockRestore();
+    });
+  });
+
   describe("unsaved values in the table", () => {
     const rowAt = (file: string) =>
       document.querySelector<HTMLElement>(`tr[data-row-path="${ALBUM}/${file}"]`)!;
