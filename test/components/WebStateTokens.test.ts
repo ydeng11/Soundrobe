@@ -368,3 +368,29 @@ describe("browser workspace state-token contract", () => {
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i);
   });
 });
+
+describe("browser workspace side editor contract", () => {
+  const rules = web.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // Three tag columns have to stay readable beside the editor, so it takes a share, not its full width.
+  it("narrows the editor beside the table in the compact layout, between the inspector's widths", () => {
+    expect(declared(".sr-work--compact", "grid-template-columns")).toBe(
+      "minmax(0, 1fr) clamp(var(--sr-workspace-inspector-min-w), 29%, var(--sr-workspace-inspector-max-w))",
+    );
+  });
+
+  it("keeps Save in view beside the table and a focused field clear of it", () => {
+    expect(rules).not.toMatch(/\.sr-work--side \.sr-tags__foot\s*\{[^}]*position:\s*static/);
+    expect(declared(".sr-tags__foot", "position")).toBe("sticky");
+    expect(tokens).toMatch(/--sr-editor-foot-h:\s*120px/);
+    expect(declared(".sr-work--side > .sr-inspector", "scroll-padding-block-end")).toBe("var(--sr-editor-foot-h)");
+    expect(declared(".sr-work--compact .sr-tags__lines", "flex")).toBe("0 0 100%");
+  });
+
+  // A tall album header in a short window would otherwise squeeze the table to nothing.
+  it("lets a short desktop window scroll the pane and keeps three rows in the table", () => {
+    expect(rules).toMatch(
+      /@media \(min-width: 901px\) and \(max-height: 820px\)\s*\{\s*\.sr-pane--workspace\s*\{[^}]*overflow-y:\s*auto[^}]*\}\s*\.sr-work--compact\s*\{[^}]*min-height:\s*calc\(var\(--sr-head-h\) \+ 3 \* var\(--sr-album-row-h\) \+ var\(--sr-gutter\)\)/,
+    );
+  });
+});

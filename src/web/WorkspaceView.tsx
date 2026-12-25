@@ -854,7 +854,6 @@ export function WorkspaceView({
           menuExtras={findAlbumMetadata}
           onDeleteTracks={(paths, hidden) => void trashItems(paths, trackSubject(paths, fileNameOf), undefined, hidden)}
           editorVisible={detailsVisible}
-          revealEditorOnSelect={!folderBrowserStartsOpen()}
           empty={emptyState}
         />
 

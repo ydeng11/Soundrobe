@@ -13,6 +13,7 @@
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
 import { fileNameOf } from "./columns";
+import { clearFooter } from "./layout";
 import { DetailsTip } from "./ReleaseReview";
 import type { TrackReview } from "./review";
 import {
@@ -361,6 +362,7 @@ export function TagEditor({
 }: TagEditorProps) {
   const uid = React.useId().replace(/:/g, "");
   const rootRef = React.useRef<HTMLDivElement>(null);
+  const footRef = React.useRef<HTMLElement>(null);
   const single = tracks.length === 1 ? tracks[0] : null;
   const multi = tracks.length > 1 ? tracks : [];
   const editing = tracks.map((track) => track.path);
@@ -666,7 +668,14 @@ export function TagEditor({
     : hiddenCount === 1 ? "Deselect the hidden track" : `Deselect the ${hiddenCount} hidden tracks`;
 
   return (
-    <div className="sr-tags" ref={rootRef} data-testid="track-editor" data-tone={tone}>
+    <div
+      className="sr-tags"
+      ref={rootRef}
+      data-testid="track-editor"
+      data-tone={tone}
+      // By key only: moving a field on the press of a mouse would lose the click.
+      onKeyUp={(event) => footRef.current && clearFooter(event.target as Element, footRef.current)}
+    >
       {hasSelection ? (
         <>
           <header className="sr-tags__head">
@@ -735,7 +744,7 @@ export function TagEditor({
           Select a track to edit its tags. Shift-click or {IS_MAC ? "⌘" : "Ctrl"}-click to edit several at once.
         </p>
       )}
-      <footer className="sr-tags__foot">
+      <footer className="sr-tags__foot" ref={footRef}>
         <div className="sr-tags__lines">
           <p
             className="sr-tags__msg"

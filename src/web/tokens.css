@@ -152,6 +152,8 @@
   --sr-workspace-library-max-w: 256px;
   --sr-workspace-inspector-min-w: 274px;
   --sr-workspace-inspector-max-w: 384px;
+  /* The side editor's footer at its usual height; a focused field scrolls clear of it. */
+  --sr-editor-foot-h: 120px;
   --sr-workspace-cover-size: calc(var(--sr-album-art-size-mobile) * 1.5);
   --sr-workspace-filter-w: 240px;
   --sr-workspace-filter-min-w: 120px;

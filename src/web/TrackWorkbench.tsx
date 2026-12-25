@@ -16,7 +16,7 @@ import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { TagEditor } from "./TagEditor";
 import { TrackTable } from "./TrackTable";
 import { fileNameOf, type WebTableColumnKey } from "./columns";
-import { useWidth } from "./layout";
+import { revealRow, useMediaQuery, useWidth } from "./layout";
 import type { TrackReview } from "./review";
 import { SHARED_FIELDS, type KeyField } from "./tags";
 import { arrangeTracks, useTableView } from "./trackTableView";
@@ -24,6 +24,8 @@ import type { LibraryPlaces, TagDraftState } from "./useTagDrafts";
 
 /** From this pane width the editor sits beside the table instead of under it. */
 const SIDE_EDITOR_FROM = 1100;
+/** In a short window it does so already from this width, narrower: stacked, it left the table a row or none. */
+const COMPACT_SIDE_FROM = 940;
 
 type FocusTarget = { kind: "row"; path: string } | { kind: "field"; field?: KeyField };
 
@@ -60,8 +62,6 @@ export interface TrackWorkbenchProps {
   empty?: React.ReactNode;
   /** False hides the editor, leaving the table the whole width. */
   editorVisible?: boolean;
-  /** Scroll the editor into view after a selection, for stacked layouts where it sits below the table. */
-  revealEditorOnSelect?: boolean;
   /** Where the library's folders begin, so the editor can name unsaved files by album. */
   library?: LibraryPlaces;
   /** Opens a folder with unsaved files and selects them. */
@@ -84,7 +84,6 @@ export function TrackWorkbench({
   onDeleteTracks,
   empty,
   editorVisible = true,
-  revealEditorOnSelect = false,
   library,
   onOpenDrafts,
 }: TrackWorkbenchProps) {
@@ -97,8 +96,13 @@ export function TrackWorkbench({
     workElement.current = element;
     workRef(element);
   }, [workRef]);
+  const narrow = useMediaQuery("(max-width: 900px)");
+  const shortWindow = useMediaQuery("(max-height: 820px)");
+  const compact = shortWindow && workWidth >= COMPACT_SIDE_FROM && workWidth < SIDE_EDITOR_FROM;
+  const side = editorVisible && (compact || workWidth >= SIDE_EDITOR_FROM);
   const inspectorRef = React.useRef<HTMLElement>(null);
-  const revealInspector = React.useRef(false);
+  /** The row to bring into view once the next render has placed it. */
+  const rowToReveal = React.useRef<string | null>(null);
   const pendingFocus = React.useRef<FocusTarget | null>(null);
   /** Re-renders so a queued focus target is applied even when nothing else changed. */
   const [, setFocusTick] = React.useState(0);
@@ -120,16 +124,14 @@ export function TrackWorkbench({
   const shownPaths = new Set(displayedTracks.map((track) => track.path));
   const hiddenAmong = (paths: readonly string[]) => paths.filter((path) => !shownPaths.has(path)).length;
 
-  const selectTracks = (paths: string[]) => {
-    revealInspector.current = paths.length > 0 && editorVisible && revealEditorOnSelect;
-    onSelectionChange(paths);
+  const rowElement = (path: string) =>
+    [...(workElement.current?.querySelectorAll<HTMLElement>("tr[data-row-path]") ?? [])]
+      .find((row) => row.dataset.rowPath === path);
+  // Above 900px a click does not scroll, so the second click of a double-click lands on the same row.
+  const clickTrack = (path: string) => {
+    if (narrow) rowToReveal.current = path;
+    onSelectionChange([path]);
   };
-
-  React.useEffect(() => {
-    if (!revealInspector.current) return;
-    revealInspector.current = false;
-    inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedPaths]);
 
   React.useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -137,14 +139,22 @@ export function TrackWorkbench({
     pendingFocus.current = null;
     let element: HTMLElement | null | undefined;
     if (target.kind === "row") {
-      element = [...(workElement.current?.querySelectorAll<HTMLElement>("tr[data-row-path]") ?? [])]
-        .find((row) => row.dataset.rowPath === target.path);
+      element = rowElement(target.path);
     } else {
       const field = target.field ?? (editorTracks.length > 1 ? SHARED_FIELDS[0] : "title");
       element = workElement.current?.querySelector<HTMLElement>(`.sr-tags [data-field="${field}"]`);
       if (element instanceof HTMLInputElement) element.select();
     }
     element?.focus();
+  });
+
+  // After the focus above, whose own scrolling knows nothing of the editor over the table.
+  React.useLayoutEffect(() => {
+    const path = rowToReveal.current;
+    if (!path) return;
+    rowToReveal.current = null;
+    const row = rowElement(path);
+    if (row) revealRow(row, inspectorRef.current);
   });
 
   // The footer count that was pressed goes away, so focus follows the files to their first row.
@@ -158,7 +168,9 @@ export function TrackWorkbench({
     const kept = editorTracks.map((track) => track.path).filter((path) => shownPaths.has(path));
     onSelectionChange(kept);
     const next = kept[0] ?? displayedTracks[0]?.path;
-    if (next) focusLater({ kind: "row", path: next });
+    if (!next) return;
+    rowToReveal.current = next;
+    focusLater({ kind: "row", path: next });
   };
   const openMenu = (path: string, x: number, y: number) => {
     const inSelection = selectedPaths.includes(path);
@@ -180,7 +192,9 @@ export function TrackWorkbench({
   const step = (delta: 1 | -1) => {
     const index = displayedTracks.findIndex((track) => track.path === selectedTrackPath);
     const next = displayedTracks[index + delta];
-    if (index >= 0 && next) selectTracks([next.path]);
+    if (index < 0 || !next) return;
+    rowToReveal.current = next.path;
+    onSelectionChange([next.path]);
   };
   const stepIndex = displayedTracks.findIndex((track) => track.path === selectedTrackPath);
 
@@ -228,7 +242,7 @@ export function TrackWorkbench({
 
   return (
     <>
-      <div className={`sr-work${editorVisible && workWidth >= SIDE_EDITOR_FROM ? " sr-work--side" : ""}`} ref={attachWork}>
+      <div className={`sr-work${side ? " sr-work--side" : ""}${side && compact ? " sr-work--compact" : ""}`} ref={attachWork}>
         <div className="sr-work__table">
           {empty ?? (
             <>
@@ -244,8 +258,8 @@ export function TrackWorkbench({
                 onFiltersChange={setFilters}
                 widths={view.widths}
                 onWidthsChange={setWidths}
-                onSelectTrack={(path) => selectTracks([path])}
-                onSelectionChange={selectTracks}
+                onSelectTrack={clickTrack}
+                onSelectionChange={onSelectionChange}
                 visibleColumns={visibleColumns}
                 reviews={reviews}
                 drafts={drafts.drafts}

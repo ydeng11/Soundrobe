@@ -2813,6 +2813,26 @@
 .sr-work--side > .sr-inspector {
   border-top: 0;
   border-inline-start: 1px solid var(--sr-border-strong);
+  scroll-padding-block-end: var(--sr-editor-foot-h);
+}
+
+/* A short window puts the editor beside a narrower table, so it takes a share of the pane
+   and the three tag columns beside it stay readable. */
+.sr-work--compact {
+  grid-template-columns: minmax(0, 1fr) clamp(var(--sr-workspace-inspector-min-w), 29%, var(--sr-workspace-inspector-max-w));
+}
+
+/* A tall album header must scroll away there, not squeeze the table to nothing. The gutter
+   is kept, so a scrollbar cannot narrow the pane out of this layout and back again. */
+@media (min-width: 901px) and (max-height: 820px) {
+  .sr-pane--workspace {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .sr-work--compact {
+    min-height: calc(var(--sr-head-h) + 3 * var(--sr-album-row-h) + var(--sr-gutter));
+  }
 }
 
 .sr-tags {
@@ -3262,10 +3282,25 @@
 .sr-tags__msg, .sr-tags__others { margin: 0; font-size: var(--sr-fs-sm); overflow-wrap: anywhere; }
 .sr-tags__actions { grid-area: actions; display: flex; gap: var(--sr-space-6); }
 
-/* Beside a wide table the footer sits directly under the fields. */
+/* Beside a wide table the footer sits directly under the fields, and stays in view when
+   they are taller than the editor. */
 .sr-work--side .sr-tags__foot {
-  position: static;
   margin-top: 0;
+}
+
+/* The narrow editor has no room for a row of empty cells: the message takes a line and
+   the actions follow it. */
+.sr-work--compact .sr-tags__foot {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.sr-work--compact .sr-tags__lines {
+  flex: 0 0 100%;
+}
+
+.sr-work--compact .sr-tags__actions {
+  margin-inline-start: auto;
 }
 
 .sr-tags__msg kbd {

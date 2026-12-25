@@ -8,6 +8,7 @@ import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import { installDialogPolyfill } from "../helpers/dialog";
 import { installMemoryStorage } from "../helpers/storage";
 import { rowNamed } from "../helpers/rows";
+import { stubRowGeometry, stubWindowSize } from "../helpers/screen";
 
 beforeAll(installDialogPolyfill);
 
@@ -1400,5 +1401,108 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: file.path, fields: { title: "Typed" } }]));
     expect(screen.queryByText(/no longer there/)).toBeNull();
+  });
+});
+
+describe("WorkspaceView keeps the row being edited in view", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const tracks = [1, 2, 3, 4, 5].map((n) => makeTrack(`${ALBUM}/0${n}.mp3`, `Track ${n}`));
+  const row = (n: number) => screen.getByRole("button", { name: rowNamed(`0${n}.mp3`) });
+  const wrap = () => document.querySelector(".sr-table-wrap")!;
+
+  async function openArtist() {
+    const api = folderApi({ [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"] }, { [ALBUM]: tracks });
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await waitFor(() => expect(screen.getAllByTestId("workspace-row")).toHaveLength(tracks.length));
+    return api;
+  }
+
+  // Under the table, a 768px-high window left one row of the album or none.
+  it("puts the editor beside the table from a 940px pane when the window is at most 820px high", async () => {
+    for (const [pane, height, side, compact] of [
+      [980, 720, true, true],
+      [980, 820, true, true],
+      [980, 1000, false, false],
+      [930, 720, false, false],
+      [1200, 720, true, false],
+    ] as const) {
+      cleanup();
+      stubWindowSize(pane + 300, height);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(pane);
+      await openArtist();
+      const work = document.querySelector(".sr-work")!;
+      expect([pane, height, work.classList.contains("sr-work--side"), work.classList.contains("sr-work--compact")])
+        .toEqual([pane, height, side, compact]);
+    }
+  });
+
+  it("scrolls the table to the track that Next, Alt+Down and Prev move to", async () => {
+    stubWindowSize(1280, 720);
+    // Two rows fit under the header.
+    stubRowGeometry({ tableHeight: 139 });
+    await openArtist();
+    fireEvent.click(row(2));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(wrap().scrollTop).toBe(53);
+    fireEvent.keyDown(screen.getByLabelText("Title"), { key: "ArrowDown", altKey: true });
+    expect(wrap().scrollTop).toBe(106);
+    fireEvent.click(screen.getByRole("button", { name: "Prev" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prev" }));
+    expect(wrap().scrollTop).toBe(53);
+  });
+
+  // The second click of a double-click has to land on the row the first one hit.
+  it("does not scroll on a click above 900px", async () => {
+    stubWindowSize(1280, 720);
+    stubRowGeometry({ tableHeight: 139 });
+    await openArtist();
+    fireEvent.click(row(4));
+    expect(wrap().scrollTop).toBe(0);
+  });
+
+  it("scrolls a tapped row into view on a phone", async () => {
+    stubWindowSize(390, 844);
+    stubRowGeometry({ tableHeight: 139 });
+    await openArtist();
+    fireEvent.click(row(4));
+    expect(wrap().scrollTop).toBe(106);
+  });
+
+  // The footer grows with what it has to say, past any fixed allowance for it.
+  it("scrolls the editor until the field a key left focused is above the footer", async () => {
+    stubWindowSize(1280, 720);
+    await openArtist();
+    fireEvent.click(row(1));
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const top = this.matches(".sr-tags__foot") ? 200 : this.matches('[data-field="year"]') ? 204 : 100;
+      return { top, bottom: top + 26, height: 26, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+    const inspector = screen.getByRole("complementary", { name: "Track editor" });
+
+    fireEvent.keyUp(screen.getByLabelText("Title"), { key: "Tab" });
+    expect(inspector.scrollTop).toBe(0);
+    fireEvent.keyUp(screen.getByLabelText("Year"), { key: "Tab" });
+    expect(inspector.scrollTop).toBe(30);
+    // The footer's own buttons are in it, not under it.
+    fireEvent.keyUp(screen.getByRole("button", { name: "More tags…" }), { key: "Tab" });
+    expect(inspector.scrollTop).toBe(30);
+  });
+
+  it("scrolls to a row that stayed when the hidden ones are deselected", async () => {
+    stubWindowSize(1280, 720);
+    stubRowGeometry({ tableHeight: 139 });
+    await openArtist();
+    fireEvent.click(row(1));
+    fireEvent.click(row(5), { shiftKey: true });
+    fireEvent.change(screen.getByLabelText("Filter tracks"), { target: { value: "Track 5" } });
+    wrap().scrollTop = 40;
+    fireEvent.click(screen.getByRole("button", { name: "Deselect the 4 hidden tracks" }));
+    expect(wrap().scrollTop).toBe(0);
   });
 });
