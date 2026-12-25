@@ -18,11 +18,14 @@ import type { TrackReview } from "./review";
 import {
   FIELD_LABEL,
   REQUIRED_FIELDS,
+  REQUIRED_NAME,
   SHARED_FIELDS,
   addValues,
+  cellMark,
   isBlank,
   isListKey,
   listWords,
+  missingFields,
   parseEntry,
   readKeyField,
   removeValue,
@@ -62,9 +65,6 @@ export interface TagEditorProps {
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iP/.test(navigator.platform);
 const SAVE_KEY = IS_MAC ? "⌘S" : "Ctrl+S";
 const SUGGESTED: readonly KeyField[] = ["artists", "albumArtist", "album", "genre", "year"];
-const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
-  title: "title", artists: "artist", album: "album", year: "year", genre: "genre",
-};
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
@@ -461,10 +461,22 @@ export function TagEditor({
     </div>
   );
 
+  /** How many of the tracks still lack a required tag, counting what has been typed. */
+  const lacking = (key: KeyField) => tracks.filter((track) => {
+    const { kind } = cellMark(track, key, drafts.drafts[track.path]?.fields);
+    return kind === "missing" || (kind === "removal" && REQUIRED_FIELDS.includes(key));
+  }).length;
+
+  /** Under a field several tracks share: how many of them lack it. */
+  const missingNote = (count: number) => multi.length > 0 && count > 0 && (
+    <p className="sr-tags__field-note">Missing on {count === multi.length ? `all ${count}` : `${count} of ${multi.length}`}</p>
+  );
+
   const field = (key: ScalarKeyField, className = "") => {
     const state = single ? null : fillState(key);
     const current = single ? drafts.value(single.path, key) : state!.value;
-    const missing = Boolean(single) && REQUIRED_FIELDS.includes(key) && !current.trim();
+    const lackCount = lacking(key);
+    const missing = lackCount > 0;
     const reviewNotes = reviewNotesOf(key);
     const id = `${uid}-${key}`;
     return (
@@ -489,13 +501,15 @@ export function TagEditor({
             onKeyDown={(event) => onFieldKey(event, key)}
           />
         </div>
+        {missingNote(lackCount)}
       </div>
     );
   };
 
   const valueField = (key: ListKeyField) => {
     const values = unionOf(tracks.map((track) => drafts.value(track.path, key)));
-    const missing = Boolean(single) && REQUIRED_FIELDS.includes(key) && values.length === 0;
+    const lackCount = lacking(key);
+    const missing = lackCount > 0;
     const reviewNotes = reviewNotesOf(key);
     const id = `${uid}-${key}`;
     const noun = FIELD_LABEL[key].toLowerCase();
@@ -513,12 +527,13 @@ export function TagEditor({
           listId={`${uid}-list-${key}`}
           readOnly={saving}
           className={`${isTouched(key) ? " is-draft" : ""}${missing ? " is-missing" : ""}${reviewNotes.length > 0 ? " is-review" : ""}`}
-          placeholder={missing ? "Missing" : values.length === 0 ? `Add ${noun}` : `Add another ${noun}`}
+          placeholder={values.length > 0 ? `Add another ${noun}` : missing ? "Missing" : `Add ${noun}`}
           onAdd={(added) => drafts.updateList(editing, key, (list) => addValues(list, added))}
           onRemove={(value) => drafts.updateList(editing, key, (list) => removeValue(list, value))}
           onRename={(from, to) => drafts.updateList(editing, key, (list) => renameValue(list, from, to))}
           onFieldKey={(event) => onFieldKey(event, key)}
         />
+        {missingNote(lackCount)}
       </div>
     );
   };
@@ -589,7 +604,17 @@ export function TagEditor({
       message = "No changes";
     }
   } else {
-    message = "No changes";
+    // Title has no shared field, so this sentence is where several untitled tracks are named.
+    const counts = REQUIRED_FIELDS
+      .map((key) => [key, tracks.filter((track) => missingFields(track).includes(key)).length] as const)
+      .filter(([, count]) => count > 0);
+    if (counts.length > 0) {
+      kind = "warning";
+      message = `Missing ${listWords(counts.map(([key, count], index) =>
+        `${REQUIRED_NAME[key]} on ${index === 0 ? plural(count, "track") : count}`))}`;
+    } else {
+      message = "No changes";
+    }
   }
 
   // The footer's surface says what waits anywhere; the first line's colour says what it reports.

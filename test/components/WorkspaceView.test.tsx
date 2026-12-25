@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkspaceView } from "../../src/web/WorkspaceView";
+import { COLUMNS_KEY } from "../../src/web/workspacePrefs";
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import { installDialogPolyfill } from "../helpers/dialog";
 import { installMemoryStorage } from "../helpers/storage";
@@ -725,6 +726,89 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { genre: "Rock; Jazz" } }]));
   });
 
+  describe("missing tags", () => {
+    const rowAt = (file: string) =>
+      document.querySelector<HTMLElement>(`tr[data-row-path="${ALBUM}/${file}"]`)!;
+    const cellOf = (file: string, column: string) => rowAt(file).querySelector<HTMLElement>(`td[data-column="${column}"]`)!;
+    const reasons = () => screen.queryByTestId("attention-reasons");
+    /** Six tracks as an untidy rip leaves them: no genre anywhere, two without a year, one without a title. */
+    const untidy = () => [1, 2, 3, 4, 5, 6].map((number) => ({
+      ...makeTrack(`${ALBUM}/0${number}.mp3`, `Song ${number}`),
+      trackNumber: number,
+      genre: null,
+      year: number <= 2 ? null : "1997",
+      ...(number === 4 ? { title: null } : {}),
+    }));
+
+    it("says Missing in the cell of every blank required tag, and leaves an optional blank empty", async () => {
+      await setup([{ ...makeTrack(`${ALBUM}/01.mp3`, "One"), artists: [], artist: null, album: null, year: null, genre: null, albumArtist: null, albumArtists: [] }]);
+
+      for (const column of ["artists", "albums", "year", "genres"]) {
+        expect(cellOf("01.mp3", column).textContent).toBe("Missing");
+        expect(cellOf("01.mp3", column).querySelector(".sr-mark-missing")).toBeTruthy();
+      }
+      expect(cellOf("01.mp3", "albumArtist").textContent).toBe("");
+    });
+
+    it("marks a missing title where the title goes, so the file name cannot pass for one", async () => {
+      await setup([{ ...makeTrack(`${ALBUM}/04.mp3`, "x"), title: null }]);
+
+      const cell = cellOf("04.mp3", "fileName");
+      expect(cell.querySelector("strong")!.textContent).toBe("Missing title");
+      expect(cell.querySelector("small")!.textContent).toBe("04.mp3");
+    });
+
+    it("puts the title's mark in the Title column when that column is shown", async () => {
+      const restore = installMemoryStorage();
+      try {
+        window.localStorage.setItem(COLUMNS_KEY, JSON.stringify(["fileName", "title", "artists", "albums", "year", "genres"]));
+        await setup([{ ...makeTrack(`${ALBUM}/04.mp3`, "x"), title: null }]);
+        expect(cellOf("04.mp3", "title").textContent).toBe("Missing");
+        expect(cellOf("04.mp3", "fileName").textContent).toBe("04.mp3");
+      } finally {
+        restore();
+      }
+    });
+
+    it("names why files need attention, most common first", async () => {
+      await setup(untidy());
+      expect(reasons()).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Needs attention (6)" }));
+      expect(reasons()!.textContent).toBe("6 missing genre, 2 missing year, 1 missing title.");
+      expect(reasons()!.getAttribute("role")).toBe("status");
+
+      // The reasons count the folder, not the rows a filter leaves.
+      fireEvent.change(screen.getByLabelText("Filter tracks"), { target: { value: "Song 5" } });
+      expect(reasons()!.textContent).toBe("6 missing genre, 2 missing year, 1 missing title.");
+
+      // Until Save, the counts are still what the files hold.
+      fireEvent.click(within(rowAt("05.mp3")).getByRole("button"));
+      fireEvent.change(screen.getByLabelText("Year"), { target: { value: "2001" } });
+      expect(reasons()!.textContent)
+        .toBe("6 missing genre, 2 missing year, 1 missing title. Unsaved changes are not counted.");
+    });
+
+    it("counts a failed save among the reasons", async () => {
+      await setup([makeTrack(`${ALBUM}/01.mp3`, "One")], {
+        writeTracks: vi.fn().mockRejectedValue(new Error("File is busy")),
+      });
+      fireEvent.click(within(rowAt("01.mp3")).getByRole("button"));
+      fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Changed" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      fireEvent.click(await screen.findByRole("button", { name: "Needs attention (1)" }));
+      await waitFor(() => expect(reasons()?.textContent).toBe("1 failed to save. Unsaved changes are not counted."));
+    });
+
+    it("filters a marked cell as the empty cell it is", async () => {
+      await setup(untidy());
+      fireEvent.click(screen.getByRole("button", { name: "Filter Genres" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter Genres" }), { target: { value: "missing" } });
+      expect(screen.queryByTestId("workspace-row")).toBeNull();
+    });
+  });
+
   describe("selecting from any cell and the table header", () => {
     const three = () => [
       { ...makeTrack(`${ALBUM}/01.mp3`, "One"), genre: "Rock" },
@@ -825,6 +909,7 @@ describe("WorkspaceView review reasons", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Needs attention (2)" }));
     expect(screen.getAllByTestId("workspace-row")).toHaveLength(2);
+    expect(screen.getByTestId("attention-reasons").textContent).toBe("2 in an album under review.");
   });
 
   it("highlights only the tags the reason concerns, with the reasoning on hover and focus", async () => {

@@ -12,7 +12,7 @@ import React from "react";
 import { formatDuration } from "./format";
 import type { TrackData } from "../shared/desktop-api";
 import type { TrackReview } from "./review";
-import type { KeyField } from "./tags";
+import { cellMark, type KeyField } from "./tags";
 import { FitList, genreValues } from "./FitList";
 import { ColumnHeaderCell } from "./ColumnHeader";
 import { useWidth } from "./layout";
@@ -294,6 +294,10 @@ export function TrackTable({
               const field = key === "fileName" && stackTitle ? "title" : COLUMN_FIELD[key];
               return Boolean(review && field && review.fields.includes(field));
             };
+            const missing = (key: WebTableColumnKey) => {
+              const field = COLUMN_FIELD[key];
+              return Boolean(field) && cellMark(track, field!).kind === "missing";
+            };
 
             return (
               <tr
@@ -341,10 +345,11 @@ export function TrackTable({
                       column.key === "fileName" && "sr-cell--name",
                       (column.key === "lyrics" || column.key === "lrc" || column.key === "year") && "sr-cell--muted",
                       flagged(column.key) && "sr-cell--review",
+                      missing(column.key) && "sr-cell--marked",
                     ].filter(Boolean).join(" ") || undefined}
                     title={flagged(column.key) ? review?.note : undefined}
                   >
-                    {renderCell(column.key, {
+                    {missing(column.key) ? <span className="sr-mark-missing">Missing</span> : renderCell(column.key, {
                       track,
                       stackTitle,
                       coverDataUrl,
@@ -401,9 +406,13 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
             }
           }}
         >
-          {stackTitle && track.title?.trim() ? (
+          {stackTitle ? (
             <>
-              <strong>{track.title}</strong>
+              <strong>
+                {cellMark(track, "title").kind === "missing"
+                  ? <span className="sr-mark-missing">Missing title</span>
+                  : track.title}
+              </strong>
               <small>{fileNameOf(track.path)}</small>
             </>
           ) : fileNameOf(track.path)}

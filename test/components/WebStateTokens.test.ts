@@ -4,6 +4,58 @@ import { describe, expect, it } from "vitest";
 const tokens = readFileSync(new URL("../../src/web/tokens.css", import.meta.url), "utf8");
 const web = readFileSync(new URL("../../src/web/web.css", import.meta.url), "utf8");
 
+/** The value a property takes in the rules whose selector list names `selector`; the last one wins. */
+function declared(selector: string, property: string): string {
+  let value = "";
+  for (const [, selectors, body] of web.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selectors.split(/,(?![^(]*\))/).map((item) => item.trim()).includes(selector)) continue;
+    const match = body.match(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`));
+    if (match) value = match[1].trim();
+  }
+  expect(value, `${selector} declares ${property}`).not.toBe("");
+  return value;
+}
+
+/** A token or colour as gamma-encoded sRGB with its alpha, converted as a canvas paints it. */
+function rgba(colour: string): [number, number, number, number] {
+  const ref = colour.match(/^var\((--sr-[\w-]+)\)$/)?.[1];
+  if (ref) {
+    const next = tokens.match(new RegExp(`${ref}:\\s*([^;]+);`))?.[1]?.trim();
+    expect(next, `${ref} is defined`).toBeDefined();
+    return rgba(next!);
+  }
+  const parts = colour.match(/^oklch\(([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
+  expect(parts, `${colour} is an oklch colour`).not.toBeNull();
+  const [L, C, hue, alpha = 1] = parts!.slice(1).map((part) => (part === undefined ? undefined : Number(part))) as number[];
+  const a = C * Math.cos((hue * Math.PI) / 180);
+  const b = C * Math.sin((hue * Math.PI) / 180);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const encode = (linear: number) => {
+    const clipped = Math.min(1, Math.max(0, linear));
+    return clipped <= 0.0031308 ? 12.92 * clipped : 1.055 * clipped ** (1 / 2.4) - 0.055;
+  };
+  return [
+    encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+    alpha,
+  ];
+}
+
+/** WCAG contrast of text over fills stacked from the bottom; a `linear-gradient` of one colour is that colour. */
+function contrast(text: string, fills: readonly string[]): number {
+  const over = (top: number[], base: number[]) => base.map((channel, i) => top[i] * top[3] + channel * (1 - top[3]));
+  const ground = fills.reduce((base, fill) => over(rgba(fill), base), [1, 1, 1]);
+  const luminance = (rgb: number[]) => {
+    const [r, g, b] = rgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [high, low] = [luminance(over(rgba(text), ground)), luminance(ground)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
 describe("browser workspace state-token contract", () => {
   it("keeps state roles tied to the measured reference palette", () => {
     expect(tokens).toMatch(/--sr-surface-strong:\s*oklch\(0\.924169\s+0\.00108\s+197\.138\)/);
@@ -183,6 +235,28 @@ describe("browser workspace state-token contract", () => {
     expect(rule(".sr-textbtn:hover:not(:disabled)")).toContain("var(--sr-hover)");
     expect(rule(".sr-textbtn:focus-visible")).toContain("var(--sr-focus-ring)");
     expect(rule(".sr-textbtn:disabled")).toContain("var(--sr-disabled-opacity)");
+  });
+
+  // The box tells a gap from a title that says "Missing"; its words must stay readable on
+  // every fill a row can take.
+  it("keeps the Missing mark readable on the plain, review, hover and selected rows", () => {
+    expect(declared(".sr-mark-missing", "color")).toBe("var(--sr-warning-text)");
+    expect(declared(".sr-mark-missing", "border")).toContain("currentColor");
+    const hover = ".sr-table--workspace tr:not(.is-selected):hover";
+    const selected = ".sr-table tr.is-selected";
+    expect(declared(`${hover} .sr-mark-missing`, "color")).toBe("var(--sr-text)");
+    expect(declared(`${selected} .sr-mark-missing`, "color")).toBe("var(--sr-selected-text)");
+
+    const plain = ["var(--sr-surface)"];
+    const review = [...plain, declared(".sr-table--workspace td.sr-cell--review", "background")];
+    expect(contrast(declared(".sr-mark-missing", "color"), plain)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-mark-missing", "color"), review)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${hover} .sr-mark-missing`, "color"), [declared(`${hover} td`, "background")]))
+      .toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${selected} .sr-mark-missing`, "color"), [declared(".sr-table tbody tr.is-selected td", "background")]))
+      .toBeGreaterThanOrEqual(4.5);
+    // The editor says it in words on its own surface.
+    expect(contrast(declared(".sr-tags__field-note", "color"), ["var(--sr-surface-soft)"])).toBeGreaterThanOrEqual(4.5);
   });
 
   it("gives the table header's sort, filter and resize controls a hover, a ring and a disabled state", () => {

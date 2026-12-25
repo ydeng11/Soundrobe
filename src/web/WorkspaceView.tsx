@@ -30,7 +30,7 @@ import {
   reviewReleasesByPath,
   trackReviews,
 } from "./review";
-import { FIELD_LABEL, isBlank, listWords, readKeyField, REQUIRED_FIELDS } from "./tags";
+import { FIELD_LABEL, listWords, missingFields, REQUIRED_FIELDS, REQUIRED_NAME, type KeyField } from "./tags";
 import { useTagDrafts } from "./useTagDrafts";
 import { COLUMNS_KEY, DETAILS_KEY, loadDetailsVisible, loadVisibleColumns } from "./workspacePrefs";
 
@@ -490,12 +490,26 @@ export function WorkspaceView({
   // A track waits on a person when a tag is blank, its last save failed, or its
   // album is under review: the filter must agree with the album's Review badge.
   const attentionPaths = new Set<string>();
+  const missingCounts = new Map<KeyField, number>();
+  let failedCount = 0;
   for (const track of directoryTracks) {
-    const missing = REQUIRED_FIELDS.some((key) => isBlank(readKeyField(track, key)));
-    if (drafts.drafts[track.path]?.failure || missing || reviewsByTrack.has(track.path)) {
+    const missing = missingFields(track);
+    for (const key of missing) missingCounts.set(key, (missingCounts.get(key) ?? 0) + 1);
+    const failed = Boolean(drafts.drafts[track.path]?.failure);
+    if (failed) failedCount += 1;
+    if (failed || missing.length > 0 || reviewsByTrack.has(track.path)) {
       attentionPaths.add(track.path);
     }
   }
+  // Why the files wait, most common first; ties keep the field order.
+  const attentionReasons = [
+    ...REQUIRED_FIELDS.filter((key) => missingCounts.has(key))
+      .sort((a, b) => missingCounts.get(b)! - missingCounts.get(a)!)
+      .map((key) => `${missingCounts.get(key)} missing ${REQUIRED_NAME[key]}`),
+    ...(reviewsByTrack.size > 0 ? [`${reviewsByTrack.size} in an album under review`] : []),
+    ...(failedCount > 0 ? [`${failedCount} failed to save`] : []),
+  ];
+  const unsavedInFolder = directoryTracks.some((track) => drafts.drafts[track.path]);
   const displayedTracks = attentionOnly ? visibleTracks.filter((track) => attentionPaths.has(track.path)) : visibleTracks;
   const folderQuery = folderFilter.trim().toLowerCase();
   const matchingFolders = folderQuery && root ? new Set<string>() : undefined;
@@ -817,6 +831,11 @@ export function WorkspaceView({
             </button>
           </div>}
         </div>
+        {attentionOnly && attentionReasons.length > 0 && (
+          <p className="sr-workspace__reasons" role="status" data-testid="attention-reasons">
+            {attentionReasons.join(", ")}.{unsavedInFolder && " Unsaved changes are not counted."}
+          </p>
+        )}
         <TrackWorkbench
           api={api}
           tracks={displayedTracks}

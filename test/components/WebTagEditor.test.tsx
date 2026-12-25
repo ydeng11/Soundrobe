@@ -730,3 +730,46 @@ describe("TagEditor footer: what is unsaved, and what was saved", () => {
     confirm.mockRestore();
   });
 });
+
+describe("TagEditor required tags that several tracks lack", () => {
+  const six = [1, 2, 3, 4, 5, 6].map((number) => track(`/m/${number}.flac`, {
+    title: number === 4 ? null : `T${number}`,
+    year: number <= 2 ? null : "1997",
+    genre: null,
+  }));
+  const render6 = () => render(<Harness selection={six} open={six} writeTracks={okWrite()} />);
+  const fieldOf = (label: string) => input(label).closest(".sr-tags__field") as HTMLElement;
+  const isMarked = (label: "Year" | "Genre" | "Album") =>
+    (label === "Genre" ? input(label).closest(".sr-values")! : input(label)).classList.contains("is-missing");
+
+  it("keeps the missing treatment and says on how many, until the field is filled", () => {
+    render6();
+    expect(isMarked("Year")).toBe(true);
+    expect(fieldOf("Year").textContent).toContain("Missing on 2 of 6");
+    expect(input("Year").placeholder).toBe("Mixed values");
+    expect(isMarked("Genre")).toBe(true);
+    expect(fieldOf("Genre").textContent).toContain("Missing on all 6");
+    expect(input("Genre").placeholder).toBe("Missing");
+    expect(isMarked("Album")).toBe(false);
+    expect(fieldOf("Album").textContent).not.toContain("Missing");
+
+    fireEvent.change(input("Year"), { target: { value: "2001" } });
+    expect(isMarked("Year")).toBe(false);
+    expect(fieldOf("Year").textContent).not.toContain("Missing");
+    add("Genre", "Jazz");
+    expect(isMarked("Genre")).toBe(false);
+    expect(fieldOf("Genre").textContent).not.toContain("Missing");
+    expect(input("Genre").placeholder).toBe("Add another genre");
+  });
+
+  it("names the missing tags in the footer, including the title, which has no shared field", () => {
+    render6();
+    expect(screen.getByTestId("editor-message").textContent)
+      .toBe("Missing title on 1 track, year on 2 and genre on 6");
+  });
+
+  it("says nothing is missing in words only when something is", () => {
+    render(<Harness selection={[A, B]} writeTracks={okWrite()} />);
+    expect(screen.getByTestId("editor-message").textContent).toBe("No changes");
+  });
+});

@@ -36,6 +36,11 @@ export const SHARED_FIELDS: readonly KeyField[] = [
 /** Blank values here put a file in "Needs attention". */
 export const REQUIRED_FIELDS: readonly KeyField[] = ["title", "artists", "album", "year", "genre"];
 
+/** How a sentence about missing tags names each required one. */
+export const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
+  title: "title", artists: "artist", album: "album", year: "year", genre: "genre",
+};
+
 /** "A", "A and B", "A, B and C". */
 export function listWords(words: readonly string[]): string {
   return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
@@ -97,6 +102,44 @@ export function isBlank(value: string | readonly string[]): boolean {
 export function sameValue(a: string | readonly string[], b: string | readonly string[]): boolean {
   if (typeof a === "string" || typeof b === "string") return a === b;
   return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/** The required tags the file itself leaves blank. */
+export function missingFields(track: TrackData): KeyField[] {
+  return REQUIRED_FIELDS.filter((key) => isBlank(readKeyField(track, key)));
+}
+
+/** What one table cell shows. Missing and unsaved cannot share a cell by construction. */
+export type CellMark =
+  | { kind: "value"; text: string }
+  | { kind: "missing" }
+  | { kind: "unsaved"; text: string; fileText: string }
+  | { kind: "removal"; fileText: string };
+
+/** A value as its cell writes it; a typed album artist list reads as the credit Save will write. */
+function cellText(field: KeyField, value: string | readonly string[]): string {
+  if (typeof value === "string") return value;
+  if (field === "albumArtist") return artistCredit(value) ?? "";
+  return value.join(field === "genre" ? "; " : ", ");
+}
+
+/** What the file holds, as its cell writes it; the Album Artist cell keeps the file's own text. */
+const fileText = (track: TrackData, field: KeyField): string =>
+  field === "albumArtist"
+    ? track.albumArtist ?? track.albumArtists.join(", ")
+    : cellText(field, readKeyField(track, field));
+
+/** The mark for one tag of a file, given the unsaved edits of that file. */
+export function cellMark(track: TrackData, field: KeyField, draft?: TagDraft): CellMark {
+  const onFile = readKeyField(track, field);
+  const typed = draft?.[field];
+  if (typed !== undefined) {
+    if (!isBlank(typed)) return { kind: "unsaved", text: cellText(field, typed), fileText: fileText(track, field) };
+    if (!isBlank(onFile)) return { kind: "removal", fileText: fileText(track, field) };
+  }
+  return REQUIRED_FIELDS.includes(field) && isBlank(onFile)
+    ? { kind: "missing" }
+    : { kind: "value", text: fileText(track, field) };
 }
 
 // Each edit to a multi-value field applies to one file's own list, so with

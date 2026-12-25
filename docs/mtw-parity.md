@@ -1230,3 +1230,4 @@ Measured in Chromium with the default columns. The reference shares in `columns.
 | --- | --- | --- | --- |
 | Column widths at 1920x1080 (1230px table: Track, Artists, Albums, Album Artist, Year, Genres) | 188px for each of the six | 302.9 / 160.1 / 257.6 / 174.1 / 97.5 / 135.8px, beside `#` 44px and Time 58px | `calc(% - px)` is ignored in a fixed table; the widths are now computed in pixels from the measured pane |
 | Track column at 390x844 (table at its 750px floor) | 108px | 174px | Same |
+| Missing required tags | An empty cell | A boxed **Missing** in `--sr-warning-text`: 5.14:1 plain, 4.60:1 on the review tint; `--sr-text` on hover (11.74:1) and `--sr-selected-text` on the selected row (6.93:1) | A gap has to be found without reading every cell for emptiness, and not by colour alone |

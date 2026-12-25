@@ -8,9 +8,11 @@
 import { describe, expect, it } from "vitest";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
 import {
+  cellMark,
   fileTagsOf,
   invalidNumberField,
   keyFieldPatch,
+  missingFields,
   newRow,
   parseEntry,
   planWrites,
@@ -335,5 +337,45 @@ describe("planWrites", () => {
     const sung = [track("/a.flac", { lyrics }), track("/b.flac", { lyrics })].map((item) => fileTagsOf(item, []));
     expect(rowsOf(sung).some((row) => row.field === "lyrics")).toBe(false);
     expect(rowsOf(sung.slice(0, 1)).some((row) => row.field === "lyrics")).toBe(true);
+  });
+});
+
+describe("what a table cell shows", () => {
+  const bare = track("/bare.flac", {
+    title: null, artist: null, artists: [], albumArtist: null, albumArtists: [], album: "  ", year: null, genre: ";",
+  });
+
+  it("names every required tag the file leaves blank, and never album artist, which is optional", () => {
+    // Cells, counts and the editor read this one list, so they cannot disagree about a gap.
+    expect(missingFields(bare)).toEqual(["title", "artists", "album", "year", "genre"]);
+    expect(missingFields(track("/a.flac"))).toEqual([]);
+  });
+
+  it("marks a required gap as missing and leaves an optional blank plain", () => {
+    expect(cellMark(bare, "genre")).toEqual({ kind: "missing" });
+    expect(cellMark(bare, "albumArtist")).toEqual({ kind: "value", text: "" });
+    expect(cellMark(bare, "trackNumber")).toEqual({ kind: "value", text: "1" });
+  });
+
+  it("writes the file's own values as the table does", () => {
+    const band = track("/b.flac", { artists: ["Lead", "Guest"], albumArtist: "Lead, Guest", genre: "Jazz;Funk" });
+    expect(cellMark(band, "artists")).toEqual({ kind: "value", text: "Lead, Guest" });
+    expect(cellMark(band, "albumArtist")).toEqual({ kind: "value", text: "Lead, Guest" });
+    expect(cellMark(band, "genre")).toEqual({ kind: "value", text: "Jazz; Funk" });
+  });
+
+  it("shows what was typed over the file's value, joined as Save will write it", () => {
+    const song = track("/a.flac");
+    expect(cellMark(song, "title", { title: "New" })).toEqual({ kind: "unsaved", text: "New", fileText: "Song" });
+    expect(cellMark(song, "albumArtist", { albumArtist: ["Lead", "Guest"] }))
+      .toEqual({ kind: "unsaved", text: "Lead & Guest", fileText: "Lead" });
+    // A filled gap is typing, not a gap: the two marks never share a cell.
+    expect(cellMark(bare, "title", { title: "Named" })).toEqual({ kind: "unsaved", text: "Named", fileText: "" });
+  });
+
+  it("tells a typed blank that empties a tag from a gap the file already had", () => {
+    expect(cellMark(track("/a.flac"), "year", { year: "" })).toEqual({ kind: "removal", fileText: "2019" });
+    expect(cellMark(track("/a.flac"), "genre", { genre: [] })).toEqual({ kind: "removal", fileText: "Ambient" });
+    expect(cellMark(bare, "year", { year: " " })).toEqual({ kind: "missing" });
   });
 });
