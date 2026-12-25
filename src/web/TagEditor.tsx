@@ -592,6 +592,11 @@ export function TagEditor({
 
   // ---------- Footer message ----------
 
+  const hasSelection = tracks.length > 0;
+  // "No changes" alone would be false while another file waits to be saved.
+  const idle = !dirty ? "No changes"
+    : !hasSelection ? ""
+    : tracks.length === 1 ? "No changes to this track" : "No changes to these tracks";
   const groups = draftGroups(drafts.drafts, suggestionTracks.map((track) => track.path), editing, library);
   const draftsHere = editing.filter((path) => drafts.drafts[path]);
   const failedHere = draftsHere.filter((path) => drafts.drafts[path].failure);
@@ -633,7 +638,7 @@ export function TagEditor({
       kind = "warning";
       message = `Missing ${listWords(missing)}`;
     } else {
-      message = "No changes";
+      message = idle;
     }
   } else {
     // Title has no shared field, so this sentence is where several untitled tracks are named.
@@ -645,7 +650,7 @@ export function TagEditor({
       message = `Missing ${listWords(counts.map(([key, count], index) =>
         `${REQUIRED_NAME[key]} on ${index === 0 ? plural(count, "track") : count}`))}`;
     } else {
-      message = "No changes";
+      message = idle;
     }
   }
 
@@ -661,7 +666,6 @@ export function TagEditor({
     : multi.length > 0 && writable.length === 0 ? `Save to ${multi.length}`
     : "Save";
 
-  const hasSelection = tracks.length > 0;
   // The file name sits on the line below and never stands in for a title.
   const title = single ? drafts.value(single.path, "title").trim() : "";
   const limits = canStep ?? { prev: true, next: true };

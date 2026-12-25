@@ -508,7 +508,7 @@ describe("TagEditor footer: what is unsaved, and what was saved", () => {
     expect(others()).toBeNull();
 
     select([B]);
-    expect(message().textContent).toBe("No changes");
+    expect(message().textContent).toBe("No changes to this track");
     expect(others()!.textContent).toBe("Unsaved: 1 other file in this folder. Discard all unsaved (1)…");
     const count = button("1 other file in this folder");
     expect(count.title).toBe("Select these files");
@@ -520,6 +520,8 @@ describe("TagEditor footer: what is unsaved, and what was saved", () => {
     expect(button("Save 2 files")).toBeTruthy();
 
     select([]);
+    // "No changes" would be false with two files waiting, so the line says nothing.
+    expect(message().textContent).toBe("");
     expect(others()!.textContent).toBe("Unsaved: 2 files in this folder. Discard all unsaved (2)…");
   });
 
@@ -611,7 +613,7 @@ describe("TagEditor footer: what is unsaved, and what was saved", () => {
     expect(screen.getByRole("alert")).toBe(message());
 
     select([B]);
-    expect(message().textContent).toBe("No changes");
+    expect(message().textContent).toBe("No changes to this track");
     expect(others()!.textContent)
       .toBe("Unsaved: 1 other file in this folder, which failed to save. Discard all unsaved (1)…");
     expect(screen.getByRole("alert")).toBe(others());
