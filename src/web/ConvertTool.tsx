@@ -232,8 +232,11 @@ function reviewConvert(conversions: readonly FileConversion[], noun: string): st
   return lines;
 }
 
-/** Tags the writer stores as numbers, so a text capture still lands correctly. */
-function toWriteFields(fields: ConvertFieldMap): Record<string, unknown> {
+/**
+ * The patch for one file. Track and disc are numbers to the writer. A new album artist takes
+ * its list with it: MP3, WAV and MP4 files keep a list the patch leaves out.
+ */
+function toWriteFields(fields: ConvertFieldMap, track: TrackData): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue;
@@ -245,6 +248,7 @@ function toWriteFields(fields: ConvertFieldMap): Record<string, unknown> {
       if (Number.isFinite(disc)) patch.discNumber = disc;
     } else {
       patch[key] = value;
+      if (key === "albumArtist" && value !== track.albumArtist) patch.albumArtists = [value];
     }
   }
   return patch;
@@ -348,7 +352,7 @@ export function ConvertTool({
           problems.push(`${filename}: ${conversion.error}`);
           continue;
         }
-        const fields = toWriteFields(conversion.fields);
+        const fields = toWriteFields(conversion.fields, track);
         if (Object.keys(fields).length === 0) {
           problems.push(`${filename}: no fields extracted`);
           continue;

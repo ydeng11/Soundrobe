@@ -679,6 +679,32 @@ describe("the pattern Convert starts on", () => {
     expect(applyButton().textContent).toBe("Convert");
   });
 
+  /** Runs the one preset that writes an album artist, on a file tagged like `tags`. */
+  async function convertAlbumArtist(tags: Partial<TrackData>) {
+    const api = await openConvert(["01"], [tags]);
+    pick("convert-direction-tag-to-tags");
+    pick("convert-preset-Artist has Album Artist - Artist");
+    fireEvent.click(applyButton());
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
+    return written(api)[0].fields;
+  }
+
+  it("writes a converted album artist into the list too, so both name the same people", async () => {
+    // Left out of the write, the old list stays in an MP3 or WAV file and the editor goes on showing it.
+    const fields = await convertAlbumArtist({
+      artist: "New Band - Singer", artists: ["New Band - Singer"], albumArtist: "Old", albumArtists: ["Old"],
+    });
+    expect(fields).toEqual({ albumArtist: "New Band", albumArtists: ["New Band"], artist: "Singer" });
+  });
+
+  it("leaves a list of album artists alone when the credit it reads is the one the file has", async () => {
+    // Nothing changes the album artist here, so two names must not become one.
+    const fields = await convertAlbumArtist({
+      artist: "A & B - Singer", artists: ["A & B - Singer"], albumArtist: "A & B", albumArtists: ["A", "B"],
+    });
+    expect(fields).toEqual({ albumArtist: "A & B", artist: "Singer" });
+  });
+
   it("enables Convert when any file would change, not only the first", async () => {
     await openConvert(["So What", "Blue in Green"], [{ title: "So What" }]);
     fireEvent.change(pattern(), { target: { value: "%{title}%" } });
