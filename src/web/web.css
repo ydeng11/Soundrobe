@@ -2222,8 +2222,8 @@
 .sr-table tr.is-selected .sr-mark-missing,
 .sr-table tr.is-selected .sr-unsaved,
 .sr-table tr.is-selected .sr-pending { color: var(--sr-selected-text); }
-/* A row with nothing unsaved gives its title two lines. When it needs both, the file name
-   wraps into a second column out of sight, so the row keeps its height. */
+/* A stacked title has two lines. When it needs both, the file name wraps into a second
+   column out of sight, so the row keeps its height. */
 .sr-table--workspace .sr-cell--name span[role="button"].sr-name--wrap {
   display: flex;
   flex-flow: column wrap;
@@ -2241,6 +2241,9 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Smaller than the title it leads, so the two do not read as one phrase where hover or
+   selection gives them one colour. */
+.sr-table--workspace .sr-cell--name strong .sr-unsaved { margin-inline-end: var(--sr-space-4); font-size: var(--sr-fs-xs); }
 .sr-workspace__reasons {
   flex: none;
   margin: 0;

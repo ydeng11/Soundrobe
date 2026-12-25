@@ -481,8 +481,8 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
           role="button"
           tabIndex={0}
           aria-label={rowName}
-          // With nothing unsaved to say, a long title may take the file name's line.
-          className={stackTitle && !draft ? "sr-name--wrap" : undefined}
+          // A long title may take the file name's line, so the word Unsaved leads the title instead.
+          className={stackTitle ? "sr-name--wrap" : undefined}
           onKeyDown={(event) => {
             // Enter and F2 belong to the row, which selects and then edits.
             if (event.key === " " || (event.key === "Enter" && !editable)) {
@@ -494,11 +494,12 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
           {stackTitle ? (
             <>
               <strong>
+                {unsaved}
                 {titleMark.kind === "missing" ? <span className="sr-mark-missing">Missing title</span>
                   : isPending(titleMark) ? <PendingValue field="title" mark={titleMark} fields={draft!.fields} />
                   : titleMark.text}
               </strong>
-              <small>{unsaved}{fileNameOf(track.path)}</small>
+              <small>{fileNameOf(track.path)}</small>
             </>
           ) : <>{unsaved}{fileNameOf(track.path)}</>}
         </span>

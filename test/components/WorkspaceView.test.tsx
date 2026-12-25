@@ -907,7 +907,8 @@ describe("WorkspaceView editor, row menu and More tags", () => {
         const file = `0${index + 1}.mp3`;
         const cell = cellOf(file, "fileName");
         expect(pendingIn(cell)).toBe(title);
-        expect(cell.querySelector("small")!.textContent).toBe(`Unsaved ${file}`);
+        expect(cell.querySelector("strong")!.textContent).toBe(`Unsaved ${title}`);
+        expect(cell.querySelector("small")!.textContent).toBe(file);
         expect(nameOf(file)).toBe(`${title}, ${file}, unsaved changes`);
         expect(cell.title).toBe(`${title}\n${file}\nUnsaved. The file has “Track 0${index + 1}”.`);
       });
@@ -1022,13 +1023,16 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       expect(editor().getByRole("heading", { name: "Airbag" }).title).toBe("Airbag");
     });
 
-    it("gives a title two lines only while its row has nothing unsaved to say", async () => {
+    // Movements differ at the end of their titles, which one line cuts off just when they need checking.
+    it("keeps a title's two lines while its row is unsaved, with the word Unsaved leading it", async () => {
       await setup(numbered(2));
       const name = (file: string) => cellOf(file, "fileName").querySelector('[role="button"]')!;
       select("01.mp3");
       type("Title", "Typed");
-      expect(name("01.mp3").classList.contains("sr-name--wrap")).toBe(false);
-      expect(name("02.mp3").classList.contains("sr-name--wrap")).toBe(true);
+      expect(name("01.mp3").classList.contains("sr-name--wrap")).toBe(true);
+      // Sharing the title's lines, the word cannot be the line that gives way to a long title.
+      expect(name("01.mp3").querySelector("strong .sr-unsaved")).toBeTruthy();
+      expect(name("02.mp3").querySelector(".sr-unsaved")).toBeNull();
     });
 
     it("keeps the Unsaved word when the Title column is shown", async () => {
