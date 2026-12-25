@@ -78,6 +78,7 @@ function makeApi(overrides: Partial<AlbumEditDialogProps["api"]> = {}): AlbumEdi
       path === A ? [{ key: "MOOD", value: "calm", source: "vorbis" }] : [{ key: "MOOD", value: "tense", source: "vorbis" }],
     ),
     writeExtraTagsBatch: vi.fn(async (updates) => updates.map((update) => track(update.path))),
+    checkFileExists: vi.fn(async () => true),
     ...overrides,
   };
 }
@@ -122,6 +123,8 @@ describe("AlbumEditDialog", () => {
     addGenre("Jazz");
     fireEvent.keyDown(screen.getByRole("heading", { name: "2 tracks selected" }), { key: "Escape" });
     expect(confirm).toHaveBeenCalledTimes(1);
+    // Closing loses these, so the question says how many files that is.
+    expect(confirm).toHaveBeenCalledWith("Discard unsaved changes to 2 files?");
     expect(onClose).not.toHaveBeenCalled();
 
     confirm.mockReturnValue(true);

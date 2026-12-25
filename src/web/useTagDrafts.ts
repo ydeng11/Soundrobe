@@ -1,15 +1,16 @@
 /**
- * Per-file key-tag drafts that survive selection changes.
+ * Per-file key-tag drafts that outlive the selection and the folder.
  *
  * A draft holds only the fields a person changed, so an untouched field is
- * never written. One `save` writes every draft through `writeTracks`, whatever
- * the current selection, and a failed save keeps the drafts so it can be
- * retried.
+ * never written, together with the file as last read, so it can be saved while
+ * another folder is open. One `save` writes every draft through `writeTracks`,
+ * whatever the current selection. A failure is kept on the draft it belongs to,
+ * so it goes when the edits do, and a reload or closed tab is warned about
+ * while any draft exists.
  */
 
 import React from "react";
 import type { TrackData } from "../shared/desktop-api";
-import { fileNameOf } from "./columns";
 import {
   FIELD_LABEL,
   invalidNumberField,
@@ -24,13 +25,25 @@ import {
   type TagDraft,
 } from "./tags";
 
-export type SaveResult = { state: "saved" } | { state: "failed"; reason: string };
-export type SaveOutcome =
-  | { state: "saved"; count: number }
-  | { state: "failed"; count: number; reason: string };
+/** The unsaved edits of one file. Exists only while at least one field differs from `base`. */
+export interface FileDraft {
+  /** The file as last read. Edits are compared with it and the patch is built from it. */
+  readonly base: TrackData;
+  readonly fields: TagDraft;
+  /** Why the last save of this file failed. Lives on the draft, so it cannot outlive the edits. */
+  readonly failure: string | null;
+}
+
+type Drafts = Readonly<Record<string, FileDraft>>;
+
+/** The failure of a file a save found missing. Its draft stays until the person discards it. */
+export const FILE_GONE = "The file is no longer there.";
 
 export interface TagDraftState {
-  drafts: Record<string, TagDraft>;
+  /** Keyed by file path. */
+  drafts: Drafts;
+  /** Files written by the last save; null once the view or a draft changes. */
+  saved: readonly string[] | null;
   /** The draft value if there is one, else what the file holds. */
   value: <K extends KeyField>(path: string, key: K) => KeyValue<K>;
   setField: <K extends KeyField>(path: string, key: K, value: KeyValue<K>) => void;
@@ -46,69 +59,96 @@ export interface TagDraftState {
     change: (list: readonly string[]) => readonly string[],
   ) => void;
   save: () => Promise<void>;
-  cancel: () => void;
-  /** Record files written elsewhere (More tags) so their status and message update. */
+  /** Drops the drafts of these files. */
+  discard: (paths: readonly string[]) => void;
+  /** Re-keys drafts after a rename, old path to new path. */
+  move: (renamed: ReadonlyMap<string, string>) => void;
+  /** Record files written elsewhere (More tags) so their message updates. */
   noteSaved: (paths: readonly string[]) => void;
   saving: boolean;
-  outcome: SaveOutcome | null;
-  results: Record<string, SaveResult>;
 }
 
 export interface UseTagDraftsOptions {
-  api: Pick<Window["api"], "writeTracks">;
-  /** Every track a draft may name, so a draft can be compared with its file. */
+  api: Pick<Window["api"], "writeTracks" | "checkFileExists">;
+  /** The open folder, so its drafts can be compared with their files. */
   tracks: readonly TrackData[];
+  /** Changes when the folder or the selection changes; clears `saved`. */
+  viewKey: string;
   onWritten: (updated: TrackData[]) => void;
 }
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): TagDraftState {
-  const [drafts, setDrafts] = React.useState<Record<string, TagDraft>>({});
-  const [results, setResults] = React.useState<Record<string, SaveResult>>({});
+/** The fields that differ from `base`, as a draft; null when none does. */
+function draftOf(base: TrackData, fields: TagDraft, failure: string | null): FileDraft | null {
+  const changed = (Object.entries(fields) as Array<[KeyField, KeyValue<KeyField>]>)
+    .filter(([key, value]) => !sameValue(value, readKeyField(base, key)));
+  return changed.length > 0 ? { base, fields: Object.fromEntries(changed), failure } : null;
+}
+
+function withDraft(current: Drafts, path: string, draft: FileDraft | null): Drafts {
+  const copy = { ...current };
+  if (draft) copy[path] = draft;
+  else delete copy[path];
+  return copy;
+}
+
+export function useTagDrafts({ api, tracks, viewKey, onWritten }: UseTagDraftsOptions): TagDraftState {
+  const [drafts, setDrafts] = React.useState<Drafts>({});
+  const [saved, setSaved] = React.useState<readonly string[] | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const [outcome, setOutcome] = React.useState<SaveOutcome | null>(null);
   const savingRef = React.useRef(false);
   const byPath = React.useMemo(() => new Map(tracks.map((track) => [track.path, track])), [tracks]);
 
-  // A draft for a file that is no longer listed (another folder was opened)
-  // could never be saved, so it must not keep Save enabled.
+  // The newest read of a listed file is what its edits are compared with. A file
+  // that is listed again is no longer missing.
   React.useEffect(() => {
     setDrafts((current) => {
-      const stale = Object.keys(current).filter((path) => !byPath.has(path));
-      if (stale.length === 0) return current;
-      const copy = { ...current };
-      for (const path of stale) delete copy[path];
-      return copy;
+      let next = current;
+      for (const [path, draft] of Object.entries(current)) {
+        const base = byPath.get(path);
+        if (!base || base === draft.base) continue;
+        next = withDraft(next, path, draftOf(base, draft.fields, draft.failure === FILE_GONE ? null : draft.failure));
+      }
+      return next;
     });
   }, [byPath]);
 
+  React.useLayoutEffect(() => setSaved(null), [viewKey]);
+
+  const unsaved = Object.keys(drafts).length > 0;
+  React.useEffect(() => {
+    if (!unsaved) return undefined;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+
   const value = <K extends KeyField>(path: string, key: K): KeyValue<K> => {
-    const track = byPath.get(path);
+    const track = byPath.get(path) ?? drafts[path]?.base;
     const empty = (isListKey(key) ? [] : "") as KeyValue<K>;
-    return (drafts[path]?.[key] as KeyValue<K> | undefined) ?? (track ? readKeyField(track, key) : empty);
+    return (drafts[path]?.fields[key] as KeyValue<K> | undefined) ?? (track ? readKeyField(track, key) : empty);
   };
 
   const withField = <K extends KeyField>(
-    current: Record<string, TagDraft>,
+    current: Drafts,
     path: string,
     key: K,
     next: KeyValue<K>,
   ) => {
-    const track = byPath.get(path);
+    const track = byPath.get(path) ?? current[path]?.base;
     if (!track) return current;
-    const fields: TagDraft = { ...current[path] };
-    if (sameValue(next, readKeyField(track, key))) delete fields[key];
-    else (fields as Record<K, KeyValue<K>>)[key] = next;
-    const copy = { ...current };
-    if (Object.keys(fields).length > 0) copy[path] = fields;
-    else delete copy[path];
-    return copy;
+    const fields: TagDraft = { ...current[path]?.fields };
+    (fields as Record<K, KeyValue<K>>)[key] = next;
+    return withDraft(current, path, draftOf(track, fields, current[path]?.failure ?? null));
   };
 
   const setField = <K extends KeyField>(path: string, key: K, next: KeyValue<K>) => {
     setDrafts((current) => withField(current, path, key, next));
-    setOutcome(null);
+    setSaved(null);
   };
 
   const updateList = (
@@ -121,11 +161,11 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
       for (const path of paths) {
         const track = byPath.get(path);
         if (!track) continue;
-        copy = withField(copy, path, key, change(copy[path]?.[key] ?? readKeyField(track, key)));
+        copy = withField(copy, path, key, change(copy[path]?.fields[key] ?? readKeyField(track, key)));
       }
       return copy;
     });
-    setOutcome(null);
+    setSaved(null);
   };
 
   const setShared = (paths: readonly string[], key: ScalarKeyField, next: string) => {
@@ -140,82 +180,70 @@ export function useTagDrafts({ api, tracks, onWritten }: UseTagDraftsOptions): T
       }
       return copy;
     });
-    setOutcome(null);
+    setSaved(null);
   };
 
   const save = React.useCallback(async () => {
     if (savingRef.current) return;
-    const invalid = Object.entries(drafts)
-      .filter(([path]) => byPath.has(path))
-      .map(([, draft]) => invalidNumberField(draft))
-      .filter((key): key is KeyField => key !== null);
-    if (invalid.length > 0) {
-      setOutcome({ state: "failed", count: invalid.length, reason: `${FIELD_LABEL[invalid[0]]} must be a whole number.` });
-      return;
-    }
-    const updates = Object.entries(drafts)
-      .filter(([path]) => byPath.has(path))
-      .map(([path, draft]) => ({ path, fields: keyFieldPatch(draft, byPath.get(path)!) }));
-    if (updates.length === 0) return;
+    const entries = Object.entries(drafts);
+    if (entries.length === 0) return;
     savingRef.current = true;
     setSaving(true);
-    setOutcome(null);
+    setSaved(null);
+    const failures = new Map<string, string>();
+    let written: string[] = [];
     try {
-      const response = await api.writeTracks(updates);
-      const failed = new Map(response.failures.map((failure) => [failure.path, failure.error]));
-      const first = response.failures[0];
-      onWritten(response.tracks);
-      setDrafts((current) => {
-        const copy = { ...current };
-        for (const update of updates) if (!failed.has(update.path)) delete copy[update.path];
-        return copy;
-      });
-      setResults((current) => ({
-        ...current,
-        ...Object.fromEntries(
-          updates.map(({ path }) => [
-            path,
-            failed.has(path)
-              ? { state: "failed", reason: failed.get(path) ?? "Unknown error" }
-              : { state: "saved" },
-          ]),
-        ),
+      // The server refuses a whole batch when one path does not resolve. The open
+      // folder was just read, so only files outside it are checked.
+      await Promise.all(entries.map(async ([path]) => {
+        if (!byPath.has(path) && !(await api.checkFileExists(path))) failures.set(path, FILE_GONE);
       }));
-      setOutcome(
-        failed.size > 0
-          ? { state: "failed", count: failed.size, reason: `${fileNameOf(first.path)}: ${first.error}` }
-          : { state: "saved", count: updates.length },
-      );
+      const updates: Array<{ path: string; fields: Record<string, unknown> }> = [];
+      for (const [path, draft] of entries) {
+        if (failures.has(path)) continue;
+        const invalid = invalidNumberField(draft.fields);
+        if (invalid) failures.set(path, `${FIELD_LABEL[invalid]} must be a whole number.`);
+        else updates.push({ path, fields: keyFieldPatch(draft.fields, draft.base) });
+      }
+      if (updates.length > 0) {
+        const response = await api.writeTracks(updates);
+        for (const failure of response.failures) failures.set(failure.path, failure.error);
+        written = updates.map((update) => update.path).filter((path) => !failures.has(path));
+        onWritten(response.tracks);
+      }
     } catch (error) {
-      const reason = reasonOf(error);
-      setResults((current) => ({
-        ...current,
-        ...Object.fromEntries(updates.map(({ path }) => [path, { state: "failed", reason }])),
-      }));
-      setOutcome({ state: "failed", count: updates.length, reason });
+      for (const [path] of entries) if (!failures.has(path)) failures.set(path, reasonOf(error));
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
+    setDrafts((current) => {
+      let next = current;
+      for (const [path] of entries) {
+        const draft = next[path];
+        if (!draft) continue;
+        const failure = failures.get(path);
+        next = withDraft(next, path, failure === undefined ? null : { ...draft, failure });
+      }
+      return next;
+    });
+    setSaved(written.length > 0 ? written : null);
   }, [api, drafts, byPath, onWritten]);
 
-  const cancel = () => {
-    setResults((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(([path, result]) => !(drafts[path] && result.state === "failed")),
-      ),
-    );
-    setDrafts({});
-    setOutcome(null);
+  const discard = (paths: readonly string[]) => {
+    setDrafts((current) => paths.reduce((next, path) => withDraft(next, path, null), current));
+    setSaved(null);
   };
 
-  const noteSaved = (paths: readonly string[]) => {
-    setResults((current) => ({
-      ...current,
-      ...Object.fromEntries(paths.map((path) => [path, { state: "saved" } as const])),
-    }));
-    setOutcome({ state: "saved", count: paths.length });
+  const move = (renamed: ReadonlyMap<string, string>) => {
+    setDrafts((current) => Object.fromEntries(Object.entries(current).map(([path, draft]) => {
+      const to = renamed.get(path);
+      return to ? [to, { ...draft, base: { ...draft.base, path: to } }] : [path, draft];
+    })));
+    setSaved(null);
   };
 
-  return { drafts, value, setField, setShared, updateList, save, cancel, noteSaved, saving, outcome, results };
+  const noteSaved = (paths: readonly string[]) => setSaved(paths.length > 0 ? paths : null);
+
+  return { drafts, saved, value, setField, setShared, updateList, save, discard, move, noteSaved, saving };
 }

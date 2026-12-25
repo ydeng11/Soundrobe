@@ -492,6 +492,34 @@ describe("Convert", () => {
     expect(api.writeTracks).not.toHaveBeenCalled();
   });
 
+  it("keeps a file's unsaved edit when the rename gives it a new name", async () => {
+    // The draft is filed under the old name; losing it on rename would be silent.
+    const tracks = albumTracks();
+    const api = fakeApi({ tracks });
+    api.renameTrack.mockImplementation((async (from: string, to: string) => {
+      const index = tracks.findIndex((item) => item.path === from);
+      tracks[index] = { ...tracks[index], path: to };
+      return tracks[index];
+    }) as unknown as () => Promise<TrackData>);
+    api.readDirectory.mockImplementation(async (path: string) => ({
+      path, name: path.split("/").pop() ?? path, subdirs: [], audioCount: tracks.length,
+      tracks: path === ALBUM ? [...tracks] : [],
+    }) as DirectoryData);
+    renderWorkspace(api, [{ path: ALBUM, status: "needs_review" }]);
+    await openAlbum(api);
+    fireEvent.click(within(screen.getAllByTestId("workspace-row")[0]).getByRole("button"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Typed, not saved" } });
+
+    fireEvent.click(screen.getByTestId("tools-convert"));
+    fireEvent.click(await screen.findByTestId("convert-direction-tags-to-filename"));
+    fireEvent.click(await screen.findByTestId("convert-preset-Artist - Title filename"));
+    fireEvent.click(screen.getByTestId("convert-apply"));
+
+    const renamed = await screen.findByRole("button", { name: "Artist Alpha - Opening Track.flac" });
+    fireEvent.click(renamed);
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Typed, not saved");
+  });
+
   it("refuses to overwrite a file the target name already belongs to", async () => {
     // Renaming onto an existing track would destroy it, and no undo restores it.
     const api = fakeApi();

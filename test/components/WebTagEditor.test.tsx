@@ -38,7 +38,12 @@ function Harness({
   ...props
 }: { selection: TrackData[]; writeTracks: Window["api"]["writeTracks"] } & Partial<TagEditorProps>) {
   const all = [A, B, ...selection.filter((item) => item.path !== A.path && item.path !== B.path)];
-  const drafts = useTagDrafts({ api: { writeTracks }, tracks: all, onWritten: () => undefined });
+  const drafts = useTagDrafts({
+    api: { writeTracks, checkFileExists: async () => true },
+    tracks: all,
+    viewKey: selection.map((item) => item.path).join("\n"),
+    onWritten: () => undefined,
+  });
   return <TagEditor tracks={selection} suggestionTracks={all} drafts={drafts} onMoreTags={vi.fn()} {...props} />;
 }
 

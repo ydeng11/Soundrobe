@@ -39,7 +39,8 @@ export interface ConvertToolProps {
   /** How many of those came from an explicit selection. */
   selectedCount: number;
   api: Window["api"];
-  onApplied: () => Promise<void> | void;
+  /** `renamed` maps old path to new path for the files a rename run moved. */
+  onApplied: (renamed?: ReadonlyMap<string, string>) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -310,6 +311,7 @@ export function ConvertTool({
       let converted = 0;
 
       if (renaming) {
+        const renamed = new Map<string, string>();
         for (const { track, output: newFilename } of conversions) {
           const filename = fileNameOf(track.path);
           if (!newFilename || newFilename === filename) {
@@ -326,6 +328,7 @@ export function ConvertTool({
           }
           try {
             await api.renameTrack(track.path, nextPath);
+            renamed.set(track.path, nextPath);
             converted += 1;
           } catch (reason) {
             problems.push(
@@ -333,7 +336,7 @@ export function ConvertTool({
             );
           }
         }
-        await onApplied();
+        await onApplied(renamed);
         return { message: `Renamed ${converted} of ${tracks.length} files.`, failures: problems };
       }
 

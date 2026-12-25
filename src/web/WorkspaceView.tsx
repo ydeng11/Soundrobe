@@ -17,7 +17,7 @@ import {
 import { DirectoryTree } from "./DirectoryTree";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
-import { confirmTrash, isWithin, trackSubject } from "./trash";
+import { confirmTrash, isWithin, trackSubject, unsavedNote } from "./trash";
 import { TrackTools } from "./TrackTools";
 import { TrackWorkbench } from "./TrackWorkbench";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
@@ -232,7 +232,7 @@ export function WorkspaceView({
   /**
    * Loads the artists of a library and each artist's albums. Reads no tags.
    * `keepOpen` leaves the open folder in place for a caller that re-reads it,
-   * since closing it would discard its unsaved edits.
+   * since closing it would lose the reader's place and selection.
    */
   const loadTree = React.useCallback(
     async (rootPath: string, keepOpen = false) => {
@@ -389,7 +389,9 @@ export function WorkspaceView({
    * stays open unless it was deleted or sat inside what was deleted.
    */
   const trashItems = async (paths: string[], subject: string, removedFolder?: string) => {
-    if (!root || !confirmTrash(subject)) return;
+    if (!root) return;
+    const unsaved = Object.keys(drafts.drafts).filter((path) => paths.some((target) => isWithin(path, target)));
+    if (!confirmTrash(subject, unsavedNote(unsaved.length, !removedFolder && paths.length === 1))) return;
     setError(null);
     setNotice(null);
     try {
@@ -398,6 +400,7 @@ export function WorkspaceView({
       setError(reason instanceof Error ? reason.message : String(reason));
       return;
     }
+    drafts.discard(unsaved);
     setNotice(`Moved ${subject} to the library trash.`);
     if (removedFolder) {
       const keep = directory && !isWithin(directory.path, removedFolder) ? directory.path : null;
@@ -427,7 +430,12 @@ export function WorkspaceView({
       current ? { ...current, tracks: current.tracks.map((track) => written.get(track.path) ?? track) } : current,
     );
   }, []);
-  const drafts = useTagDrafts({ api, tracks: directoryTracks, onWritten: mergeWritten });
+  const drafts = useTagDrafts({
+    api,
+    tracks: directoryTracks,
+    viewKey: `${directory?.path ?? ""}\n${selectedPaths.join("\n")}`,
+    onWritten: mergeWritten,
+  });
   const albumArtist = commonTrackValue(
     directoryTracks,
     (track) =>
@@ -471,7 +479,7 @@ export function WorkspaceView({
   const attentionPaths = new Set<string>();
   for (const track of directoryTracks) {
     const missing = REQUIRED_FIELDS.some((key) => isBlank(readKeyField(track, key)));
-    if (drafts.results[track.path]?.state === "failed" || missing || reviewsByTrack.has(track.path)) {
+    if (drafts.drafts[track.path]?.failure || missing || reviewsByTrack.has(track.path)) {
       attentionPaths.add(track.path);
     }
   }
@@ -775,7 +783,8 @@ export function WorkspaceView({
                 selectedPaths={selectedPaths}
                 searchRequest={searchRequest}
                 api={api}
-                onApplied={async () => {
+                onApplied={async (renamed) => {
+                  if (renamed) drafts.move(renamed);
                   if (directory) await loadDirectory(directory.path);
                   await refreshReviewPaths();
                 }}

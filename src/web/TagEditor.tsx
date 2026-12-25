@@ -282,9 +282,10 @@ export function TagEditor({
   const single = tracks.length === 1 ? tracks[0] : null;
   const multi = tracks.length > 1 ? tracks : [];
   const editing = tracks.map((track) => track.path);
-  const { saving, outcome } = drafts;
+  const { saving, saved } = drafts;
   const draftPaths = Object.keys(drafts.drafts);
   const dirty = draftPaths.length > 0;
+  const failedPaths = draftPaths.filter((path) => drafts.drafts[path].failure);
   const stepSelect = React.useRef<KeyField | null>(null);
   // Cmd/Ctrl+S saves after the render that commits a value still being typed.
   const [saveRequested, setSaveRequested] = React.useState(false);
@@ -337,7 +338,7 @@ export function TagEditor({
       onStep(event.key === "ArrowDown" ? 1 : -1);
     } else if (event.key === "Escape") {
       event.preventDefault();
-      const touched = tracks.filter((track) => drafts.drafts[track.path]?.[key] !== undefined);
+      const touched = tracks.filter((track) => drafts.drafts[track.path]?.fields[key] !== undefined);
       // An enclosing drawer closes on Escape; undoing a field or leaving for the table is not that.
       if (touched.length > 0) {
         event.stopPropagation();
@@ -364,7 +365,7 @@ export function TagEditor({
     }).filter((value) => value && !everywhere.has(value)))].sort().slice(0, 40);
   };
 
-  const isTouched = (key: KeyField) => tracks.some((track) => drafts.drafts[track.path]?.[key] !== undefined);
+  const isTouched = (key: KeyField) => tracks.some((track) => drafts.drafts[track.path]?.fields[key] !== undefined);
 
   /** One reasoning per album under review among the selection, for this tag. */
   const reviewNotesOf = (key: KeyField) => [...new Set(tracks.flatMap((track) => {
@@ -456,7 +457,7 @@ export function TagEditor({
         <div className="sr-tags__control">
           <input
             id={id}
-            className={`sr-tags__input sr-tags__input--num${drafts.drafts[single!.path]?.[key] !== undefined ? " is-draft" : ""}`}
+            className={`sr-tags__input sr-tags__input--num${drafts.drafts[single!.path]?.fields[key] !== undefined ? " is-draft" : ""}`}
             data-field={key}
             value={drafts.value(single!.path, key)}
             inputMode="numeric"
@@ -474,15 +475,15 @@ export function TagEditor({
 
   const draftsHere = editing.filter((path) => drafts.drafts[path]);
   const draftsElsewhere = draftPaths.filter((path) => !editing.includes(path));
-  const changedHere = [...new Set(draftsHere.flatMap((path) => Object.keys(drafts.drafts[path]) as KeyField[]))];
+  const changedHere = [...new Set(draftsHere.flatMap((path) => Object.keys(drafts.drafts[path].fields) as KeyField[]))];
   let message: React.ReactNode;
   let tone: "idle" | "dirty" | "saving" | "saved" | "failed" | "warning" = "idle";
   if (saving) {
     tone = "saving";
     message = `Saving ${plural(draftPaths.length, "file")}…`;
-  } else if (outcome?.state === "failed") {
+  } else if (failedPaths.length > 0) {
     tone = "failed";
-    message = `Could not save ${plural(outcome.count, "file")}. ${outcome.reason} Your changes are kept.`;
+    message = `Could not save ${plural(failedPaths.length, "file")}. ${fileNameOf(failedPaths[0])}: ${drafts.drafts[failedPaths[0]].failure} Your changes are kept.`;
   } else if (dirty) {
     tone = "dirty";
     const parts = [
@@ -492,9 +493,9 @@ export function TagEditor({
         : []),
     ];
     message = <>{parts.join(" ")}. <kbd>{SAVE_KEY}</kbd> saves.</>;
-  } else if (outcome?.state === "saved") {
+  } else if (saved) {
     tone = "saved";
-    message = outcome.count === 1 ? "Tags saved to file" : `Tags saved to ${outcome.count} files`;
+    message = saved.length === 1 ? "Tags saved to file" : `Tags saved to ${saved.length} files`;
   } else if (single) {
     const missing = REQUIRED_FIELDS.filter((key) => isBlank(drafts.value(single.path, key))).map(
       (key) => REQUIRED_NAME[key] ?? key,
@@ -510,7 +511,7 @@ export function TagEditor({
   }
 
   const saveLabel = saving ? "Saving…"
-    : outcome?.state === "failed" && dirty ? "Retry save"
+    : failedPaths.length > 0 ? "Retry save"
     : draftPaths.length > 1 ? `Save ${draftPaths.length} files`
     : multi.length > 0 && !dirty ? `Save to ${multi.length}`
     : "Save";
@@ -585,7 +586,9 @@ export function TagEditor({
         )}
         <p className="sr-tags__msg" role={tone === "failed" ? "alert" : "status"} aria-live="polite">{message}</p>
         <div className="sr-tags__actions">
-          <button type="button" className="sr-btn" disabled={!dirty || saving} onClick={drafts.cancel}>Cancel</button>
+          <button type="button" className="sr-btn" disabled={draftsHere.length === 0 || saving} onClick={() => drafts.discard(editing)}>
+            Cancel
+          </button>
           <button
             type="button"
             className="sr-btn sr-btn--primary"

@@ -62,6 +62,7 @@ function folderApi(
     listDirectory: vi.fn(async (path: string) => entries(path)),
     readDirectory: vi.fn(async (path: string) => directory(path, entries(path), tracks[path] ?? [])),
     getCoverDataUrl: vi.fn().mockResolvedValue(null),
+    checkFileExists: vi.fn().mockResolvedValue(true),
     ...overrides,
   };
 }
@@ -489,6 +490,8 @@ describe("WorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "02.mp3" }));
     fireEvent.click(screen.getByRole("button", { name: "01.mp3" }));
     expect(screen.getByLabelText("Genre: Jazz")).toBeTruthy();
+    // The file that failed waits on a person beside the one that lacks a genre.
+    expect(screen.getByRole("button", { name: "Needs attention (2)" })).toBeTruthy();
     fireEvent.click(within(inspector).getByRole("button", { name: "Retry save" }));
 
     expect(await within(inspector).findByText("Tags saved to file")).toBeTruthy();
@@ -869,5 +872,96 @@ describe("WorkspaceView review reasons", () => {
     await waitFor(() => expect(screen.queryByTestId("album-review")).toBeNull());
     expect(markReviewed).toHaveBeenCalledWith(ALBUM);
     expect(screen.getByRole("button", { name: "Needs attention (0)" })).toBeTruthy();
+  });
+});
+
+describe("WorkspaceView unsaved edits outlive the folder they were typed in", () => {
+  const NEW = `${ARTIST}/New Folder`;
+  const OK = `${ARTIST}/1997 OK Computer`;
+  const ARCHIVE = { id: "archive", name: "Archive", path: "/music/Archive" };
+
+  /** Two titles typed in New Folder, the job that used to vanish on leaving it. */
+  async function draftTwoTitles() {
+    const tracks = [makeTrack(`${NEW}/n1.mp3`, "One"), makeTrack(`${NEW}/n2.mp3`, "Two")];
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["New Folder", "1997 OK Computer"], [ARCHIVE.path]: ["Old Artist"] },
+      { [NEW]: tracks, [OK]: [makeTrack(`${OK}/a1.mp3`, "Airbag")] },
+      {
+        listLibraryRoots: vi.fn().mockResolvedValue([LIBRARY, ARCHIVE]),
+        writeTracks: vi.fn(async (updates: Array<{ path: string }>) => ({
+          tracks: updates.map((update) => tracks.find((item) => item.path === update.path)!),
+          failures: [],
+        })),
+      },
+    );
+    const props = { api: asApi(api), loadReleases: noReleases };
+    const view = render(<WorkspaceView {...props} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByRole("button", { name: "n1.mp3" });
+    await open("New Folder", "n1.mp3");
+    typeTitle("n1.mp3", "First typed");
+    typeTitle("n2.mp3", "Second typed");
+    return { api, view, props, tracks };
+  }
+
+  async function open(album: string, file: string) {
+    fireEvent.click(inTree(album));
+    await waitFor(() => expect(screen.getByRole("heading", { name: album, level: 1 })).toBeTruthy());
+    await screen.findByRole("button", { name: file });
+  }
+  const typeTitle = (file: string, title: string) => {
+    fireEvent.click(screen.getByRole("button", { name: file }));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: title } });
+  };
+  const titleOf = (file: string) => {
+    fireEvent.click(screen.getByRole("button", { name: file }));
+    return (screen.getByLabelText("Title") as HTMLInputElement).value;
+  };
+  const bothTyped = () => {
+    expect(titleOf("n1.mp3")).toBe("First typed");
+    expect(titleOf("n2.mp3")).toBe("Second typed");
+  };
+
+  it("has both titles on return from another album, and after a Refresh", async () => {
+    const { api } = await draftTwoTitles();
+    await open("1997 OK Computer", "a1.mp3");
+    await open("New Folder", "n1.mp3");
+    bothTyped();
+
+    const reads = api.readDirectory.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.readDirectory.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.queryByText(/Opening New Folder/)).toBeNull());
+    bothTyped();
+  });
+
+  it("has both titles after a library change and after Monitoring opens another album", async () => {
+    const { view, props } = await draftTwoTitles();
+    fireEvent.change(screen.getByLabelText("Library"), { target: { value: "1" } });
+    await within(treeOf()).findByRole("button", { name: "Old Artist" });
+    fireEvent.change(screen.getByLabelText("Library"), { target: { value: "0" } });
+    fireEvent.click(await within(treeOf()).findByRole("button", { name: "Artist", exact: true }));
+    await screen.findByRole("button", { name: "n1.mp3" });
+    await open("New Folder", "n1.mp3");
+    bothTyped();
+
+    view.rerender(<WorkspaceView {...props} openAlbumPath={OK} />);
+    await screen.findByRole("button", { name: "a1.mp3" });
+    view.rerender(<WorkspaceView {...props} openAlbumPath={NEW} />);
+    await screen.findByRole("button", { name: "n1.mp3" });
+    bothTyped();
+  });
+
+  it("saves them from another album, after checking the files are still there", async () => {
+    const { api, tracks } = await draftTwoTitles();
+    await open("1997 OK Computer", "a1.mp3");
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
+
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([
+      { path: tracks[0].path, fields: { title: "First typed" } },
+      { path: tracks[1].path, fields: { title: "Second typed" } },
+    ]));
+    expect(api.checkFileExists.mock.calls).toEqual([[tracks[0].path], [tracks[1].path]]);
   });
 });

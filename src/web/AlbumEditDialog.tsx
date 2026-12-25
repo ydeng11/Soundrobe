@@ -26,6 +26,7 @@ export interface AlbumEditDialogProps {
     | "listDirectory"
     | "getCoverDataUrl"
     | "writeTracks"
+    | "checkFileExists"
     | "readExtraTags"
     | "writeExtraTagsBatch"
   >;
@@ -83,10 +84,11 @@ export function AlbumEditDialog({ albumPath, api, onClose }: AlbumEditDialogProp
         : current,
     );
   }, []);
-  const drafts = useTagDrafts({ api, tracks, onWritten: mergeWritten });
+  const drafts = useTagDrafts({ api, tracks, viewKey: selected.join("\n"), onWritten: mergeWritten });
   // Escape and the close button both land here; the drafts die with the dialog.
   const requestClose = () => {
-    if (Object.keys(drafts.drafts).length > 0 && !window.confirm("Discard your changes to these tags?")) return;
+    const unsaved = Object.keys(drafts.drafts).length;
+    if (unsaved > 0 && !window.confirm(`Discard unsaved changes to ${unsaved} file${unsaved === 1 ? "" : "s"}?`)) return;
     onClose();
   };
 
