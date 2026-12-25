@@ -394,3 +394,28 @@ describe("browser workspace side editor contract", () => {
     );
   });
 });
+
+describe("browser workspace phone layout contract", () => {
+  const rules = web.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // Five columns for four tabs broke "Workspace" over two lines at 390px.
+  it("gives the four navigation tabs a column each", () => {
+    expect(declared(".sr-nav", "grid-template-columns")).toBe("repeat(4, minmax(0, 1fr))");
+  });
+
+  // In the closed flex column the search box shrank to 19px.
+  it("keeps the artist search box at the input height", () => {
+    expect(declared(".sr-folder-disclosure__content > .sr-input", "flex")).toBe("none");
+    expect(declared(".sr-input", "height")).toBe("var(--sr-input-h)");
+  });
+
+  it("hides keyboard hints for touch and for narrow screens", () => {
+    expect(rules).toMatch(/@media \(pointer: coarse\), \(max-width: 900px\)\s*\{\s*\.sr-keys\s*\{\s*display:\s*none/);
+  });
+
+  it("leaves the footer of an idle editor under the table instead of over its rows", () => {
+    expect(declared(".sr-work > .sr-inspector.is-idle", "position")).toBe("static");
+    expect(declared(".sr-work > .sr-inspector.is-idle", "max-height")).toBe("none");
+    expect(declared(".sr-work > .sr-inspector.is-idle", "box-shadow")).toBe("none");
+  });
+});

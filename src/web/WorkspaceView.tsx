@@ -147,6 +147,9 @@ export function WorkspaceView({
   >(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = React.useState(folderBrowserStartsOpen);
+  const folderSummaryRef = React.useRef<HTMLElement>(null);
+  /** Bumped to ask the workbench to bring its first row into view. */
+  const [firstRowRequest, setFirstRowRequest] = React.useState(0);
   const [detailsVisible, setDetailsVisible] = React.useState(loadDetailsVisible);
   const [visibleColumns, setVisibleColumns] =
     React.useState<WebTableColumnKey[]>(loadVisibleColumns);
@@ -386,6 +389,23 @@ export function WorkspaceView({
     [],
   );
 
+  /**
+   * A folder picked in the tree. On a phone the list covers the tracks, so it closes and the
+   * first of them is brought into view; an artist with albums keeps it open to pick one.
+   */
+  const chooseFolder = async (path: string) => {
+    const hasAlbums = Boolean(
+      root && childrenByPath[root.path]?.some((artist) => artist.path === path) && childrenByPath[path]?.length,
+    );
+    const closes = !folderBrowserStartsOpen() && !hasAlbums;
+    if (closes) {
+      setFolderBrowserOpen(false);
+      folderSummaryRef.current?.focus();
+    }
+    if (path !== directory?.path && !(await loadDirectory(path))) return;
+    if (closes) setFirstRowRequest((request) => request + 1);
+  };
+
   /** Opens the folder of unsaved files, in its own library, and selects them. */
   const openDrafts = async (folder: string, paths: string[]) => {
     const index = roots.findIndex((entry) => isWithin(folder, entry.path));
@@ -599,7 +619,7 @@ export function WorkspaceView({
           open={folderBrowserOpen}
           onToggle={(event) => setFolderBrowserOpen(event.currentTarget.open)}
         >
-          <summary className="sr-folder-disclosure__summary">
+          <summary className="sr-folder-disclosure__summary" ref={folderSummaryRef}>
             <span>Artists</span>
             <span className="sr-folder-disclosure__current">
               {directory ? albumNameOf(directory.path) : null}
@@ -652,9 +672,7 @@ export function WorkspaceView({
               visiblePaths={matchingFolders}
               childrenByPath={childrenByPath}
               onToggle={matchingFolders ? undefined : handleToggle}
-              onNavigate={(path) => {
-                if (path !== directory?.path) void loadDirectory(path);
-              }}
+              onNavigate={(path) => void chooseFolder(path)}
               onOpenMenu={(entry, kind, x, y) => setTreeMenu({ path: entry.path, name: entry.name, kind, x, y })}
             />}
           </div>
@@ -854,6 +872,7 @@ export function WorkspaceView({
           menuExtras={findAlbumMetadata}
           onDeleteTracks={(paths, hidden) => void trashItems(paths, trackSubject(paths, fileNameOf), undefined, hidden)}
           editorVisible={detailsVisible}
+          firstRowRequest={firstRowRequest}
           empty={emptyState}
         />
 

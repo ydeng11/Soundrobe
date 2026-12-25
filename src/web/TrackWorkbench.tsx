@@ -62,6 +62,8 @@ export interface TrackWorkbenchProps {
   empty?: React.ReactNode;
   /** False hides the editor, leaving the table the whole width. */
   editorVisible?: boolean;
+  /** Bumped to bring the first row into view, after the caller opened a folder on a phone. */
+  firstRowRequest?: number;
   /** Where the library's folders begin, so the editor can name unsaved files by album. */
   library?: LibraryPlaces;
   /** Opens a folder with unsaved files and selects them. */
@@ -84,6 +86,7 @@ export function TrackWorkbench({
   onDeleteTracks,
   empty,
   editorVisible = true,
+  firstRowRequest = 0,
   library,
   onOpenDrafts,
 }: TrackWorkbenchProps) {
@@ -148,6 +151,10 @@ export function TrackWorkbench({
     element?.focus();
   });
 
+  React.useLayoutEffect(() => {
+    if (firstRowRequest > 0) rowToReveal.current = displayedTracks[0]?.path ?? null;
+  }, [firstRowRequest]);
+
   // After the focus above, whose own scrolling knows nothing of the editor over the table.
   React.useLayoutEffect(() => {
     const path = rowToReveal.current;
@@ -161,6 +168,7 @@ export function TrackWorkbench({
   const showDrafts = async (paths: string[], folder: string | null) => {
     if (folder === null) onSelectionChange(paths);
     else await onOpenDrafts?.(folder, paths);
+    rowToReveal.current = paths[0];
     focusLater({ kind: "row", path: paths[0] });
   };
   // The pressed button goes away with the hidden rows, so focus moves to a row that stayed.
@@ -239,6 +247,9 @@ export function TrackWorkbench({
   }
 
   const nothingMatches = tracks.length > 0 && displayedTracks.length === 0 && filtersActive;
+  // On a phone an editor with nothing selected only covers rows, unless its footer has something to say.
+  const idle = narrow && editorTracks.length === 0;
+  const footerWaits = drafts.saved !== null || Object.keys(drafts.drafts).length > 0;
 
   return (
     <>
@@ -277,9 +288,9 @@ export function TrackWorkbench({
           )}
         </div>
         <aside
-          className="sr-pane sr-inspector"
+          className={`sr-pane sr-inspector${idle ? " is-idle" : ""}`}
           ref={inspectorRef}
-          hidden={!editorVisible}
+          hidden={!editorVisible || (idle && !footerWaits)}
           aria-label="Track editor"
         >
           <h2 className="sr-sr-only">Track editor</h2>

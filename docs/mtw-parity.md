@@ -1236,3 +1236,9 @@ Measured in Chromium with the default columns. The reference shares in `columns.
 | Side editor threshold | 1100px pane. With Kind of Blue the table was 103px high at 1366x768 and 55px at 1280x720 | 1100px, or 940px in a window at most 820px high. 753x352px at 1366x768 and 696x304px at 1280x720: all five rows | One row or none was visible on a small laptop |
 | Side editor width, compact | n/a | 29% of the pane, 274 to 384px: 307px at 1366, 284px at 1280. 384px as before at 1440 and 1920 | Keeps the key tag columns beside it |
 | Side editor footer | In flow under the fields, below the fold when they overflow | Sticky at the foot of the editor; 120px scroll padding (`--sr-editor-foot-h`), and a field focused by key scrolls clear of a taller footer (154px with drafts at 284px) | Save stays in reach without covering the field being typed in |
+| Phone, choosing an album | The artist list stayed open and the table started 881px down an 844px screen | The list closes; OK Computer's first row is at 559 to 612 | The choice was never seen |
+| Phone, selected row | Behind the editor after a tap or Next | Whole and above the editor after a tap, five Next and five Prev at 390x844, and for tracks 1, 4 and 6 at 768x1024 | A field cannot be typed for a row nobody can see |
+| Phone, nothing selected | An editor panel over the third row | No panel; with unsaved changes, only its footer, in flow under the table | It covered rows to ask for a selection |
+| Navigation at 390px | Five grid columns for four tabs; "Workspace" on two lines | Four columns of 85.5px, one line each | Same labels, no broken word |
+| Artist search box at 390px | 19px high | 32px (`--sr-input-h`) | The flex column shrank it |
+| Keyboard hints | Shown everywhere | Hidden for coarse pointers and at 900px and below | A phone has no Shift or ⌘S |

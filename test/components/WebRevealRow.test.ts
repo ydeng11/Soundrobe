@@ -64,9 +64,10 @@ describe("revealRow", () => {
     expect(page.scrollTop).toBe(0);
   });
 
-  it("looks again, because an editor stuck to the screen moves up as the page scrolls", () => {
-    // The editor waits below its place until the page has scrolled, then sticks at 300.
-    const { page, aside, rows } = screen((scroll) => box(scroll > 0 ? 300 : 360, 300));
+  it("aims above where an editor stuck to the screen will come to rest, not where it starts", () => {
+    // Just shown, the editor starts far down and rises with every scroll until it sticks at 300.
+    const { page, aside, rows } = screen((scroll) => box(Math.max(300, 700 - scroll), 300));
+    aside.style.position = "sticky";
     revealRow(rows[2], aside);
     // Row 3 spans 339 to 392 and has to end at 300.
     expect(page.scrollTop).toBe(92);

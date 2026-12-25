@@ -611,7 +611,12 @@ export function TagEditor({
     message = `${notSaved} ${sentence(reason)} Your changes are kept.`;
   } else if (draftsHere.length > 0) {
     kind = "dirty";
-    message = <>Unsaved: {listWords(changedHere.map((key) => FIELD_LABEL[key]))}. <kbd>{SAVE_KEY}</kbd> saves.</>;
+    message = (
+      <>
+        Unsaved: {listWords(changedHere.map((key) => FIELD_LABEL[key]))}.
+        <span className="sr-keys"> <kbd>{SAVE_KEY}</kbd> saves.</span>
+      </>
+    );
   } else if (saved) {
     kind = "saved";
     const unselected = saved.filter((path) => !editing.includes(path)).length;
@@ -741,7 +746,8 @@ export function TagEditor({
         </>
       ) : (
         <p className="sr-tags__empty" data-testid="editor-empty">
-          Select a track to edit its tags. Shift-click or {IS_MAC ? "⌘" : "Ctrl"}-click to edit several at once.
+          Select a track to edit its tags.
+          <span className="sr-keys"> Shift-click or {IS_MAC ? "⌘" : "Ctrl"}-click to edit several at once.</span>
         </p>
       )}
       <footer className="sr-tags__foot" ref={footRef}>

@@ -1506,3 +1506,129 @@ describe("WorkspaceView keeps the row being edited in view", () => {
     expect(wrap().scrollTop).toBe(0);
   });
 });
+
+describe("WorkspaceView on a phone", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const FIRST = `${ARTIST}/2001 First`;
+  const SECOND = `${ARTIST}/2005 Second`;
+  const SOLO = `${LIBRARY.path}/Solo`;
+  const list = () => screen.getByTestId("folder-disclosure") as HTMLDetailsElement;
+  const editor = () => document.querySelector<HTMLElement>(".sr-inspector")!;
+  const summary = () => list().querySelector("summary");
+
+  function openList() {
+    list().open = true;
+    fireEvent(list(), new Event("toggle"));
+  }
+
+  /** A 390px phone, inside a page that scrolls, with the artist list opened. */
+  async function onPhone() {
+    stubWindowSize(390, 844);
+    const tracks = {
+      [FIRST]: [makeTrack(`${FIRST}/01.mp3`, "One"), makeTrack(`${FIRST}/02.mp3`, "Two")],
+      [SECOND]: [makeTrack(`${SECOND}/01.mp3`, "Three")],
+      [SOLO]: [makeTrack(`${SOLO}/01.mp3`, "Alone")],
+    };
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist", "Solo"], [ARTIST]: ["2001 First", "2005 Second"] },
+      tracks,
+      {
+        writeTracks: vi.fn(async (updates: Array<{ path: string }>) => ({
+          tracks: updates.map((update) => Object.values(tracks).flat().find((track) => track.path === update.path)!),
+          failures: [],
+        })),
+      },
+    );
+    const page = document.body.appendChild(document.createElement("div"));
+    page.dataset.page = "";
+    page.style.overflowY = "auto";
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />, { container: page });
+    await screen.findByTestId("directory-tree");
+    openList();
+    return { api, page };
+  }
+
+  async function choose(folder: string, rows: number) {
+    fireEvent.click(inTree(folder));
+    await waitFor(() => expect(screen.queryAllByTestId("workspace-row")).toHaveLength(rows));
+  }
+
+  // The open list filled the screen, so the chosen album's tracks were never seen.
+  it("closes the artist list once an album is chosen, but not for an artist with albums", async () => {
+    await onPhone();
+    await choose("Artist", 3);
+    expect(list().open).toBe(true);
+    await choose("2001 First", 2);
+    expect(list().open).toBe(false);
+    expect(document.activeElement).toBe(summary());
+
+    openList();
+    await choose("Solo", 1);
+    expect(list().open).toBe(false);
+  });
+
+  it("brings the chosen album's first track onto the screen", async () => {
+    stubRowGeometry({ tableTop: 860, pageHeight: 844 });
+    const { page } = await onPhone();
+    await choose("Artist", 3);
+    expect(page.scrollTop).toBe(0);
+    await choose("2001 First", 2);
+    // The first row ends 946px down an 844px screen.
+    await waitFor(() => expect(page.scrollTop).toBe(102));
+  });
+
+  // An empty editor covered the third row to say "select a track".
+  it("shows no editor with nothing selected, and only its footer when edits wait", async () => {
+    await onPhone();
+    await choose("Artist", 3);
+    expect(editor().hidden).toBe(true);
+
+    fireEvent.click(screen.getByText("One"));
+    expect(editor().hidden).toBe(false);
+    expect(editor().classList.contains("is-idle")).toBe(false);
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Uno" } });
+
+    openList();
+    await choose("2005 Second", 1);
+    expect(editor().hidden).toBe(false);
+    expect(editor().classList.contains("is-idle")).toBe(true);
+    expect(within(editor()).getByRole("button", { name: "1 file in 2001 First" })).toBeTruthy();
+
+    // The confirmation of that Save is the footer's too, so the footer stays to give it.
+    fireEvent.click(within(editor()).getByRole("button", { name: "Save" }));
+    expect(await within(editor()).findByText("Tags saved to 01.mp3, which is not selected")).toBeTruthy();
+    expect(editor().hidden).toBe(false);
+  });
+
+  it("brings the row of an unsaved file above the editor when its footer count is pressed", async () => {
+    stubRowGeometry({ tableTop: 300, pageHeight: 844, editorTop: 350 });
+    const { page } = await onPhone();
+    await choose("Artist", 3);
+    await choose("2001 First", 2);
+    fireEvent.click(screen.getByText("One"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Uno" } });
+    openList();
+    await choose("2005 Second", 1);
+
+    page.scrollTop = 0;
+    fireEvent.click(within(editor()).getByRole("button", { name: "1 file in 2001 First" }));
+    // Its row ends 386px down, 36px behind an editor that starts at 350.
+    await waitFor(() => expect(page.scrollTop).toBe(36));
+  });
+
+  // A phone has no Shift key and no ⌘S, so those sentences are marked to be left out there.
+  it("sets the keyboard hints apart so that touch and narrow screens can drop them", async () => {
+    await onPhone();
+    await choose("Artist", 3);
+    const hints = () => [...editor().querySelectorAll(".sr-keys")].map((hint) => hint.textContent?.trim());
+    expect(hints()).toEqual([expect.stringMatching(/^Shift-click or .+-click to edit several at once\.$/)]);
+
+    fireEvent.click(screen.getByText("One"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Uno" } });
+    expect(hints()).toEqual([expect.stringMatching(/^(⌘S|Ctrl\+S) saves\.$/)]);
+  });
+});

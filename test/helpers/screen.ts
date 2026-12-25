@@ -18,13 +18,15 @@ const box = (top: number, height: number) =>
 
 /**
  * jsdom lays nothing out, so this gives the elements `revealRow` reads a place: a table of
- * 53px rows under a 33px header, `tableHeight` high at the top of a `pageHeight` page, and
- * the editor from `editorTop` down, or beside the table when that is null.
+ * 53px rows under a 33px header, `tableHeight` high and `tableTop` down a `pageHeight` page,
+ * and the editor from `editorTop` down, or beside the table when that is null.
  */
-export function stubRowGeometry({ tableHeight = 139, pageHeight = 600, editorTop = null as number | null } = {}): void {
+export function stubRowGeometry({
+  tableTop = 0, tableHeight = 139, pageHeight = 600, editorTop = null as number | null,
+} = {}): void {
   const scrolled = (element: Element, selector: string) => element.closest(selector)?.scrollTop ?? 0;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const pageTop = -scrolled(this, "[data-page]");
+    const pageTop = tableTop - scrolled(this, "[data-page]");
     if (this.matches("[data-page]")) return box(0, pageHeight);
     if (this.matches(".sr-table-wrap")) return box(pageTop, tableHeight);
     if (this.tagName === "THEAD") return box(pageTop, 33);

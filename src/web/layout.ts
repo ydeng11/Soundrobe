@@ -61,14 +61,20 @@ export function revealRow(row: HTMLElement, editor: HTMLElement | null): void {
   const table = wrap.getBoundingClientRect().top;
   scrollBetween(wrap, row, table + head, table + wrap.clientHeight);
   for (let scroller = wrap.parentElement; scroller; scroller = scroller.parentElement) {
-    if (!/auto|scroll/.test(getComputedStyle(scroller).overflowY)) continue;
-    // An editor stuck to the screen moves as the page scrolls under it, so look a second time.
-    for (let pass = 0; pass < 2; pass += 1) {
-      const outer = scroller.getBoundingClientRect();
-      // A hidden editor has no height, and one beside the table takes none from it.
-      const cover = editor?.getBoundingClientRect();
-      const under = cover && cover.height > 0 && cover.left < wrap.getBoundingClientRect().right;
-      scrollBetween(scroller, row, outer.top + head, under ? cover.top : outer.top + scroller.clientHeight);
+    const style = getComputedStyle(scroller);
+    if (!/auto|scroll/.test(style.overflowY)) continue;
+    const outer = scroller.getBoundingClientRect();
+    const end = outer.top + scroller.clientHeight;
+    let limit = end;
+    // A hidden editor has no height, and one beside the table takes none from it.
+    const cover = editor?.getBoundingClientRect();
+    if (editor && cover && cover.height > 0 && cover.left < wrap.getBoundingClientRect().right) {
+      // An editor stuck to the screen may only just have appeared below its place: it rises
+      // as the page scrolls, so aim above where it will come to rest.
+      limit = getComputedStyle(editor).position === "sticky"
+        ? Math.min(cover.top, end - (parseFloat(style.paddingBottom) || 0) - cover.height)
+        : cover.top;
     }
+    scrollBetween(scroller, row, outer.top + head, limit);
   }
 }

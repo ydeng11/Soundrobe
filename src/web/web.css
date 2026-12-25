@@ -2275,6 +2275,7 @@
   gap: var(--sr-header-inset);
 }
 .sr-folder-disclosure__content > .sr-field { flex: none; }
+.sr-folder-disclosure__content > .sr-input { flex: none; }
 .sr-folder-disclosure__content .sr-tree { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sr-pane--workspace .sr-table tbody tr,
 .sr-pane--workspace .sr-table tbody td,
@@ -2476,7 +2477,7 @@
     width: 100%;
     flex: 1 1 100%;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--sr-space-2);
     overflow: visible;
   }
@@ -2742,7 +2743,7 @@
   }
 }
 
-/* Five tabs share a phone-width row, so the labels step down once to stay whole words. */
+/* Four tabs share a phone-width row, so the labels step down once to stay whole words. */
 @media (max-width: 480px) {
   .sr-nav__item {
     font-size: var(--sr-fs-2xs);
@@ -3366,6 +3367,11 @@
   cursor: default;
 }
 
+/* Sentences about keys, for someone who has them. */
+@media (pointer: coarse), (max-width: 900px) {
+  .sr-keys { display: none; }
+}
+
 /* Row menu. */
 
 .sr-rowmenu {
@@ -3648,4 +3654,14 @@
     position: sticky;
     bottom: 0;
   }
+
+  /* With nothing selected, what is left is the footer of unsaved changes: under the table,
+     over none of its rows. */
+  .sr-work > .sr-inspector.is-idle {
+    position: static;
+    max-height: none;
+    box-shadow: none;
+  }
+
+  .sr-tags__empty { display: none; }
 }
