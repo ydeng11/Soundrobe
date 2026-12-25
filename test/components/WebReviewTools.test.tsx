@@ -16,6 +16,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import type { MonitoredRelease } from "../../src/shared/web-adapter";
 import { WorkspaceView } from "../../src/web/WorkspaceView";
+import { rowNamed } from "../helpers/rows";
 
 afterEach(cleanup);
 
@@ -165,12 +166,12 @@ function renderWorkspace(
 }
 
 /** Load the album folder, which is where the tools act. */
-async function openAlbum(api: ReturnType<typeof fakeApi>) {
+async function openAlbum(api: ReturnType<typeof fakeApi>, rows = 3) {
   await screen.findByTestId("review-banner");
   fireEvent.click(screen.getByTestId("review-queue-summary"));
   fireEvent.click(screen.getByTestId(`review-open-${ALBUM}`));
   await waitFor(() => expect(api.readDirectory).toHaveBeenCalledWith(ALBUM));
-  await waitFor(() => expect(screen.getAllByTestId("workspace-row")).toHaveLength(3));
+  await waitFor(() => expect(screen.getAllByTestId("workspace-row")).toHaveLength(rows));
 }
 
 describe("albums the service left needing review", () => {
@@ -492,6 +493,34 @@ describe("Convert", () => {
     expect(api.writeTracks).not.toHaveBeenCalled();
   });
 
+  it("keeps a file's unsaved edit when the rename gives it a new name", async () => {
+    // The draft is filed under the old name; losing it on rename would be silent.
+    const tracks = albumTracks();
+    const api = fakeApi({ tracks });
+    api.renameTrack.mockImplementation((async (from: string, to: string) => {
+      const index = tracks.findIndex((item) => item.path === from);
+      tracks[index] = { ...tracks[index], path: to };
+      return tracks[index];
+    }) as unknown as () => Promise<TrackData>);
+    api.readDirectory.mockImplementation(async (path: string) => ({
+      path, name: path.split("/").pop() ?? path, subdirs: [], audioCount: tracks.length,
+      tracks: path === ALBUM ? [...tracks] : [],
+    }) as DirectoryData);
+    renderWorkspace(api, [{ path: ALBUM, status: "needs_review" }]);
+    await openAlbum(api);
+    fireEvent.click(within(screen.getAllByTestId("workspace-row")[0]).getByRole("button"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Typed, not saved" } });
+
+    fireEvent.click(screen.getByTestId("tools-convert"));
+    fireEvent.click(await screen.findByTestId("convert-direction-tags-to-filename"));
+    fireEvent.click(await screen.findByTestId("convert-preset-Artist - Title filename"));
+    fireEvent.click(screen.getByTestId("convert-apply"));
+
+    const renamed = await screen.findByRole("button", { name: rowNamed("Artist Alpha - Opening Track.flac") });
+    fireEvent.click(renamed);
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Typed, not saved");
+  });
+
   it("refuses to overwrite a file the target name already belongs to", async () => {
     // Renaming onto an existing track would destroy it, and no undo restores it.
     const api = fakeApi();
@@ -536,6 +565,170 @@ describe("Convert", () => {
 
     expect((await screen.findByTestId("convert-apply")).textContent).toBe("Convert");
     expect(screen.getByTestId("convert-drawer").textContent).toContain("1 selected track(s)");
+  });
+});
+
+describe("the pattern Convert starts on", () => {
+  // There is no undo, so the untouched default must not damage a title: on `01 - So What`
+  // the first preset in the shared list would write "- So What".
+  const SEVEN = ["01 - So What", "02 - Freddie Freeloader", "03 - Blue in Green", "04 - All Blues", "05 - Flamenco Sketches", "06 - On Green Dolphin Street"];
+
+  /** Opens Convert on an album of files with these names, untitled and unnumbered unless `tags` says otherwise. */
+  async function openConvert(names: string[], tags: Array<Partial<TrackData>> = []) {
+    const api = fakeApi({
+      tracks: names.map((name, index) =>
+        track({ path: `${ALBUM}/${name}.flac`, title: null, trackNumber: null, ...tags[index] })),
+    });
+    renderWorkspace(api, [{ path: ALBUM, status: "needs_review" }]);
+    await openAlbum(api, names.length);
+    fireEvent.click(screen.getByTestId("tools-convert"));
+    await screen.findByTestId("convert-drawer");
+    return api;
+  }
+
+  const preset = () =>
+    within(screen.getByTestId("convert-presets")).getByRole("button", { pressed: true }).textContent;
+  const preview = () => screen.getByTestId("convert-preview").textContent;
+  const applyButton = () => screen.getByTestId("convert-apply") as HTMLButtonElement;
+  const counts = () =>
+    within(screen.getByTestId("convert-drawer")).queryAllByRole("status").map((line) => line.textContent);
+  const pattern = () => screen.getByTestId("convert-pattern") as HTMLInputElement;
+  const pick = (testId: string) => fireEvent.click(screen.getByTestId(testId));
+  const written = (api: ReturnType<typeof fakeApi>) =>
+    api.writeTracks.mock.calls[0][0] as unknown as Array<{ path: string; fields: Record<string, unknown> }>;
+
+  it("reads `01 - Title` names without keeping the dash in the title", async () => {
+    const api = await openConvert(["01 - So What", "02 - Freddie Freeloader"]);
+    expect(preset()).toBe("Track - Title");
+    expect(preview()).toContain("Title=So What");
+    expect(applyButton().textContent).toBe("Convert (2 tracks)");
+    expect(counts()).toEqual([]);
+
+    fireEvent.click(applyButton());
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
+    expect(written(api)[0].fields).toEqual({ title: "So What", trackNumber: 1 });
+  });
+
+  it("reads `01 Title` names on Track Title", async () => {
+    await openConvert(["01 Airbag", "02 Paranoid Android"]);
+    expect(preset()).toBe("Track Title");
+    expect(preview()).toContain("Title=Airbag");
+  });
+
+  it("reads `Artist - Title` names as artist and title", async () => {
+    await openConvert(["Miles Davis - So What", "Miles Davis - Blue in Green"]);
+    expect(preset()).toBe("Artist - Title");
+  });
+
+  it("does not take the artist from the name when keeping a longer title fits as well", async () => {
+    // Overwriting the artist tag is the worse mistake of the two.
+    await openConvert(["01 - Symphony - I. Allegro", "02 - Symphony - II. Andante"]);
+    expect(preset()).toBe("Track - Title");
+  });
+
+  it("goes by most of the files, not the first, and says which will be left alone", async () => {
+    const api = await openConvert(["Bonus", ...SEVEN]);
+    expect(preset()).toBe("Track - Title");
+    expect(preview()).toContain("Title=So What");
+    expect(counts()).toEqual(["1 of 7 file names does not fit this pattern. That file will not be changed."]);
+    expect(applyButton().textContent).toBe("Convert (6 tracks)");
+
+    fireEvent.click(applyButton());
+    const failures = await screen.findByTestId("convert-drawer-failures");
+    expect(failures.textContent).toContain("Bonus.flac: No match");
+    expect(written(api).map((update) => update.path)).toEqual(SEVEN.map((name) => `${ALBUM}/${name}.flac`));
+  });
+
+  it("starts on Track - Title and refuses to run when no preset fits any file", async () => {
+    await openConvert(["Intro", "Outro"]);
+    expect(preset()).toBe("Track - Title");
+    expect(counts()).toEqual(["None of the 2 file names fit this pattern. Choose another preset or type a pattern."]);
+    expect(applyButton().disabled).toBe(true);
+  });
+
+  it("leaves a single file that does not fit to the preview's own error", async () => {
+    await openConvert(["Intro"]);
+    expect(screen.getByTestId("convert-preview-error")).toBeTruthy();
+    expect(counts()).toEqual([]);
+  });
+
+  it("warns how many values would start with a separator before anything is written", async () => {
+    const api = await openConvert(["01 - So What", "02 - Freddie Freeloader"]);
+    pick("convert-preset-Track Title");
+    expect(counts()).toEqual(["2 files would get a value that starts with a separator, such as “- So What” for Title."]);
+    // The person may want the dash, so it is stated rather than refused.
+    expect(applyButton().disabled).toBe(false);
+
+    fireEvent.change(pattern(), { target: { value: "%{track}% - %{title}%" } });
+    expect(counts()).toEqual([]);
+    fireEvent.change(pattern(), { target: { value: "%{track}% - So%{title}%" } });
+    expect(counts()).toEqual(["1 of 2 file names does not fit this pattern. That file will not be changed."]);
+    expect(api.writeTracks).not.toHaveBeenCalled();
+  });
+
+  it("counts a single file that would get a leading separator", async () => {
+    await openConvert(["01 _ So What"]);
+    pick("convert-preset-Track Title");
+    expect(counts()).toEqual(["1 file would get a value that starts with a separator, such as “_ So What” for Title."]);
+  });
+
+  it("names the source tag when titles do not fit", async () => {
+    await openConvert(["01", "02", "03"], [{ title: "Miles Davis - So What" }, { title: null }, { title: "Blue" }]);
+    pick("convert-direction-tag-to-tags");
+    expect(counts()).toEqual(["2 of 3 titles do not fit this pattern. Those files will not be changed."]);
+    expect(applyButton().textContent).toBe("Convert");
+  });
+
+  /** Runs the one preset that writes an album artist, on a file tagged like `tags`. */
+  async function convertAlbumArtist(tags: Partial<TrackData>) {
+    const api = await openConvert(["01"], [tags]);
+    pick("convert-direction-tag-to-tags");
+    pick("convert-preset-Artist has Album Artist - Artist");
+    fireEvent.click(applyButton());
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
+    return written(api)[0].fields;
+  }
+
+  it("writes a converted album artist into the list too, so both name the same people", async () => {
+    // Left out of the write, the old list stays in an MP3 or WAV file and the editor goes on showing it.
+    const fields = await convertAlbumArtist({
+      artist: "New Band - Singer", artists: ["New Band - Singer"], albumArtist: "Old", albumArtists: ["Old"],
+    });
+    expect(fields).toEqual({ albumArtist: "New Band", albumArtists: ["New Band"], artist: "Singer" });
+  });
+
+  it("leaves a list of album artists alone when the credit it reads is the one the file has", async () => {
+    // Nothing changes the album artist here, so two names must not become one.
+    const fields = await convertAlbumArtist({
+      artist: "A & B - Singer", artists: ["A & B - Singer"], albumArtist: "A & B", albumArtists: ["A", "B"],
+    });
+    expect(fields).toEqual({ albumArtist: "A & B", artist: "Singer" });
+  });
+
+  it("enables Convert when any file would change, not only the first", async () => {
+    await openConvert(["So What", "Blue in Green"], [{ title: "So What" }]);
+    fireEvent.change(pattern(), { target: { value: "%{title}%" } });
+    expect(screen.getByTestId("convert-preview-nochange")).toBeTruthy();
+    expect(applyButton().disabled).toBe(false);
+  });
+
+  it("never replaces a preset or a pattern the person chose", async () => {
+    const api = await openConvert(["01 - So What", "02 - Freddie Freeloader"]);
+    pick("convert-preset-Track Title");
+    pick("convert-direction-tags-to-filename");
+    fireEvent.change(pattern(), { target: { value: "%{title}%%{ext}%" } });
+    pick("convert-direction-filename-to-tags");
+    expect(preset()).toBe("Track Title");
+    pick("convert-direction-tags-to-filename");
+    expect(pattern().value).toBe("%{title}%%{ext}%");
+    pick("convert-direction-filename-to-tags");
+
+    // Converting reloads the album; the reload must not put the default back.
+    const reads = api.readDirectory.mock.calls.length;
+    fireEvent.click(applyButton());
+    await screen.findByTestId("convert-result");
+    await waitFor(() => expect(api.readDirectory.mock.calls.length).toBeGreaterThan(reads));
+    expect(preset()).toBe("Track Title");
   });
 });
 

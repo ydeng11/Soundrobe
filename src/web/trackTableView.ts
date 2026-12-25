@@ -117,6 +117,29 @@ export function arrangeTracks(
   );
 }
 
+/**
+ * One px width per column, in the order given. `#`, Time and dragged columns
+ * keep their width; the rest share the pane in the reference's proportions, and
+ * never fall below the reference widths (`available` 0 is a pane not yet measured).
+ */
+export function columnPixels(
+  columns: readonly { key: ResizableColumnKey; width: number }[],
+  widths: ColumnWidths,
+  available: number,
+): number[] {
+  const fixedOf = ({ key, width }: (typeof columns)[number]) =>
+    widths[key] ?? (key === "trackNumber" || key === "time" ? width : undefined);
+  let fixed = 0;
+  let shared = 0;
+  for (const column of columns) {
+    const own = fixedOf(column);
+    if (own === undefined) shared += column.width;
+    else fixed += own;
+  }
+  const spare = Math.max(available, fixed + shared) - fixed;
+  return columns.map((column) => fixedOf(column) ?? (spare * column.width) / shared);
+}
+
 /** Saved widths that are still usable; anything else falls back to the reference share. */
 export function parseColumnWidths(raw: string | null): ColumnWidths {
   if (!raw) return {};

@@ -1781,7 +1781,10 @@ describe("table column visibility", () => {
     expect(table.style.minWidth).toBe("970px");
   });
 
-  it("splits the table between the visible columns in the reference's proportions", () => {
+  it("splits the measured pane between the visible columns in the reference's proportions", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("sr-table-wrap") ? 508 : 0;
+    });
     const { container } = render(
       <TrackTable
         tracks={[track]}
@@ -1793,9 +1796,10 @@ describe("table column visibility", () => {
     const widths = [...container.querySelectorAll("colgroup col")].map(
       (col) => (col as HTMLTableColElement).style.width,
     );
-    // 80/254 and 174/254 of the table: the shares have to cover the whole table
-    // or the pane would show a gap no matter which columns are visible.
-    expect(widths).toEqual(["31.4961%", "68.5039%"]);
+    // 80/254 and 174/254 of a 508px pane: the columns have to cover the whole
+    // table or the pane would show a gap no matter which columns are visible.
+    expect(widths).toEqual(["160px", "348px"]);
+    vi.restoreAllMocks();
   });
 
   it("still renders every measured column by default", () => {

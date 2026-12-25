@@ -4,6 +4,58 @@ import { describe, expect, it } from "vitest";
 const tokens = readFileSync(new URL("../../src/web/tokens.css", import.meta.url), "utf8");
 const web = readFileSync(new URL("../../src/web/web.css", import.meta.url), "utf8");
 
+/** The value a property takes in the rules whose selector list names `selector`; the last one wins. */
+function declared(selector: string, property: string): string {
+  let value = "";
+  for (const [, selectors, body] of web.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selectors.split(/,(?![^(]*\))/).map((item) => item.trim()).includes(selector)) continue;
+    const match = body.match(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`));
+    if (match) value = match[1].trim();
+  }
+  expect(value, `${selector} declares ${property}`).not.toBe("");
+  return value;
+}
+
+/** A token or colour as gamma-encoded sRGB with its alpha, converted as a canvas paints it. */
+function rgba(colour: string): [number, number, number, number] {
+  const ref = colour.match(/^var\((--sr-[\w-]+)\)$/)?.[1];
+  if (ref) {
+    const next = tokens.match(new RegExp(`${ref}:\\s*([^;]+);`))?.[1]?.trim();
+    expect(next, `${ref} is defined`).toBeDefined();
+    return rgba(next!);
+  }
+  const parts = colour.match(/^oklch\(([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
+  expect(parts, `${colour} is an oklch colour`).not.toBeNull();
+  const [L, C, hue, alpha = 1] = parts!.slice(1).map((part) => (part === undefined ? undefined : Number(part))) as number[];
+  const a = C * Math.cos((hue * Math.PI) / 180);
+  const b = C * Math.sin((hue * Math.PI) / 180);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const encode = (linear: number) => {
+    const clipped = Math.min(1, Math.max(0, linear));
+    return clipped <= 0.0031308 ? 12.92 * clipped : 1.055 * clipped ** (1 / 2.4) - 0.055;
+  };
+  return [
+    encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+    alpha,
+  ];
+}
+
+/** WCAG contrast of text over fills stacked from the bottom; a `linear-gradient` of one colour is that colour. */
+function contrast(text: string, fills: readonly string[]): number {
+  const over = (top: number[], base: number[]) => base.map((channel, i) => top[i] * top[3] + channel * (1 - top[3]));
+  const ground = fills.reduce((base, fill) => over(rgba(fill), base), [1, 1, 1]);
+  const luminance = (rgb: number[]) => {
+    const [r, g, b] = rgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [high, low] = [luminance(over(rgba(text), ground)), luminance(ground)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
 describe("browser workspace state-token contract", () => {
   it("keeps state roles tied to the measured reference palette", () => {
     expect(tokens).toMatch(/--sr-surface-strong:\s*oklch\(0\.924169\s+0\.00108\s+197\.138\)/);
@@ -172,6 +224,75 @@ describe("browser workspace state-token contract", () => {
     expect(rule('.sr-rowmenu [role="menuitem"]:focus-visible')).toContain("var(--sr-focus-ring)");
   });
 
+  // The footer's counts and discard actions are buttons drawn as text, so only these
+  // states tell a pointer or keyboard user that they can be pressed.
+  it("gives the footer's text buttons a hover, a ring and a disabled state", () => {
+    const rule = (selector: string) =>
+      web.match(new RegExp(`(?:^|\\n)${selector.replace(/[.\[\]():-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
+    // --sr-primary-text is 4.49:1 on the failed footer, so these use the body colour and an underline.
+    expect(rule(".sr-textbtn")).toContain("color: var(--sr-text)");
+    expect(rule(".sr-textbtn")).toContain("text-decoration: underline");
+    expect(rule(".sr-textbtn:hover:not(:disabled)")).toContain("var(--sr-hover)");
+    expect(rule(".sr-textbtn:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-textbtn:disabled")).toContain("var(--sr-disabled-opacity)");
+  });
+
+  // The box tells a gap from a title that says "Missing"; its words must stay readable on
+  // every fill a row can take.
+  it("keeps the Missing mark readable on the plain, review, hover and selected rows", () => {
+    expect(declared(".sr-mark-missing", "color")).toBe("var(--sr-warning-text)");
+    expect(declared(".sr-mark-missing", "border")).toContain("currentColor");
+    const hover = ".sr-table--workspace tr:not(.is-selected):hover";
+    const selected = ".sr-table tr.is-selected";
+    expect(declared(`${hover} .sr-mark-missing`, "color")).toBe("var(--sr-text)");
+    expect(declared(`${selected} .sr-mark-missing`, "color")).toBe("var(--sr-selected-text)");
+
+    const plain = ["var(--sr-surface)"];
+    const review = [...plain, declared(".sr-table--workspace td.sr-cell--review", "background")];
+    expect(contrast(declared(".sr-mark-missing", "color"), plain)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-mark-missing", "color"), review)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${hover} .sr-mark-missing`, "color"), [declared(`${hover} td`, "background")]))
+      .toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${selected} .sr-mark-missing`, "color"), [declared(".sr-table tbody tr.is-selected td", "background")]))
+      .toBeGreaterThanOrEqual(4.5);
+    // The editor says it in words on its own surface.
+    expect(contrast(declared(".sr-tags__field-note", "color"), ["var(--sr-surface-soft)"])).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // Italic and a pencil say "typed" without colour; the colours still have to be readable
+  // wherever the row goes, and primary text is only 4.02:1 on the hover fill.
+  it("keeps the Unsaved word and the pending value readable on every row", () => {
+    const hover = ".sr-table--workspace tr:not(.is-selected):hover";
+    const selected = ".sr-table tr.is-selected";
+    const review = ["var(--sr-surface)", declared(".sr-table--workspace td.sr-cell--review", "background")];
+    const hoverFill = [declared(`${hover} td`, "background")];
+    const selectedFill = [declared(".sr-table tbody tr.is-selected td", "background")];
+
+    expect(contrast(declared(".sr-unsaved", "color"), ["var(--sr-surface)"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-unsaved", "color"), review)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${hover} .sr-unsaved`, "color"), hoverFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${selected} .sr-unsaved`, "color"), selectedFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-pending", "color"), ["var(--sr-surface)"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-pending", "color"), hoverFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${selected} .sr-pending`, "color"), selectedFill)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("marks a pending value by form, not colour alone", () => {
+    expect(declared(".sr-pending", "font-style")).toBe("italic");
+    expect(declared(".sr-pending::before", "clip-path")).toContain("polygon");
+    expect(declared(".sr-pending::before", "background")).toBe("currentColor");
+    expect(declared(".sr-mark-missing", "border")).toContain("solid");
+  });
+
+  // The title is what a collector reads, so it wraps rather than clips: two lines in a row
+  // that keeps its height, three in the editor's heading.
+  it("lets a long title wrap in the row and in the editor heading", () => {
+    expect(declared(".sr-table--workspace .sr-name--wrap strong", "-webkit-line-clamp")).toBe("2");
+    expect(declared(".sr-table--workspace .sr-name--wrap strong", "white-space")).toBe("normal");
+    expect(declared(".sr-tags__id h2", "-webkit-line-clamp")).toBe("3");
+    expect(declared(".sr-tags__id h2", "overflow-wrap")).toBe("anywhere");
+  });
+
   it("gives the table header's sort, filter and resize controls a hover, a ring and a disabled state", () => {
     const rule = (selector: string) =>
       web.match(new RegExp(`${selector.replace(/[.\[\]="(),:>\s*-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
@@ -245,5 +366,56 @@ describe("browser workspace state-token contract", () => {
       // The shadow alpha is one of the two tolerated literals.
       .replace(/box-shadow:[^;]*;/g, "");
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i);
+  });
+});
+
+describe("browser workspace side editor contract", () => {
+  const rules = web.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // Three tag columns have to stay readable beside the editor, so it takes a share, not its full width.
+  it("narrows the editor beside the table in the compact layout, between the inspector's widths", () => {
+    expect(declared(".sr-work--compact", "grid-template-columns")).toBe(
+      "minmax(0, 1fr) clamp(var(--sr-workspace-inspector-min-w), 29%, var(--sr-workspace-inspector-max-w))",
+    );
+  });
+
+  it("keeps Save in view beside the table and a focused field clear of it", () => {
+    expect(rules).not.toMatch(/\.sr-work--side \.sr-tags__foot\s*\{[^}]*position:\s*static/);
+    expect(declared(".sr-tags__foot", "position")).toBe("sticky");
+    expect(tokens).toMatch(/--sr-editor-foot-h:\s*120px/);
+    expect(declared(".sr-work--side > .sr-inspector", "scroll-padding-block-end")).toBe("var(--sr-editor-foot-h)");
+    expect(declared(".sr-work--compact .sr-tags__lines", "flex")).toBe("0 0 100%");
+  });
+
+  // A tall album header in a short window would otherwise squeeze the table to nothing.
+  it("lets a short desktop window scroll the pane and keeps three rows in the table", () => {
+    expect(rules).toMatch(
+      /@media \(min-width: 901px\) and \(max-height: 820px\)\s*\{\s*\.sr-pane--workspace\s*\{[^}]*overflow-y:\s*auto[^}]*\}\s*\.sr-work--compact\s*\{[^}]*min-height:\s*calc\(var\(--sr-head-h\) \+ 3 \* var\(--sr-album-row-h\) \+ var\(--sr-gutter\)\)/,
+    );
+  });
+});
+
+describe("browser workspace phone layout contract", () => {
+  const rules = web.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // Five columns for four tabs broke "Workspace" over two lines at 390px.
+  it("gives the four navigation tabs a column each", () => {
+    expect(declared(".sr-nav", "grid-template-columns")).toBe("repeat(4, minmax(0, 1fr))");
+  });
+
+  // In the closed flex column the search box shrank to 19px.
+  it("keeps the artist search box at the input height", () => {
+    expect(declared(".sr-folder-disclosure__content > .sr-input", "flex")).toBe("none");
+    expect(declared(".sr-input", "height")).toBe("var(--sr-input-h)");
+  });
+
+  it("hides keyboard hints for touch and for narrow screens", () => {
+    expect(rules).toMatch(/@media \(pointer: coarse\), \(max-width: 900px\)\s*\{\s*\.sr-keys\s*\{\s*display:\s*none/);
+  });
+
+  it("leaves the footer of an idle editor under the table instead of over its rows", () => {
+    expect(declared(".sr-work > .sr-inspector.is-idle", "position")).toBe("static");
+    expect(declared(".sr-work > .sr-inspector.is-idle", "max-height")).toBe("none");
+    expect(declared(".sr-work > .sr-inspector.is-idle", "box-shadow")).toBe("none");
   });
 });

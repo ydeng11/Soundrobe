@@ -26,6 +26,8 @@ export interface MoreTagsDialogProps {
   tracks: readonly TrackData[];
   /** Field to focus on open, e.g. "artists" from the editor's "+2 more" chip. */
   focusField?: string;
+  /** How many of the tracks a filter has taken off screen. */
+  hiddenCount?: number;
   onClose: () => void;
   /** Called with the tracks as written, including when only some files were written. */
   onWritten?: (updated: TrackData[]) => void;
@@ -33,7 +35,7 @@ export interface MoreTagsDialogProps {
   onApplied: (updated: TrackData[], fileCount: number) => void;
 }
 
-export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, onWritten, onApplied }: MoreTagsDialogProps) {
+export function MoreTagsDialog({ api, tracks: openedWith, focusField, hiddenCount = 0, onClose, onWritten, onApplied }: MoreTagsDialogProps) {
   // The dialog edits the tracks as they were when it opened; a parent re-render must not reset rows.
   const [tracks] = React.useState(openedWith);
   const dialogRef = React.useRef<HTMLDialogElement>(null);
@@ -235,7 +237,8 @@ export function MoreTagsDialog({ api, tracks: openedWith, focusField, onClose, o
         <header className="sr-more__head">
           <h2 id="sr-more-title">More tags</h2>
           <span className="sr-more__sub">
-            {count === 1 ? tracks[0].title || fileNameOf(tracks[0].path) : `${count} files selected`}
+            {count === 1 ? tracks[0].title || fileNameOf(tracks[0].path)
+              : `${count} files selected${hiddenCount > 0 ? `, ${hiddenCount} hidden by a filter` : ""}`}
           </span>
         </header>
 

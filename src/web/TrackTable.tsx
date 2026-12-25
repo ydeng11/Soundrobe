@@ -6,16 +6,27 @@
  * A click on any cell selects its row; the reference offers no checkbox
  * column, so additive selection uses Ctrl/Cmd-click and Shift-click (range).
  * The header sorts, filters and resizes columns; the parent owns that state.
+ * A cell with an unsaved edit shows what was typed and its row says Unsaved;
+ * the order of the rows stays the parent's, which reads the files.
  */
 
 import React from "react";
 import { formatDuration } from "./format";
 import type { TrackData } from "../shared/desktop-api";
 import type { TrackReview } from "./review";
-import type { KeyField } from "./tags";
+import { FIELD_LABEL, cellMark, listWords, type CellMark, type KeyField, type TagDraft } from "./tags";
+import type { FileDraft } from "./useTagDrafts";
 import { FitList, genreValues } from "./FitList";
 import { ColumnHeaderCell } from "./ColumnHeader";
-import type { ColumnFilters, ColumnWidths, ResizableColumnKey, WebTableSort, WebTableSortKey } from "./trackTableView";
+import { useWidth } from "./layout";
+import {
+  columnPixels,
+  type ColumnFilters,
+  type ColumnWidths,
+  type ResizableColumnKey,
+  type WebTableSort,
+  type WebTableSortKey,
+} from "./trackTableView";
 import {
   WEB_TABLE_COLUMNS,
   WORKSPACE_TRACK_NUMBER_COLUMN,
@@ -52,6 +63,8 @@ export interface TrackTableProps {
   visibleColumns?: readonly WebTableColumnKey[];
   /** Tracks in an album under review: the cells of the tags it concerns are highlighted and carry the reasoning. */
   reviews?: ReadonlyMap<string, TrackReview>;
+  /** Unsaved edits by file path, shown in place of the file's values until they are saved. */
+  drafts?: Readonly<Record<string, FileDraft>>;
   /** Adds the leading `#` and trailing Time columns the workspace table carries. */
   workspace?: boolean;
   /**
@@ -96,6 +109,7 @@ export function TrackTable({
   onSelectionChange,
   visibleColumns,
   reviews,
+  drafts,
   workspace,
   onOpenMenu,
   onEdit,
@@ -118,26 +132,16 @@ export function TrackTable({
     [visibleColumns],
   );
 
-  const widthOf = (key: ResizableColumnKey, reference: number) => widths[key] ?? reference;
-  const numberWidth = widthOf("trackNumber", WORKSPACE_TRACK_NUMBER_COLUMN.width);
-  const timeWidth = widthOf("time", WORKSPACE_TRACK_TIME_COLUMN.width);
-  const utilityWidth = workspace ? numberWidth + timeWidth : 0;
-  // Overridden columns are fixed; the rest share what is left in their reference proportions.
-  const overriddenWidth = columns.reduce((total, column) => total + (widths[column.key] ?? 0), 0);
-  const sharedReferenceWidth = columns.reduce(
-    (total, column) => total + (widths[column.key] === undefined ? column.width : 0),
-    0,
-  );
-  const minWidth = utilityWidth + overriddenWidth + sharedReferenceWidth;
-
-  const colWidth = (column: (typeof columns)[number]) => {
-    const own = widths[column.key];
-    if (own !== undefined) return `${own}px`;
-    const share = column.width / sharedReferenceWidth;
-    return utilityWidth + overriddenWidth > 0
-      ? `calc((100% - ${utilityWidth + overriddenWidth}px) * ${share})`
-      : `${(share * 100).toFixed(4)}%`;
-  };
+  const [paneWidth, paneRef] = useWidth();
+  const sized: { key: ResizableColumnKey; width: number }[] = workspace
+    ? [
+        { key: "trackNumber", width: WORKSPACE_TRACK_NUMBER_COLUMN.width },
+        ...columns,
+        { key: "time", width: WORKSPACE_TRACK_TIME_COLUMN.width },
+      ]
+    : [...columns];
+  const minWidth = sized.reduce((total, column) => total + (widths[column.key] ?? column.width), 0);
+  const pixels = columnPixels(sized, widths, paneWidth);
 
   const resizeColumn = (key: ResizableColumnKey) => (width: number | null) => {
     const { [key]: _dropped, ...rest } = widths;
@@ -228,7 +232,7 @@ export function TrackTable({
   });
 
   return (
-    <div className="sr-table-wrap">
+    <div className="sr-table-wrap" ref={paneRef}>
       {/* The table fills its pane (width: 100%) but never drops below the
           reference column widths, where text would start to clip; the wrap
           scrolls instead. Each column keeps its share of the reference total,
@@ -239,11 +243,9 @@ export function TrackTable({
         style={{ minWidth }}
       >
         <colgroup>
-          {workspace && <col style={{ width: numberWidth }} />}
-          {columns.map((column) => (
-            <col key={column.key} data-testid={`workspace-col-${column.key}`} style={{ width: colWidth(column) }} />
+          {sized.map((column, index) => (
+            <col key={column.key} data-testid={`workspace-col-${column.key}`} style={{ width: pixels[index] }} />
           ))}
-          {workspace && <col style={{ width: timeWidth }} />}
         </colgroup>
         <thead>
           <tr>
@@ -293,11 +295,29 @@ export function TrackTable({
               (track.albumArtists.length > 0 ? track.albumArtists.join(", ") : "");
             const lrc = directoryNames ? hasSidecarLrc(track.path, directoryNames) : false;
             const review = reviews?.get(track.path);
+            const draft = drafts?.[track.path];
+            const markOf = (field: KeyField) => cellMark(track, field, draft?.fields);
             // The file-name cell shows the title when the Title column is hidden.
+            const fieldOf = (key: WebTableColumnKey) =>
+              key === "fileName" && stackTitle ? "title" : COLUMN_FIELD[key];
+            // What was typed is no longer what the review asked about, as in the editor.
             const flagged = (key: WebTableColumnKey) => {
-              const field = key === "fileName" && stackTitle ? "title" : COLUMN_FIELD[key];
-              return Boolean(review && field && review.fields.includes(field));
+              const field = fieldOf(key);
+              return Boolean(review && field && review.fields.includes(field) && !isPending(markOf(field)));
             };
+
+            const fileName = fileNameOf(track.path);
+            const titleMark = markOf("title");
+            const shownTitle = titleMark.kind === "missing" ? "Missing title"
+              : titleMark.kind === "removal" ? removalWords("title", titleMark.fileText)
+              : titleMark.text;
+            const nameTip = [
+              shownTitle,
+              fileName,
+              stackTitle && isPending(titleMark) && pendingTip("title", titleMark.fileText),
+              flagged("fileName") && review?.note,
+            ].filter(Boolean).join("\n");
+            const trackNumber = markOf("trackNumber");
 
             return (
               <tr
@@ -336,29 +356,50 @@ export function TrackTable({
                 onPointerCancel={() => cancelLongPress()}
                 onPointerMove={(event) => cancelLongPress(event)}
               >
-                {workspace && <td className="sr-track-number">{track.trackNumber ?? ""}</td>}
-                {columns.map((column) => (
+                {workspace && (
                   <td
-                    key={column.key}
-                    data-column={column.key}
-                    className={[
-                      column.key === "fileName" && "sr-cell--name",
-                      (column.key === "lyrics" || column.key === "lrc" || column.key === "year") && "sr-cell--muted",
-                      flagged(column.key) && "sr-cell--review",
-                    ].filter(Boolean).join(" ") || undefined}
-                    title={flagged(column.key) ? review?.note : undefined}
+                    className={isPending(trackNumber) ? "sr-track-number sr-cell--marked" : "sr-track-number"}
+                    title={isPending(trackNumber) ? pendingTip("trackNumber", trackNumber.fileText) : undefined}
                   >
-                    {renderCell(column.key, {
-                      track,
-                      stackTitle,
-                      coverDataUrl,
-                      lrc,
-                      albumArtist,
-                      onSelect: () => onSelectTrack(track.path),
-                      editable: Boolean(onEdit),
-                    })}
+                    {isPending(trackNumber)
+                      ? <PendingValue field="trackNumber" mark={trackNumber} fields={draft!.fields} />
+                      : track.trackNumber ?? ""}
                   </td>
-                ))}
+                )}
+                {columns.map((column) => {
+                  const field = column.key === "fileName" ? undefined : COLUMN_FIELD[column.key];
+                  const mark = field && markOf(field);
+                  return (
+                    <td
+                      key={column.key}
+                      data-column={column.key}
+                      className={[
+                        column.key === "fileName" && "sr-cell--name",
+                        (column.key === "lyrics" || column.key === "lrc" || column.key === "year") && "sr-cell--muted",
+                        flagged(column.key) && "sr-cell--review",
+                        mark && mark.kind !== "value" && "sr-cell--marked",
+                      ].filter(Boolean).join(" ") || undefined}
+                      title={column.key === "fileName" ? nameTip
+                        : mark && isPending(mark) ? pendingTip(field!, mark.fileText)
+                        : flagged(column.key) ? review?.note : undefined}
+                    >
+                      {mark?.kind === "missing" ? <span className="sr-mark-missing">Missing</span>
+                        : mark && isPending(mark) ? <PendingValue field={field!} mark={mark} fields={draft!.fields} />
+                        : renderCell(column.key, {
+                          track,
+                          stackTitle,
+                          titleMark,
+                          draft,
+                          rowName: [shownTitle, fileName, draft && "unsaved changes"].filter(Boolean).join(", "),
+                          coverDataUrl,
+                          lrc,
+                          albumArtist,
+                          onSelect: () => onSelectTrack(track.path),
+                          editable: Boolean(onEdit),
+                        })}
+                    </td>
+                  );
+                })}
                 {workspace && <td className="sr-track-time">{formatDuration(track.duration)}</td>}
               </tr>
             );
@@ -369,8 +410,40 @@ export function TrackTable({
   );
 }
 
+type PendingMark = Extract<CellMark, { kind: "unsaved" | "removal" }>;
+
+const isPending = (mark: CellMark): mark is PendingMark => mark.kind === "unsaved" || mark.kind === "removal";
+
+const removalWords = (field: KeyField, fileText: string) => `${FIELD_LABEL[field]} ${fileText} will be removed`;
+
+const pendingTip = (field: KeyField, fileText: string) =>
+  `Unsaved. The file has ${fileText ? `“${fileText}”` : `no ${FIELD_LABEL[field].toLowerCase()}`}.`;
+
+/** A typed value in italic behind a pencil, or the value Save would remove, struck through. */
+function PendingValue({ field, mark, fields }: { field: KeyField; mark: PendingMark; fields: TagDraft }) {
+  if (mark.kind === "removal") {
+    return (
+      <span className="sr-removal">
+        <del className="sr-pending" aria-hidden="true">{mark.fileText}</del>
+        <span className="sr-sr-only">{removalWords(field, mark.fileText)}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="sr-pending">
+      {field === "artists" || field === "genre"
+        ? <FitList values={fields[field]!} separator={field === "genre" ? "; " : ", "} />
+        : mark.text}
+    </span>
+  );
+}
+
 interface CellContext {
   stackTitle: boolean;
+  titleMark: CellMark;
+  draft: FileDraft | undefined;
+  /** The row button's accessible name: its title, its file and whether it has unsaved edits. */
+  rowName: string;
   track: TrackData;
   coverDataUrl: string | null | undefined;
   lrc: boolean;
@@ -382,7 +455,7 @@ interface CellContext {
 
 /** One cell per column, so hiding a column hides its header and cell together. */
 function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNode {
-  const { stackTitle, track, coverDataUrl, lrc, albumArtist, onSelect, editable } = context;
+  const { stackTitle, titleMark, draft, rowName, track, coverDataUrl, lrc, albumArtist, onSelect, editable } = context;
   switch (key) {
     case "cover":
       return coverDataUrl && track.hasCover ? (
@@ -390,13 +463,26 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
       ) : (
         <span aria-hidden="true" className="sr-cover" />
       );
-    case "fileName":
+    case "fileName": {
+      const unsaved = draft && (
+        <>
+          <span
+            className="sr-unsaved"
+            title={draft.failure
+              ? `Not saved: ${draft.failure}`
+              : `Unsaved: ${listWords(Object.keys(draft.fields).map((field) => FIELD_LABEL[field as KeyField]))}`}
+          >
+            Unsaved
+          </span>{" "}
+        </>
+      );
       return (
         <span
           role="button"
           tabIndex={0}
-          aria-label={stackTitle ? fileNameOf(track.path) : undefined}
-          title={stackTitle ? fileNameOf(track.path) : undefined}
+          aria-label={rowName}
+          // A long title may take the file name's line, so the word Unsaved leads the title instead.
+          className={stackTitle ? "sr-name--wrap" : undefined}
           onKeyDown={(event) => {
             // Enter and F2 belong to the row, which selects and then edits.
             if (event.key === " " || (event.key === "Enter" && !editable)) {
@@ -405,14 +491,20 @@ function renderCell(key: WebTableColumnKey, context: CellContext): React.ReactNo
             }
           }}
         >
-          {stackTitle && track.title?.trim() ? (
+          {stackTitle ? (
             <>
-              <strong>{track.title}</strong>
+              <strong>
+                {unsaved}
+                {titleMark.kind === "missing" ? <span className="sr-mark-missing">Missing title</span>
+                  : isPending(titleMark) ? <PendingValue field="title" mark={titleMark} fields={draft!.fields} />
+                  : titleMark.text}
+              </strong>
               <small>{fileNameOf(track.path)}</small>
             </>
-          ) : fileNameOf(track.path)}
+          ) : <>{unsaved}{fileNameOf(track.path)}</>}
         </span>
       );
+    }
     case "title":
       return track.title ?? "";
     case "artists":

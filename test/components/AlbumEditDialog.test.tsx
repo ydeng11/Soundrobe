@@ -78,6 +78,7 @@ function makeApi(overrides: Partial<AlbumEditDialogProps["api"]> = {}): AlbumEdi
       path === A ? [{ key: "MOOD", value: "calm", source: "vorbis" }] : [{ key: "MOOD", value: "tense", source: "vorbis" }],
     ),
     writeExtraTagsBatch: vi.fn(async (updates) => updates.map((update) => track(update.path))),
+    checkFileExists: vi.fn(async () => true),
     ...overrides,
   };
 }
@@ -116,12 +117,25 @@ describe("AlbumEditDialog", () => {
     expect(await screen.findByText("Tags saved to 2 files")).toBeTruthy();
   });
 
+  it("shows a typed value in its row, as the workspace does", async () => {
+    await openDialog();
+    const rows = () => screen.getAllByTestId("workspace-row");
+    fireEvent.click(within(rows()[0]).getByRole("button"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Typed" } });
+
+    expect(rows()[0].querySelector(".sr-pending")!.textContent).toBe("Typed");
+    expect(within(rows()[0]).getByText("Unsaved")).toBeTruthy();
+    expect(within(rows()[1]).queryByText("Unsaved")).toBeNull();
+  });
+
   it("asks before Escape throws away unsaved edits, and closes freely when there are none", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const { onClose } = await openDialog();
     addGenre("Jazz");
     fireEvent.keyDown(screen.getByRole("heading", { name: "2 tracks selected" }), { key: "Escape" });
     expect(confirm).toHaveBeenCalledTimes(1);
+    // Closing loses these, so the question says how many files that is.
+    expect(confirm).toHaveBeenCalledWith("Discard unsaved changes to 2 files?");
     expect(onClose).not.toHaveBeenCalled();
 
     confirm.mockReturnValue(true);
@@ -176,8 +190,7 @@ describe("AlbumEditDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("b.flac");
-    expect(alert.textContent).toContain("locked");
+    expect(alert.textContent).toBe("1 of 2 selected files was not saved. locked. Your changes are kept.");
   });
 
   it("reaches tags the editor has no field for through More tags, read only once opened", async () => {

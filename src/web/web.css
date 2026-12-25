@@ -604,6 +604,10 @@
   color: var(--sr-text);
 }
 
+.sr-field__static--warning {
+  color: var(--sr-warning-text);
+}
+
 /* A hint is an aside, so it is one step down and muted; at full body weight it
    competed with the value it was describing. */
 .sr-field > .sr-field__static {
@@ -2178,6 +2182,77 @@
 .sr-table--workspace .is-selected .sr-cell--name.sr-cell--review {
   box-shadow: inset var(--sr-space-4) 0 var(--sr-secondary), inset 0 -2px var(--sr-warning);
 }
+/* A required tag the file leaves blank: a boxed word, so a gap never reads as a value
+   and is not told by colour alone. The box is wider than the Year column's padding allows. */
+.sr-mark-missing {
+  display: inline-block;
+  justify-self: start;
+  padding: 0 var(--sr-space-2);
+  border: 1px solid currentColor;
+  border-radius: var(--sr-space-4);
+  color: var(--sr-warning-text);
+  font-size: var(--sr-fs-2xs);
+  line-height: var(--sr-lh-tight);
+  font-weight: var(--sr-fw-semibold);
+}
+:is(.sr-cell--name, .sr-tags__id) .sr-mark-missing { font-size: var(--sr-fs-xs); line-height: var(--sr-lh-tight); }
+.sr-table--workspace td.sr-cell--marked { padding-inline: var(--sr-space-2); }
+/* What has been typed and not saved: italic behind a pencil, so it cannot be read as
+   what the file holds. */
+.sr-pending { color: var(--sr-text); font-style: italic; }
+.sr-pending::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-inline-end: var(--sr-space-4);
+  background: currentColor;
+  clip-path: polygon(0 100%, 0 72%, 66% 6%, 94% 34%, 28% 100%);
+}
+/* A list measures its own box to fold into "+N", so the box takes what the pencil leaves. */
+.sr-pending:has(> .sr-fit) { display: flex; align-items: center; min-width: 0; }
+.sr-pending > .sr-fit { flex: 1 1 0; }
+/* Holds the hidden sentence, which would otherwise stretch the page from a scrolled table. */
+.sr-removal { position: relative; }
+.sr-unsaved { color: var(--sr-primary-text); font-weight: var(--sr-fw-semibold); }
+/* Warning and primary text are 4.11:1 and 4.02:1 on the hover fill, and neither can sit
+   on the selected one. */
+.sr-table--workspace tr:not(.is-selected):hover .sr-mark-missing,
+.sr-table--workspace tr:not(.is-selected):hover .sr-unsaved { color: var(--sr-text); }
+.sr-table tr.is-selected .sr-mark-missing,
+.sr-table tr.is-selected .sr-unsaved,
+.sr-table tr.is-selected .sr-pending { color: var(--sr-selected-text); }
+/* A stacked title has two lines. When it needs both, the file name wraps into a second
+   column out of sight, so the row keeps its height. */
+.sr-table--workspace .sr-cell--name span[role="button"].sr-name--wrap {
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  justify-content: center;
+  column-gap: var(--sr-space-10);
+  height: calc(2em * var(--sr-lh-base) + 2 * var(--sr-space-4));
+  overflow: hidden;
+}
+.sr-table--workspace .sr-name--wrap > * { width: 100%; min-width: 0; }
+.sr-table--workspace .sr-name--wrap strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Smaller than the title it leads, so the two do not read as one phrase where hover or
+   selection gives them one colour. */
+.sr-table--workspace .sr-cell--name strong .sr-unsaved { margin-inline-end: var(--sr-space-4); font-size: var(--sr-fs-xs); }
+.sr-workspace__reasons {
+  flex: none;
+  margin: 0;
+  padding: var(--sr-space-6) var(--sr-gutter);
+  border-block-end: 1px solid var(--sr-border);
+  color: var(--sr-text);
+  font-size: var(--sr-fs-sm);
+  line-height: var(--sr-lh-base);
+}
 .sr-table--workspace tr:not(.is-selected):hover :is(small, .sr-track-number, .sr-track-time) { color: var(--sr-text); }
 .sr-table--workspace .is-selected .sr-cell--name { box-shadow: inset var(--sr-space-4) 0 var(--sr-secondary); }
 .sr-table--workspace .is-selected .sr-cell--name strong::before { content: "▸"; margin-inline-end: var(--sr-space-4); }
@@ -2203,6 +2278,7 @@
   gap: var(--sr-header-inset);
 }
 .sr-folder-disclosure__content > .sr-field { flex: none; }
+.sr-folder-disclosure__content > .sr-input { flex: none; }
 .sr-folder-disclosure__content .sr-tree { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sr-pane--workspace .sr-table tbody tr,
 .sr-pane--workspace .sr-table tbody td,
@@ -2404,7 +2480,7 @@
     width: 100%;
     flex: 1 1 100%;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--sr-space-2);
     overflow: visible;
   }
@@ -2670,7 +2746,7 @@
   }
 }
 
-/* Five tabs share a phone-width row, so the labels step down once to stay whole words. */
+/* Four tabs share a phone-width row, so the labels step down once to stay whole words. */
 @media (max-width: 480px) {
   .sr-nav__item {
     font-size: var(--sr-fs-2xs);
@@ -2741,6 +2817,26 @@
 .sr-work--side > .sr-inspector {
   border-top: 0;
   border-inline-start: 1px solid var(--sr-border-strong);
+  scroll-padding-block-end: var(--sr-editor-foot-h);
+}
+
+/* A short window puts the editor beside a narrower table, so it takes a share of the pane
+   and the three tag columns beside it stay readable. */
+.sr-work--compact {
+  grid-template-columns: minmax(0, 1fr) clamp(var(--sr-workspace-inspector-min-w), 29%, var(--sr-workspace-inspector-max-w));
+}
+
+/* A tall album header must scroll away there, not squeeze the table to nothing. The gutter
+   is kept, so a scrollbar cannot narrow the pane out of this layout and back again. */
+@media (min-width: 901px) and (max-height: 820px) {
+  .sr-pane--workspace {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .sr-work--compact {
+    min-height: calc(var(--sr-head-h) + 3 * var(--sr-album-row-h) + var(--sr-gutter));
+  }
 }
 
 .sr-tags {
@@ -2764,13 +2860,15 @@
 }
 
 .sr-tags__id h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   margin: 0;
   overflow: hidden;
+  overflow-wrap: anywhere;
   font-size: var(--sr-fs-base);
   line-height: var(--sr-lh-base);
   font-weight: var(--sr-fw-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sr-tags__id p {
@@ -2911,6 +3009,13 @@
   white-space: nowrap;
 }
 
+.sr-tags__field-note {
+  margin: 0;
+  color: var(--sr-warning-text);
+  font-size: var(--sr-fs-xs);
+  line-height: var(--sr-lh-base);
+}
+
 .sr-tags__note {
   grid-column: 1 / -1;
   margin: 0;
@@ -2920,7 +3025,7 @@
 }
 
 /*
- * Artists and genres: one chip per value inside a box shaped like the text
+ * Artists, album artists and genres: one chip per value inside a box shaped like the text
  * inputs, then an add box. A chip's text is itself an input, so renaming is
  * typing. A dashed chip with a count is on only some of the selected tracks;
  * a primary chip is a value the files do not hold yet.
@@ -3177,13 +3282,29 @@
 }
 
 .sr-tags__foot > .sr-btn { grid-area: more; }
-.sr-tags__msg { grid-area: msg; margin: 0; font-size: var(--sr-fs-sm); }
+.sr-tags__lines { grid-area: msg; display: grid; gap: var(--sr-space-2); min-width: 0; }
+.sr-tags__msg, .sr-tags__others { margin: 0; font-size: var(--sr-fs-sm); overflow-wrap: anywhere; }
 .sr-tags__actions { grid-area: actions; display: flex; gap: var(--sr-space-6); }
 
-/* Beside a wide table the footer sits directly under the fields. */
+/* Beside a wide table the footer sits directly under the fields, and stays in view when
+   they are taller than the editor. */
 .sr-work--side .sr-tags__foot {
-  position: static;
   margin-top: 0;
+}
+
+/* The narrow editor has no room for a row of empty cells: the message takes a line and
+   the actions follow it. */
+.sr-work--compact .sr-tags__foot {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.sr-work--compact .sr-tags__lines {
+  flex: 0 0 100%;
+}
+
+.sr-work--compact .sr-tags__actions {
+  margin-inline-start: auto;
 }
 
 .sr-tags__msg kbd {
@@ -3203,7 +3324,7 @@
   box-shadow: inset 3px 0 0 var(--sr-success);
 }
 
-.sr-tags[data-tone="saved"] .sr-tags__msg {
+.sr-tags__msg[data-kind="saved"] {
   color: var(--sr-success-text);
   font-weight: var(--sr-fw-semibold);
 }
@@ -3213,14 +3334,45 @@
   box-shadow: inset 3px 0 0 var(--sr-danger);
 }
 
-.sr-tags[data-tone="failed"] .sr-tags__msg {
+.sr-tags__msg[data-kind="failed"] {
   color: var(--sr-danger-text);
   font-weight: var(--sr-fw-semibold);
 }
 
-.sr-tags[data-tone="warning"] .sr-tags__msg {
+.sr-tags__msg[data-kind="warning"] {
   color: var(--sr-warning-text);
   font-weight: var(--sr-fw-semibold);
+}
+
+/* A button drawn as text, for the counts and discard actions inside the footer's sentences. */
+.sr-textbtn {
+  padding: 0;
+  border: 0;
+  border-radius: var(--sr-radius-xs);
+  background: none;
+  color: var(--sr-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sr-textbtn:hover:not(:disabled) {
+  background: var(--sr-hover);
+}
+
+.sr-textbtn:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-textbtn:disabled {
+  opacity: var(--sr-disabled-opacity);
+  cursor: default;
+}
+
+/* Sentences about keys, for someone who has them. */
+@media (pointer: coarse), (max-width: 900px) {
+  .sr-keys { display: none; }
 }
 
 /* Row menu. */
@@ -3505,4 +3657,14 @@
     position: sticky;
     bottom: 0;
   }
+
+  /* With nothing selected, what is left is the footer of unsaved changes: under the table,
+     over none of its rows. */
+  .sr-work > .sr-inspector.is-idle {
+    position: static;
+    max-height: none;
+    box-shadow: none;
+  }
+
+  .sr-tags__empty { display: none; }
 }

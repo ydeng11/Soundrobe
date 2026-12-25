@@ -34,8 +34,11 @@ export interface TrackToolsProps {
   tracks: TrackData[];
   /** The user's selection, which Convert prefers over the whole album. */
   selectedPaths?: readonly string[];
-  /** Reload after a write so the table shows what was actually written. */
-  onApplied: () => Promise<void> | void;
+  /**
+   * Reload after a write so the table shows what was actually written. Convert
+   * passes the files it renamed, old path to new path.
+   */
+  onApplied: (renamed?: ReadonlyMap<string, string>) => Promise<void> | void;
   disabled?: boolean;
   /**
    * Opens the release search whenever this number rises, so another control

@@ -8,13 +8,16 @@
 import { describe, expect, it } from "vitest";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
 import {
+  cellMark,
   fileTagsOf,
   invalidNumberField,
   keyFieldPatch,
+  missingFields,
   newRow,
   parseEntry,
   planWrites,
   readKeyField,
+  removedCount,
   rowsOf,
 } from "../../src/web/tags";
 
@@ -74,6 +77,23 @@ describe("multi-value key tags", () => {
     expect(parseEntry("genre", "Rock; Funk / Soul")).toEqual(["Rock", "Funk / Soul"]);
     expect(parseEntry("genre", " ; ")).toEqual([]);
   });
+
+  it("reads every album artist, so a second name is not hidden behind the credit", () => {
+    const t = track("/a.flac", {
+      albumArtist: "Carlos Kleiber",
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
+    });
+    expect(readKeyField(t, "albumArtist")).toEqual(["Carlos Kleiber", "Wiener Philharmoniker"]);
+    expect(readKeyField(track("/a.flac", { albumArtist: null, albumArtists: ["Band"] }), "albumArtist")).toEqual(["Band"]);
+    expect(readKeyField(track("/a.flac", { albumArtist: " ", albumArtists: [] }), "albumArtist")).toEqual([]);
+  });
+
+  it("never splits an album artist, so a text-only credit stays one name", () => {
+    const t = track("/a.flac", { albumArtist: "Zedd & Kesha", albumArtists: [] });
+    expect(readKeyField(t, "albumArtist")).toEqual(["Zedd & Kesha"]);
+    expect(parseEntry("albumArtist", " Earth, Wind & Fire ")).toEqual(["Earth, Wind & Fire"]);
+    expect(parseEntry("albumArtist", "Simon; Garfunkel")).toEqual(["Simon; Garfunkel"]);
+  });
 });
 
 describe("keyFieldPatch", () => {
@@ -114,12 +134,24 @@ describe("keyFieldPatch", () => {
     expect(keyFieldPatch({ genre: ["  "] }, t)).toEqual({ genre: null });
   });
 
-  it("keeps the joined album artist and its first list entry in step", () => {
-    const t = track("/a.flac", { albumArtists: ["Lead", "Other"] });
-    expect(keyFieldPatch({ albumArtist: "Band" }, t)).toEqual({
-      albumArtist: "Band",
-      albumArtists: ["Band", "Other"],
+  it("writes the album artists shown and a credit naming the same people", () => {
+    // Writing the edited credit over the first name alone left the second name
+    // in the list, so ALBUMARTIST and ALBUMARTISTS named different people.
+    const t = track("/a.flac", {
+      albumArtist: "Carlos Kleiber & Wiener Philharmoniker",
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
     });
+    expect(keyFieldPatch({ albumArtist: ["Carlos Kleiber", "Vienna Philharmonic"] }, t)).toEqual({
+      albumArtists: ["Carlos Kleiber", "Vienna Philharmonic"],
+      albumArtist: "Carlos Kleiber & Vienna Philharmonic",
+    });
+    expect(keyFieldPatch({ albumArtist: [" Band ", "Band", ""] }, t)).toEqual({ albumArtists: ["Band"], albumArtist: "Band" });
+    expect(keyFieldPatch({ albumArtist: [] }, t)).toEqual({ albumArtists: [], albumArtist: null });
+  });
+
+  it("leaves the album artist out of the write when it was not edited", () => {
+    const t = track("/a.flac", { albumArtist: "Lead feat. Guest", albumArtists: ["Lead", "Guest"] });
+    expect(keyFieldPatch({ year: "2020" }, t)).toEqual({ year: "2020" });
   });
 
   it("writes only the fields the draft names and turns blanks into null", () => {
@@ -136,10 +168,6 @@ describe("keyFieldPatch", () => {
     expect(invalidNumberField({ trackNumber: "seven" })).toBe("trackNumber");
     expect(invalidNumberField({ disc: "1.5" })).toBe("disc");
     expect(invalidNumberField({ trackNumber: " 7 ", disc: "" })).toBeNull();
-  });
-
-  it("reads the album artist fallback the table shows", () => {
-    expect(readKeyField(track("/a.flac", { albumArtist: null, albumArtists: ["Band"] }), "albumArtist")).toBe("Band");
   });
 });
 
@@ -232,6 +260,17 @@ describe("planWrites", () => {
     expect(planWrites([file], cleared)[0].fields).toEqual({ artists: [], artist: null });
   });
 
+  it("credits every album artist in More tags, not only the first name", () => {
+    const file = fileTagsOf(track("/k.flac", { albumArtist: "Carlos Kleiber", albumArtists: ["Carlos Kleiber"] }), []);
+    const rows = [...rowsOf([file]), { ...newRow("albumArtists"), value: "Wiener Philharmoniker" }];
+    expect(planWrites([file], rows)[0].fields).toEqual({
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
+      albumArtist: "Carlos Kleiber & Wiener Philharmoniker",
+    });
+    const cleared = rowsOf([file]).map((row) => (row.field === "albumArtists" ? { ...row, removed: true } : row));
+    expect(planWrites([file], cleared)[0].fields).toEqual({ albumArtists: [], albumArtist: null });
+  });
+
   it("renaming a value touches only the files that carry it", () => {
     const writes = planWrites(files(), edit("artists", "Guest", { value: "Visitor" }));
     expect(writes).toEqual([{ path: "/a.flac", fields: { artists: ["Lead", "Visitor"], artist: "Lead & Visitor" }, extras: null }]);
@@ -299,5 +338,58 @@ describe("planWrites", () => {
     const sung = [track("/a.flac", { lyrics }), track("/b.flac", { lyrics })].map((item) => fileTagsOf(item, []));
     expect(rowsOf(sung).some((row) => row.field === "lyrics")).toBe(false);
     expect(rowsOf(sung.slice(0, 1)).some((row) => row.field === "lyrics")).toBe(true);
+  });
+});
+
+describe("what a table cell shows", () => {
+  const bare = track("/bare.flac", {
+    title: null, artist: null, artists: [], albumArtist: null, albumArtists: [], album: "  ", year: null, genre: ";",
+  });
+
+  it("names every required tag the file leaves blank, and never album artist, which is optional", () => {
+    // Cells, counts and the editor read this one list, so they cannot disagree about a gap.
+    expect(missingFields(bare)).toEqual(["title", "artists", "album", "year", "genre"]);
+    expect(missingFields(track("/a.flac"))).toEqual([]);
+  });
+
+  it("marks a required gap as missing and leaves an optional blank plain", () => {
+    expect(cellMark(bare, "genre")).toEqual({ kind: "missing" });
+    expect(cellMark(bare, "albumArtist")).toEqual({ kind: "value", text: "" });
+    expect(cellMark(bare, "trackNumber")).toEqual({ kind: "value", text: "1" });
+  });
+
+  it("writes the file's own values as the table does", () => {
+    const band = track("/b.flac", { artists: ["Lead", "Guest"], albumArtist: "Lead, Guest", genre: "Jazz;Funk" });
+    expect(cellMark(band, "artists")).toEqual({ kind: "value", text: "Lead, Guest" });
+    expect(cellMark(band, "albumArtist")).toEqual({ kind: "value", text: "Lead, Guest" });
+    expect(cellMark(band, "genre")).toEqual({ kind: "value", text: "Jazz; Funk" });
+  });
+
+  it("shows what was typed over the file's value, joined as Save will write it", () => {
+    const song = track("/a.flac");
+    expect(cellMark(song, "title", { title: "New" })).toEqual({ kind: "unsaved", text: "New", fileText: "Song" });
+    expect(cellMark(song, "albumArtist", { albumArtist: ["Lead", "Guest"] }))
+      .toEqual({ kind: "unsaved", text: "Lead & Guest", fileText: "Lead" });
+    // A filled gap is typing, not a gap: the two marks never share a cell.
+    expect(cellMark(bare, "title", { title: "Named" })).toEqual({ kind: "unsaved", text: "Named", fileText: "" });
+  });
+
+  it("tells a typed blank that empties a tag from a gap the file already had", () => {
+    expect(cellMark(track("/a.flac"), "year", { year: "" })).toEqual({ kind: "removal", fileText: "2019" });
+    expect(cellMark(track("/a.flac"), "genre", { genre: [] })).toEqual({ kind: "removal", fileText: "Ambient" });
+    expect(cellMark(bare, "year", { year: " " })).toEqual({ kind: "missing" });
+  });
+});
+
+describe("how many files Save will strip", () => {
+  it("counts the files that hold a value the edit leaves blank, not the ones already blank", () => {
+    const files = [
+      { track: track("/a.flac", { genre: "Rock" }), draft: { genre: "" } },
+      { track: track("/b.flac", { genre: "Rock; Pop" }), draft: { genre: "Pop" } },
+      { track: track("/c.flac", { genre: null }), draft: { genre: "" } },
+      { track: track("/d.flac", { genre: "Jazz" }) },
+    ];
+    expect(removedCount(files, "genre")).toBe(1);
+    expect(removedCount(files, "album")).toBe(0);
   });
 });

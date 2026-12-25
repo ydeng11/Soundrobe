@@ -10,7 +10,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
-import { EXTRA_TAGS, STANDARD_FIELDS } from "../../src/web/tags";
+import { EXTRA_TAGS, STANDARD_FIELDS, keyFieldPatch } from "../../src/web/tags";
 import type { ExtraTag, TrackData } from "../../src/shared/desktop-api";
 import { MoreTagsDialog, type MoreTagsDialogProps } from "../../src/web/MoreTagsDialog";
 import { installDialogPolyfill } from "../helpers/dialog";
@@ -92,6 +92,24 @@ describe("MoreTagsDialog", () => {
     expect(api.writeTracks).toHaveBeenCalledTimes(1);
     expect(api.writeTracks).toHaveBeenCalledWith([{ path: A.path, fields: { artists: ["Lead", "Visitor"], artist: "Lead & Visitor" } }]);
     expect(api.writeExtraTagsBatch).not.toHaveBeenCalled();
+  });
+
+  it("writes the two album artist fields the editor would write for the same rename", async () => {
+    const C = track("/m/c.flac", {
+      albumArtist: "Carlos Kleiber & Wiener Philharmoniker",
+      albumArtists: ["Carlos Kleiber", "Wiener Philharmoniker"],
+    });
+    const { api } = await open([C]);
+    fireEvent.change(screen.getByLabelText("Album artists: Wiener Philharmoniker"), { target: { value: "Vienna Philharmonic" } });
+    fireEvent.click(apply("Apply to 1 file"));
+
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledTimes(1));
+    const fields = {
+      albumArtists: ["Carlos Kleiber", "Vienna Philharmonic"],
+      albumArtist: "Carlos Kleiber & Vienna Philharmonic",
+    };
+    expect(api.writeTracks).toHaveBeenCalledWith([{ path: C.path, fields }]);
+    expect(keyFieldPatch({ albumArtist: fields.albumArtists }, C)).toEqual(fields);
   });
 
   it("writes other tags through the extra-tag batch with each file's whole list", async () => {

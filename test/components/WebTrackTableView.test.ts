@@ -15,6 +15,7 @@ import {
   COLUMN_WIDTHS_KEY,
   MIN_COLUMN_WIDTH,
   arrangeTracks,
+  columnPixels,
   columnText,
   parseColumnWidths,
   useTableView,
@@ -107,6 +108,56 @@ describe("arrangeTracks", () => {
     const input = [a, b];
     arrangeTracks(input, view(), undefined);
     expect(input).toEqual([a, b]);
+  });
+});
+
+describe("columnPixels", () => {
+  // The workspace's default columns with their reference widths, `#` first and Time last.
+  const workspace = [
+    { key: "trackNumber", width: 44 },
+    { key: "fileName", width: 174 },
+    { key: "artists", width: 92 },
+    { key: "albums", width: 148 },
+    { key: "albumArtist", width: 100 },
+    { key: "year", width: 56 },
+    { key: "genres", width: 78 },
+    { key: "time", width: 58 },
+  ] as const;
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  const near = (actual: number[], expected: number[]) => {
+    expect(actual).toHaveLength(expected.length);
+    expected.forEach((width, index) => expect(Math.abs(actual[index] - width)).toBeLessThanOrEqual(2));
+  };
+
+  it("gives each tag column the reference's share of the pane, so Track is wide and Year narrow", () => {
+    const pixels = columnPixels(workspace, {}, 1230);
+    near(pixels, [44, 303, 160, 258, 174, 97, 136, 58]);
+    expect(sum(pixels)).toBeCloseTo(1230, 6);
+  });
+
+  it("holds the reference widths in a pane narrower than them, and before the pane is measured", () => {
+    const reference = workspace.map((column) => column.width);
+    expect(columnPixels(workspace, {}, 390)).toEqual(reference);
+    expect(columnPixels(workspace, {}, 0)).toEqual(reference);
+  });
+
+  it("keeps a dragged width and shares what is left, still filling the pane", () => {
+    const pixels = columnPixels(workspace, { albums: 100, time: 80 }, 1230);
+    expect(pixels[3]).toBe(100);
+    expect(pixels[7]).toBe(80);
+    expect(pixels[0]).toBe(44);
+    expect(sum(pixels)).toBeCloseTo(1230, 6);
+    expect(pixels[1] / pixels[2]).toBeCloseTo(174 / 92, 6);
+  });
+
+  it("hands a hidden column's share to the ones that remain", () => {
+    const pixels = columnPixels(workspace.filter((column) => column.key !== "albums"), {}, 1230);
+    expect(sum(pixels)).toBeCloseTo(1230, 6);
+    expect(pixels[1]).toBeGreaterThan(columnPixels(workspace, {}, 1230)[1]);
+  });
+
+  it("keeps every width the person set when no column is left to share", () => {
+    expect(columnPixels([{ key: "title", width: 118 }], { title: 200 }, 1230)).toEqual([200]);
   });
 });
 

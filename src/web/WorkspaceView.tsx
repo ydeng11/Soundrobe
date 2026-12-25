@@ -17,7 +17,7 @@ import {
 import { DirectoryTree } from "./DirectoryTree";
 import { ReleaseReviewDetails, evidenceLines } from "./ReleaseReview";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
-import { confirmTrash, isWithin, trackSubject } from "./trash";
+import { confirmTrash, hiddenNote, isWithin, trackSubject, unsavedNote } from "./trash";
 import { TrackTools } from "./TrackTools";
 import { TrackWorkbench } from "./TrackWorkbench";
 import { WorkspaceSettingsDrawer } from "./WorkspaceSettingsDrawer";
@@ -30,7 +30,7 @@ import {
   reviewReleasesByPath,
   trackReviews,
 } from "./review";
-import { FIELD_LABEL, isBlank, listWords, readKeyField, REQUIRED_FIELDS } from "./tags";
+import { FIELD_LABEL, listWords, missingFields, REQUIRED_FIELDS, REQUIRED_NAME, type KeyField } from "./tags";
 import { useTagDrafts } from "./useTagDrafts";
 import { COLUMNS_KEY, DETAILS_KEY, loadDetailsVisible, loadVisibleColumns } from "./workspacePrefs";
 
@@ -147,6 +147,9 @@ export function WorkspaceView({
   >(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = React.useState(folderBrowserStartsOpen);
+  const folderSummaryRef = React.useRef<HTMLElement>(null);
+  /** Bumped to ask the workbench to bring its first row into view. */
+  const [firstRowRequest, setFirstRowRequest] = React.useState(0);
   const [detailsVisible, setDetailsVisible] = React.useState(loadDetailsVisible);
   const [visibleColumns, setVisibleColumns] =
     React.useState<WebTableColumnKey[]>(loadVisibleColumns);
@@ -232,7 +235,7 @@ export function WorkspaceView({
   /**
    * Loads the artists of a library and each artist's albums. Reads no tags.
    * `keepOpen` leaves the open folder in place for a caller that re-reads it,
-   * since closing it would discard its unsaved edits.
+   * since closing it would lose the reader's place and selection.
    */
   const loadTree = React.useCallback(
     async (rootPath: string, keepOpen = false) => {
@@ -270,8 +273,9 @@ export function WorkspaceView({
     [api],
   );
 
+  /** `select` replaces the selection with those of the folder's files. */
   const loadDirectory = React.useCallback(
-    async (path: string) => {
+    async (path: string, select?: readonly string[]) => {
       const generation = ++directoryGeneration.current;
       setLoading(true);
       setLoadingPath(path);
@@ -305,7 +309,8 @@ export function WorkspaceView({
           ...Object.fromEntries(childDirectories.map((child) => [child.path, child.subdirs ?? []])),
         }));
         setExpanded((current) => new Set([...current, ...folderPathPrefixes(path)]));
-        setSelectedPaths((current) => current.filter((selected) => tracks.some((track) => track.path === selected)));
+        setSelectedPaths((current) =>
+          (select ?? current).filter((selected) => tracks.some((track) => track.path === selected)));
         setAttentionOnly(false);
       } catch (reason) {
         if (generation === directoryGeneration.current) {
@@ -385,11 +390,42 @@ export function WorkspaceView({
   );
 
   /**
+   * A folder picked in the tree. On a phone the list covers the tracks, so it closes and the
+   * first of them is brought into view; an artist with albums keeps it open to pick one.
+   */
+  const chooseFolder = async (path: string) => {
+    const hasAlbums = Boolean(
+      root && childrenByPath[root.path]?.some((artist) => artist.path === path) && childrenByPath[path]?.length,
+    );
+    const closes = !folderBrowserStartsOpen() && !hasAlbums;
+    if (closes) {
+      setFolderBrowserOpen(false);
+      folderSummaryRef.current?.focus();
+    }
+    if (path !== directory?.path && !(await loadDirectory(path))) return;
+    if (closes) setFirstRowRequest((request) => request + 1);
+  };
+
+  /** Opens the folder of unsaved files, in its own library, and selects them. */
+  const openDrafts = async (folder: string, paths: string[]) => {
+    const index = roots.findIndex((entry) => isWithin(folder, entry.path));
+    if (index >= 0 && index !== rootIndex) {
+      setRootIndex(index);
+      setFolderFilter("");
+      if (!(await loadTree(roots[index].path))) return;
+    }
+    await loadDirectory(folder, paths);
+  };
+
+  /**
    * Ask, move to the library trash, then re-read what is shown. The open folder
    * stays open unless it was deleted or sat inside what was deleted.
    */
-  const trashItems = async (paths: string[], subject: string, removedFolder?: string) => {
-    if (!root || !confirmTrash(subject)) return;
+  const trashItems = async (paths: string[], subject: string, removedFolder?: string, hidden = 0) => {
+    if (!root) return;
+    const unsaved = Object.keys(drafts.drafts).filter((path) => paths.some((target) => isWithin(path, target)));
+    const notes = [hiddenNote(hidden), unsavedNote(unsaved.length, !removedFolder && paths.length === 1)];
+    if (!confirmTrash(subject, notes.filter(Boolean).join(" "))) return;
     setError(null);
     setNotice(null);
     try {
@@ -398,6 +434,7 @@ export function WorkspaceView({
       setError(reason instanceof Error ? reason.message : String(reason));
       return;
     }
+    drafts.discard(unsaved);
     setNotice(`Moved ${subject} to the library trash.`);
     if (removedFolder) {
       const keep = directory && !isWithin(directory.path, removedFolder) ? directory.path : null;
@@ -427,7 +464,12 @@ export function WorkspaceView({
       current ? { ...current, tracks: current.tracks.map((track) => written.get(track.path) ?? track) } : current,
     );
   }, []);
-  const drafts = useTagDrafts({ api, tracks: directoryTracks, onWritten: mergeWritten });
+  const drafts = useTagDrafts({
+    api,
+    tracks: directoryTracks,
+    viewKey: `${directory?.path ?? ""}\n${selectedPaths.join("\n")}`,
+    onWritten: mergeWritten,
+  });
   const albumArtist = commonTrackValue(
     directoryTracks,
     (track) =>
@@ -469,12 +511,26 @@ export function WorkspaceView({
   // A track waits on a person when a tag is blank, its last save failed, or its
   // album is under review: the filter must agree with the album's Review badge.
   const attentionPaths = new Set<string>();
+  const missingCounts = new Map<KeyField, number>();
+  let failedCount = 0;
   for (const track of directoryTracks) {
-    const missing = REQUIRED_FIELDS.some((key) => isBlank(readKeyField(track, key)));
-    if (drafts.results[track.path]?.state === "failed" || missing || reviewsByTrack.has(track.path)) {
+    const missing = missingFields(track);
+    for (const key of missing) missingCounts.set(key, (missingCounts.get(key) ?? 0) + 1);
+    const failed = Boolean(drafts.drafts[track.path]?.failure);
+    if (failed) failedCount += 1;
+    if (failed || missing.length > 0 || reviewsByTrack.has(track.path)) {
       attentionPaths.add(track.path);
     }
   }
+  // Why the files wait, most common first; ties keep the field order.
+  const attentionReasons = [
+    ...REQUIRED_FIELDS.filter((key) => missingCounts.has(key))
+      .sort((a, b) => missingCounts.get(b)! - missingCounts.get(a)!)
+      .map((key) => `${missingCounts.get(key)} missing ${REQUIRED_NAME[key]}`),
+    ...(reviewsByTrack.size > 0 ? [`${reviewsByTrack.size} in an album under review`] : []),
+    ...(failedCount > 0 ? [`${failedCount} failed to save`] : []),
+  ];
+  const unsavedInFolder = directoryTracks.some((track) => drafts.drafts[track.path]);
   const displayedTracks = attentionOnly ? visibleTracks.filter((track) => attentionPaths.has(track.path)) : visibleTracks;
   const folderQuery = folderFilter.trim().toLowerCase();
   const matchingFolders = folderQuery && root ? new Set<string>() : undefined;
@@ -563,7 +619,7 @@ export function WorkspaceView({
           open={folderBrowserOpen}
           onToggle={(event) => setFolderBrowserOpen(event.currentTarget.open)}
         >
-          <summary className="sr-folder-disclosure__summary">
+          <summary className="sr-folder-disclosure__summary" ref={folderSummaryRef}>
             <span>Artists</span>
             <span className="sr-folder-disclosure__current">
               {directory ? albumNameOf(directory.path) : null}
@@ -616,9 +672,7 @@ export function WorkspaceView({
               visiblePaths={matchingFolders}
               childrenByPath={childrenByPath}
               onToggle={matchingFolders ? undefined : handleToggle}
-              onNavigate={(path) => {
-                if (path !== directory?.path) void loadDirectory(path);
-              }}
+              onNavigate={(path) => void chooseFolder(path)}
               onOpenMenu={(entry, kind, x, y) => setTreeMenu({ path: entry.path, name: entry.name, kind, x, y })}
             />}
           </div>
@@ -775,7 +829,8 @@ export function WorkspaceView({
                 selectedPaths={selectedPaths}
                 searchRequest={searchRequest}
                 api={api}
-                onApplied={async () => {
+                onApplied={async (renamed) => {
+                  if (renamed) drafts.move(renamed);
                   if (directory) await loadDirectory(directory.path);
                   await refreshReviewPaths();
                 }}
@@ -795,6 +850,11 @@ export function WorkspaceView({
             </button>
           </div>}
         </div>
+        {attentionOnly && attentionReasons.length > 0 && (
+          <p className="sr-workspace__reasons" role="status" data-testid="attention-reasons">
+            {attentionReasons.join(", ")}.{unsavedInFolder && " Unsaved changes are not counted."}
+          </p>
+        )}
         <TrackWorkbench
           api={api}
           tracks={displayedTracks}
@@ -807,10 +867,12 @@ export function WorkspaceView({
           drafts={drafts}
           reviews={reviewsByTrack}
           onWritten={mergeWritten}
+          library={{ roots, openRoot: root?.path ?? null }}
+          onOpenDrafts={openDrafts}
           menuExtras={findAlbumMetadata}
-          onDeleteTracks={(paths) => void trashItems(paths, trackSubject(paths, fileNameOf))}
+          onDeleteTracks={(paths, hidden) => void trashItems(paths, trackSubject(paths, fileNameOf), undefined, hidden)}
           editorVisible={detailsVisible}
-          revealEditorOnSelect={!folderBrowserStartsOpen()}
+          firstRowRequest={firstRowRequest}
           empty={emptyState}
         />
 

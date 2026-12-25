@@ -9,7 +9,9 @@
  * to clobber an existing target, and per-file failures are reported instead of
  * letting a partial run look like a clean one.
  *
- * `shared/convert` owns the pattern language, so both apps agree on it.
+ * `shared/convert` owns the pattern language, so both apps agree on it. The
+ * drawer starts on the filename preset that fits the files in scope, and every
+ * number it shows comes from the same per-file conversions that apply writes.
  */
 
 import React from "react";
@@ -24,6 +26,7 @@ import {
   parseTextWithConvertPattern,
   type ConvertDirection,
   type ConvertFieldMap,
+  type ConvertPreset,
   type ConvertSourceTag,
   type ConvertTrackData,
 } from "../shared/convert";
@@ -36,7 +39,8 @@ export interface ConvertToolProps {
   /** How many of those came from an explicit selection. */
   selectedCount: number;
   api: Window["api"];
-  onApplied: () => Promise<void> | void;
+  /** `renamed` maps old path to new path for the files a rename run moved. */
+  onApplied: (renamed?: ReadonlyMap<string, string>) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -88,13 +92,12 @@ interface Preview {
 
 /** The desktop's preview rules, so the button state means the same thing. */
 function buildPreview(
-  track: ConvertTrackData | null,
+  track: ConvertTrackData,
   direction: ConvertDirection,
   pattern: string,
   sourceTag: ConvertSourceTag,
 ): Preview {
   const empty: Preview = { input: null, output: null, fields: {}, error: null, isNoChange: false };
-  if (!track) return empty;
 
   const trimmed = pattern.trim();
   if (!trimmed) {
@@ -150,8 +153,90 @@ function buildPreview(
   };
 }
 
-/** Tags the writer stores as numbers, so a text capture still lands correctly. */
-function toWriteFields(fields: ConvertFieldMap): Record<string, unknown> {
+/** What a direction converts with: a preset, or what the person made of one. */
+interface Choice {
+  presetLabel: string;
+  pattern: string;
+  sourceTag: ConvertSourceTag;
+}
+
+/** One file in scope as the choice converts it. `output` is null when it does not fit. */
+type FileConversion = Preview & { track: TrackData; leadingSeparator: boolean };
+
+/** Filename presets, safest first: an equal fit goes to the earlier one. */
+const FILENAME_PRESET_ORDER = ["Track - Title", "Track Title", "Artist - Title", "Track - Artist - Title"];
+
+const startsWithSeparator = (value: string) => /^[-–—_]/.test(value);
+
+/** The preset that reads the most of these names cleanly. */
+function fitConvertPreset(names: readonly string[]): ConvertPreset {
+  const fits = (preset: ConvertPreset, name: string) => {
+    const parsed = parseFilenameWithConvertPattern(preset.pattern, name);
+    if ("error" in parsed) return false;
+    // "01 - So What" is a numbered title, not a song by an artist called 01.
+    if (preset.label === "Artist - Title" && /^\d+$/.test(parsed.fields.artist ?? "")) return false;
+    return !Object.values(parsed.fields).some(startsWithSeparator);
+  };
+  return FILENAME_PRESET_ORDER
+    .map((label) => DEFAULT_CONVERT_PRESETS.find((preset) => preset.label === label)!)
+    .map((preset) => ({ preset, count: names.filter((name) => fits(preset, name)).length }))
+    .reduce((best, next) => (next.count > best.count ? next : best)).preset;
+}
+
+function choiceOf(preset: ConvertPreset): Choice {
+  return { presetLabel: preset.label, pattern: preset.pattern, sourceTag: preset.sourceTag ?? "title" };
+}
+
+/** Where a direction starts until the person picks a preset or types. */
+function autoChoice(direction: ConvertDirection, tracks: readonly TrackData[]): Choice {
+  return choiceOf(
+    direction === "filename-to-tags"
+      ? fitConvertPreset(tracks.map((track) => fileNameOf(track.path)))
+      : DEFAULT_CONVERT_PRESETS.find((preset) => preset.direction === direction)!,
+  );
+}
+
+function convertAll(
+  { pattern, sourceTag }: Choice,
+  direction: ConvertDirection,
+  tracks: readonly TrackData[],
+): FileConversion[] {
+  return tracks.map((track) => {
+    const preview = buildPreview(toConvertTrack(track), direction, pattern, sourceTag);
+    return { ...preview, track, leadingSeparator: Object.values(preview.fields).some(startsWithSeparator) };
+  });
+}
+
+/** What a run would leave alone or damage, said before it is pressed. `noun` names what was read. */
+function reviewConvert(conversions: readonly FileConversion[], noun: string): string[] {
+  const lines: string[] = [];
+  const total = conversions.length;
+  const unfit = conversions.filter((conversion) => conversion.output === null).length;
+  // A single file that does not fit already has the preview's error.
+  if (total > 1 && unfit === total) {
+    lines.push(`None of the ${total} ${noun} fit this pattern. Choose another preset or type a pattern.`);
+  } else if (total > 1 && unfit > 0) {
+    lines.push(
+      `${unfit} of ${total} ${noun} ${unfit === 1 ? "does" : "do"} not fit this pattern. ` +
+        `${unfit === 1 ? "That file" : "Those files"} will not be changed.`,
+    );
+  }
+  const separated = conversions.filter((conversion) => conversion.leadingSeparator);
+  if (separated.length > 0) {
+    const [key, value] = Object.entries(separated[0].fields).find(([, text]) => startsWithSeparator(text))!;
+    lines.push(
+      `${separated.length} ${separated.length === 1 ? "file" : "files"} would get a value that starts ` +
+        `with a separator, such as “${value}” for ${CONVERT_FIELD_LABELS[key]}.`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * The patch for one file. Track and disc are numbers to the writer. A new album artist takes
+ * its list with it: MP3, WAV and MP4 files keep a list the patch leaves out.
+ */
+function toWriteFields(fields: ConvertFieldMap, track: TrackData): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue;
@@ -163,6 +248,7 @@ function toWriteFields(fields: ConvertFieldMap): Record<string, unknown> {
       if (Number.isFinite(disc)) patch.discNumber = disc;
     } else {
       patch[key] = value;
+      if (key === "albumArtist" && value !== track.albumArtist) patch.albumArtists = [value];
     }
   }
   return patch;
@@ -178,61 +264,60 @@ export function ConvertTool({
   const [direction, setDirection] = React.useState<ConvertDirection>(
     DEFAULT_CONVERT_PRESETS[0].direction,
   );
-  const [presetLabel, setPresetLabel] = React.useState(DEFAULT_CONVERT_PRESETS[0].label);
-  const [pattern, setPattern] = React.useState(DEFAULT_CONVERT_PRESETS[0].pattern);
-  const [sourceTag, setSourceTag] = React.useState<ConvertSourceTag>(
-    DEFAULT_CONVERT_PRESETS[0].sourceTag ?? "title",
-  );
+  const [picked, setPicked] = React.useState<Partial<Record<ConvertDirection, Choice>>>({});
   const { busy, error, failures, message, run } = useToolRun();
+
+  // Derived, never stored, so nothing can replace a preset or pattern the person chose.
+  const shown = React.useMemo(
+    () => picked[direction] ?? autoChoice(direction, tracks),
+    [picked, direction, tracks],
+  );
+  const { presetLabel, pattern, sourceTag } = shown;
+  const choose = (change: Partial<Choice>) =>
+    setPicked((current) => ({ ...current, [direction]: { ...shown, ...change } }));
 
   const presetsForDirection = React.useMemo(
     () => DEFAULT_CONVERT_PRESETS.filter((preset) => preset.direction === direction),
     [direction],
   );
 
-  // Switching direction must not leave a pattern from the other direction.
-  React.useEffect(() => {
-    const selected = DEFAULT_CONVERT_PRESETS.find(
-      (preset) => preset.label === presetLabel && preset.direction === direction,
-    );
-    if (selected) return;
-    const first = DEFAULT_CONVERT_PRESETS.find((preset) => preset.direction === direction);
-    if (!first) return;
-    setPresetLabel(first.label);
-    setPattern(first.pattern);
-    setSourceTag(first.sourceTag ?? "title");
-  }, [direction, presetLabel]);
-
-  // The desktop previews the first track; the count in the button says the rest.
-  const preview = React.useMemo(
-    () => buildPreview(tracks[0] ? toConvertTrack(tracks[0]) : null, direction, pattern, sourceTag),
-    [direction, pattern, sourceTag, tracks],
+  const conversions = React.useMemo(
+    () => convertAll(shown, direction, tracks),
+    [shown, direction, tracks],
   );
+  const renaming = direction === "tags-to-filename";
+  const fitting = conversions.filter((conversion) => conversion.output !== null);
+  // The first file that fits shows what the pattern does; a rename previews the first file.
+  const preview = (renaming ? undefined : fitting[0]) ?? conversions[0];
+  const warnings =
+    renaming || !pattern.trim()
+      ? []
+      : reviewConvert(
+          conversions,
+          direction === "filename-to-tags" ? "file names" : `${CONVERT_FIELD_LABELS[sourceTag].toLowerCase()}s`,
+        );
 
-  const canConvert =
-    tracks.length > 0 && preview.output !== null && !preview.error && !preview.isNoChange;
-  const convertLabel =
-    tracks.length > 1 ? `Convert (${tracks.length} tracks)` : "Convert";
+  const canConvert = renaming
+    ? preview?.output != null && !preview.isNoChange
+    : fitting.some((conversion) => Object.keys(conversion.fields).length > 0 && !conversion.isNoChange);
+  const convertCount = renaming ? tracks.length : fitting.length;
+  const convertLabel = convertCount > 1 ? `Convert (${convertCount} tracks)` : "Convert";
 
   const selectPreset = (label: string) => {
     const preset = DEFAULT_CONVERT_PRESETS.find((candidate) => candidate.label === label);
-    if (!preset) return;
-    setPresetLabel(preset.label);
-    setPattern(preset.pattern);
-    setSourceTag(preset.sourceTag ?? "title");
+    if (preset) choose(choiceOf(preset));
   };
 
   const apply = () =>
     run(async () => {
       if (tracks.length === 0) throw new Error("no tracks found to convert");
-      const trimmed = pattern.trim();
       const problems: string[] = [];
       let converted = 0;
 
-      if (direction === "tags-to-filename") {
-        for (const track of tracks) {
+      if (renaming) {
+        const renamed = new Map<string, string>();
+        for (const { track, output: newFilename } of conversions) {
           const filename = fileNameOf(track.path);
-          const newFilename = buildFilenameFromConvertPattern(trimmed, toConvertTrack(track));
           if (!newFilename || newFilename === filename) {
             problems.push(`${filename}: no change needed`);
             continue;
@@ -247,6 +332,7 @@ export function ConvertTool({
           }
           try {
             await api.renameTrack(track.path, nextPath);
+            renamed.set(track.path, nextPath);
             converted += 1;
           } catch (reason) {
             problems.push(
@@ -254,29 +340,19 @@ export function ConvertTool({
             );
           }
         }
-        await onApplied();
+        await onApplied(renamed);
         return { message: `Renamed ${converted} of ${tracks.length} files.`, failures: problems };
       }
 
       const updates: Array<{ path: string; fields: Record<string, unknown> }> = [];
-      for (const track of tracks) {
+      for (const conversion of conversions) {
+        const { track } = conversion;
         const filename = fileNameOf(track.path);
-        const data = toConvertTrack(track);
-        const sourceValue =
-          direction === "filename-to-tags" ? filename : getConvertSourceValue(data, sourceTag);
-        if (direction === "tag-to-tags" && !sourceValue.trim()) {
-          problems.push(`${filename}: ${sourceTag} tag is empty`);
+        if (conversion.error) {
+          problems.push(`${filename}: ${conversion.error}`);
           continue;
         }
-        const parsed =
-          direction === "filename-to-tags"
-            ? parseFilenameWithConvertPattern(trimmed, filename)
-            : parseTextWithConvertPattern(trimmed, sourceValue);
-        if ("error" in parsed) {
-          problems.push(`${filename}: ${parsed.error}`);
-          continue;
-        }
-        const fields = toWriteFields(parsed.fields);
+        const fields = toWriteFields(conversion.fields, track);
         if (Object.keys(fields).length === 0) {
           problems.push(`${filename}: no fields extracted`);
           continue;
@@ -301,8 +377,6 @@ export function ConvertTool({
         failures: summarizeFailures("", [...problems, ...rejected]),
       };
     });
-
-  const track = tracks[0] ? toConvertTrack(tracks[0]) : null;
 
   return (
     <ToolDrawer
@@ -357,7 +431,7 @@ export function ConvertTool({
               className="sr-input"
               data-testid="convert-source"
               value={sourceTag}
-              onChange={(event) => setSourceTag(event.target.value as ConvertSourceTag)}
+              onChange={(event) => choose({ sourceTag: event.target.value as ConvertSourceTag })}
             >
               {CONVERT_SOURCE_TAGS.map((tag) => (
                 <option key={tag.key} value={tag.key}>
@@ -383,7 +457,7 @@ export function ConvertTool({
                 : "%{track}% - %{title}%"
             }
             value={pattern}
-            onChange={(event) => setPattern(event.target.value)}
+            onChange={(event) => choose({ pattern: event.target.value })}
           />
           <p className="sr-field__static">
             Use placeholders like %&#123;track&#125;% and %&#123;title&#125;% with the
@@ -393,7 +467,7 @@ export function ConvertTool({
 
         <h3 className="sr-section__title">Preview</h3>
         <div className="sr-field" data-testid="convert-preview">
-          {!track ? (
+          {!preview ? (
             <p className="sr-field__static">Select a file to convert.</p>
           ) : preview.error ? (
             <p className="sr-field__static sr-field__static--error" data-testid="convert-preview-error">
@@ -425,6 +499,11 @@ export function ConvertTool({
             </>
           )}
         </div>
+        {warnings.map((line) => (
+          <p key={line} className="sr-field__static sr-field__static--warning" role="status">
+            {line}
+          </p>
+        ))}
 
         <p className="sr-field__static">
           {selectedCount > 0
@@ -437,7 +516,7 @@ export function ConvertTool({
           className="sr-btn sr-btn--primary"
           data-testid="convert-apply"
           disabled={busy || !canConvert}
-          title={!canConvert && preview.error ? preview.error : undefined}
+          title={!canConvert && preview?.error ? preview.error : undefined}
           onClick={() => void apply()}
         >
           {busy ? "Converting…" : convertLabel}
