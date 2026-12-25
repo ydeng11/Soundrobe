@@ -236,6 +236,7 @@ export function TrackWorkbench({
                 onSelectionChange={selectTracks}
                 visibleColumns={visibleColumns}
                 reviews={reviews}
+                drafts={drafts.drafts}
                 onOpenMenu={openMenu}
                 onEdit={(field) => focusLater({ kind: "field", field })}
               />

@@ -4,6 +4,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { WebApp } from "../../src/web/WebApp";
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
+import { rowNamed } from "../helpers/rows";
 
 afterEach(cleanup);
 
@@ -91,7 +92,7 @@ describe("WebApp", () => {
     const tree = screen.getByTestId("directory-tree");
     fireEvent.click(within(tree).getByRole("button", { name: "Artist" }));
     fireEvent.click(await within(tree).findByRole("button", { name: "Album" }));
-    fireEvent.click(await screen.findByRole("button", { name: "01 - Needle.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01 - Needle.mp3") }));
     fireEvent.change(screen.getByLabelText("Filter tracks"), { target: { value: "Needle" } });
     const loadsBeforeNavigation = readDirectory.mock.calls.length;
 

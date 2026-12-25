@@ -259,6 +259,40 @@ describe("browser workspace state-token contract", () => {
     expect(contrast(declared(".sr-tags__field-note", "color"), ["var(--sr-surface-soft)"])).toBeGreaterThanOrEqual(4.5);
   });
 
+  // Italic and a pencil say "typed" without colour; the colours still have to be readable
+  // wherever the row goes, and primary text is only 4.02:1 on the hover fill.
+  it("keeps the Unsaved word and the pending value readable on every row", () => {
+    const hover = ".sr-table--workspace tr:not(.is-selected):hover";
+    const selected = ".sr-table tr.is-selected";
+    const review = ["var(--sr-surface)", declared(".sr-table--workspace td.sr-cell--review", "background")];
+    const hoverFill = [declared(`${hover} td`, "background")];
+    const selectedFill = [declared(".sr-table tbody tr.is-selected td", "background")];
+
+    expect(contrast(declared(".sr-unsaved", "color"), ["var(--sr-surface)"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-unsaved", "color"), review)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${hover} .sr-unsaved`, "color"), hoverFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${selected} .sr-unsaved`, "color"), selectedFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-pending", "color"), ["var(--sr-surface)"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(".sr-pending", "color"), hoverFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(`${selected} .sr-pending`, "color"), selectedFill)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("marks a pending value by form, not colour alone", () => {
+    expect(declared(".sr-pending", "font-style")).toBe("italic");
+    expect(declared(".sr-pending::before", "clip-path")).toContain("polygon");
+    expect(declared(".sr-pending::before", "background")).toBe("currentColor");
+    expect(declared(".sr-mark-missing", "border")).toContain("solid");
+  });
+
+  // The title is what a collector reads, so it wraps rather than clips: two lines in a row
+  // that keeps its height, three in the editor's heading.
+  it("lets a long title wrap in the row and in the editor heading", () => {
+    expect(declared(".sr-table--workspace .sr-name--wrap strong", "-webkit-line-clamp")).toBe("2");
+    expect(declared(".sr-table--workspace .sr-name--wrap strong", "white-space")).toBe("normal");
+    expect(declared(".sr-tags__id h2", "-webkit-line-clamp")).toBe("3");
+    expect(declared(".sr-tags__id h2", "overflow-wrap")).toBe("anywhere");
+  });
+
   it("gives the table header's sort, filter and resize controls a hover, a ring and a disabled state", () => {
     const rule = (selector: string) =>
       web.match(new RegExp(`${selector.replace(/[.\[\]="(),:>\s*-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";

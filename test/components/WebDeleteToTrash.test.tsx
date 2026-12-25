@@ -19,6 +19,7 @@ import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import type { MonitoredRelease, MonitoringStatus } from "../../src/shared/web-adapter";
 import { installDialogPolyfill } from "../helpers/dialog";
 import { installMemoryStorage } from "../helpers/storage";
+import { rowNamed } from "../helpers/rows";
 
 beforeAll(installDialogPolyfill);
 beforeEach(() => installMemoryStorage());
@@ -225,10 +226,10 @@ describe("deleting tracks from the track table", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const deletePaths = vi.fn().mockResolvedValue({ trashed: [] });
     await openAlbum(deletePaths);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
-    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("02.mp3") }), { shiftKey: true });
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("02.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete 2 tracks…" }));
 
     await waitFor(() => expect(deletePaths).toHaveBeenCalledTimes(1));
@@ -240,7 +241,7 @@ describe("deleting tracks from the track table", () => {
     const deletePaths = vi.fn().mockResolvedValue({ trashed: [] });
     await openAlbum(deletePaths);
 
-    fireEvent.keyDown(await screen.findByRole("button", { name: "03.mp3" }), { key: "F10", shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole("button", { name: rowNamed("03.mp3") }), { key: "F10", shiftKey: true });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete 1 track…" }));
 
     expect(String(confirm.mock.calls[0][0])).toContain("“03.mp3”");
@@ -251,10 +252,10 @@ describe("deleting tracks from the track table", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const deletePaths = vi.fn();
     await openAlbum(deletePaths);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
-    fireEvent.click(screen.getByRole("button", { name: "03.mp3" }), { shiftKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("03.mp3") }), { shiftKey: true });
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "01.mp3" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("01.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete 3 tracks…" }));
 
     expect(String(confirm.mock.calls[0][0])).toContain("3 tracks");
@@ -275,7 +276,7 @@ describe("deleting tracks from the track table", () => {
     fireEvent.click(await within(treeOf()).findByRole("button", { name: "2024 Album", exact: true }));
     await screen.findByText("Two");
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("02.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete 1 track…" }));
 
     await waitFor(() => expect(screen.queryByText("Two")).toBeNull());
@@ -435,7 +436,7 @@ describe("deleting files that have unsaved changes", () => {
     fireEvent.click(inTree("Artist"));
     fireEvent.click(await within(treeOf()).findByRole("button", { name: "2024 Album", exact: true }));
     await screen.findByText("Two");
-    fireEvent.click(screen.getByRole("button", { name: "01.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("01.mp3") }));
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Edited" } });
     return { confirm, deletePaths };
   }
@@ -466,7 +467,7 @@ describe("deleting files that have unsaved changes", () => {
 
   it("says so for a single edited track, and discards its edit", async () => {
     const { confirm } = await draftInAlbum(true);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "01.mp3" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("01.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete 1 track…" }));
 
     expect(String(confirm.mock.calls[0][0])).toContain("This file has unsaved changes, which will be discarded.");
@@ -475,7 +476,7 @@ describe("deleting files that have unsaved changes", () => {
 
   it("does not mention unsaved changes for files that have none", async () => {
     const { confirm } = await draftInAlbum(false);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("02.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete 1 track…" }));
     expect(String(confirm.mock.calls[0][0])).not.toContain("unsaved");
   });

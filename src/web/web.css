@@ -2195,11 +2195,52 @@
   line-height: var(--sr-lh-tight);
   font-weight: var(--sr-fw-semibold);
 }
-.sr-cell--name .sr-mark-missing { font-size: var(--sr-fs-xs); line-height: var(--sr-lh-tight); }
+:is(.sr-cell--name, .sr-tags__id) .sr-mark-missing { font-size: var(--sr-fs-xs); line-height: var(--sr-lh-tight); }
 .sr-table--workspace td.sr-cell--marked { padding-inline: var(--sr-space-2); }
-/* Warning text is 4.11:1 on the hover fill and cannot sit on the selected one. */
-.sr-table--workspace tr:not(.is-selected):hover .sr-mark-missing { color: var(--sr-text); }
-.sr-table tr.is-selected .sr-mark-missing { color: var(--sr-selected-text); }
+/* What has been typed and not saved: italic behind a pencil, so it cannot be read as
+   what the file holds. */
+.sr-pending { color: var(--sr-text); font-style: italic; }
+.sr-pending::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-inline-end: var(--sr-space-4);
+  background: currentColor;
+  clip-path: polygon(0 100%, 0 72%, 66% 6%, 94% 34%, 28% 100%);
+}
+/* A list measures its own box to fold into "+N", so the box takes what the pencil leaves. */
+.sr-pending:has(> .sr-fit) { display: flex; align-items: center; min-width: 0; }
+.sr-pending > .sr-fit { flex: 1 1 0; }
+/* Holds the hidden sentence, which would otherwise stretch the page from a scrolled table. */
+.sr-removal { position: relative; }
+.sr-unsaved { color: var(--sr-primary-text); font-weight: var(--sr-fw-semibold); }
+/* Warning and primary text are 4.11:1 and 4.02:1 on the hover fill, and neither can sit
+   on the selected one. */
+.sr-table--workspace tr:not(.is-selected):hover .sr-mark-missing,
+.sr-table--workspace tr:not(.is-selected):hover .sr-unsaved { color: var(--sr-text); }
+.sr-table tr.is-selected .sr-mark-missing,
+.sr-table tr.is-selected .sr-unsaved,
+.sr-table tr.is-selected .sr-pending { color: var(--sr-selected-text); }
+/* A row with nothing unsaved gives its title two lines. When it needs both, the file name
+   wraps into a second column out of sight, so the row keeps its height. */
+.sr-table--workspace .sr-cell--name span[role="button"].sr-name--wrap {
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  justify-content: center;
+  column-gap: var(--sr-space-10);
+  height: calc(2em * var(--sr-lh-base) + 2 * var(--sr-space-4));
+  overflow: hidden;
+}
+.sr-table--workspace .sr-name--wrap > * { width: 100%; min-width: 0; }
+.sr-table--workspace .sr-name--wrap strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .sr-workspace__reasons {
   flex: none;
   margin: 0;
@@ -2795,13 +2836,15 @@
 }
 
 .sr-tags__id h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   margin: 0;
   overflow: hidden;
+  overflow-wrap: anywhere;
   font-size: var(--sr-fs-base);
   line-height: var(--sr-lh-base);
   font-weight: var(--sr-fw-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sr-tags__id p {

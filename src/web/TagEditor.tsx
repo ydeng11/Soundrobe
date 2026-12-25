@@ -630,6 +630,8 @@ export function TagEditor({
     : "Save";
 
   const hasSelection = tracks.length > 0;
+  // The file name sits on the line below and never stands in for a title.
+  const title = single ? drafts.value(single.path, "title").trim() : "";
   const limits = canStep ?? { prev: true, next: true };
 
   return (
@@ -638,7 +640,10 @@ export function TagEditor({
         <>
           <header className="sr-tags__head">
             <div className="sr-tags__id">
-              <h2>{single ? drafts.value(single.path, "title") || fileNameOf(single.path) : `${tracks.length} tracks selected`}</h2>
+              <h2 title={title || undefined}>
+                {!single ? `${tracks.length} tracks selected`
+                  : title || <span className="sr-mark-missing">Missing title</span>}
+              </h2>
               <p title={single?.path}>
                 {single ? fileNameOf(single.path) : "Blank fields stay as they are"}
                 {single && hasLrc !== undefined && (

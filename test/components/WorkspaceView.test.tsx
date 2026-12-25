@@ -7,6 +7,7 @@ import { COLUMNS_KEY } from "../../src/web/workspacePrefs";
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import { installDialogPolyfill } from "../helpers/dialog";
 import { installMemoryStorage } from "../helpers/storage";
+import { rowNamed } from "../helpers/rows";
 
 beforeAll(installDialogPolyfill);
 
@@ -394,7 +395,7 @@ describe("WorkspaceView", () => {
     fireEvent.click(inTree("Artist"));
     fireEvent.click(await within(treeOf()).findByRole("button", { name: "4 (Deluxe Edition)" }));
     await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
 
     const identity = await screen.findByTestId("workspace-identity");
     expect(identity.textContent).toContain("4 (Deluxe Edition)");
@@ -411,7 +412,7 @@ describe("WorkspaceView", () => {
     expect(screen.getByRole("heading", { name: "No matching tracks" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear track filter" }));
     expect(identity.querySelector("img")?.getAttribute("src")).toBe(coverDataUrl);
-    expect(within(screen.getByTestId("workspace-row")).getByRole("button", { name: "01.mp3" }).textContent).toContain("Track title");
+    expect(within(screen.getByTestId("workspace-row")).getByRole("button", { name: rowNamed("01.mp3") }).textContent).toContain("Track title");
     // The row leads with the album's own track number.
     expect(within(screen.getByTestId("workspace-row")).getByText("17", { selector: "td" })).toBeTruthy();
 
@@ -448,7 +449,7 @@ describe("WorkspaceView", () => {
       render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
       await screen.findByTestId("directory-tree");
       fireEvent.click(inTree("Artist"));
-      fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+      fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
       expect(screen.getByTestId("track-editor")).toBeTruthy();
 
       expect(screen.queryByLabelText("Close track editor")).toBeNull();
@@ -479,7 +480,7 @@ describe("WorkspaceView", () => {
     render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
     await screen.findByTestId("directory-tree");
     fireEvent.click(inTree("Artist"));
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
     const readsBeforeSave = api.readDirectory.mock.calls.length;
     fireEvent.change(screen.getByLabelText("Genre: Rock"), { target: { value: "Jazz" } });
     fireEvent.keyDown(screen.getByLabelText("Genre: Rock"), { key: "Enter" });
@@ -488,8 +489,8 @@ describe("WorkspaceView", () => {
     const inspector = screen.getByRole("complementary", { name: "Track editor" });
     expect((await within(inspector).findByRole("alert")).textContent).toContain("File is busy");
     expect(screen.getAllByTestId("workspace-row")[0].getAttribute("aria-selected")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }));
-    fireEvent.click(screen.getByRole("button", { name: "01.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("02.mp3") }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("01.mp3") }));
     expect(screen.getByLabelText("Genre: Jazz")).toBeTruthy();
     // The file that failed waits on a person beside the one that lacks a genre.
     expect(screen.getByRole("button", { name: "Needs attention (2)" })).toBeTruthy();
@@ -567,11 +568,11 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     return api;
   }
 
-  const rowOf = (name: string) => screen.getByRole("button", { name }).closest("tr") as HTMLElement;
+  const rowOf = (name: string) => screen.getByRole("button", { name: rowNamed(name) }).closest("tr") as HTMLElement;
 
   it("opens the row menu from the keyboard with focus on its first item, and Escape returns to the row", async () => {
     await setup([makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")]);
-    const name = await screen.findByRole("button", { name: "02.mp3" });
+    const name = await screen.findByRole("button", { name: rowNamed("02.mp3") });
     fireEvent.keyDown(name, { key: "F10", shiftKey: true });
 
     const menu = await screen.findByRole("menu");
@@ -591,7 +592,7 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       withDisc(`${ALBUM}/201.mp3`, "D2 T1", 2),
       withDisc(`${ALBUM}/202.mp3`, "D2 T2", 2),
     ]);
-    fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: rowNamed("201.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Select all of disc 2/ }));
 
     const selected = screen.getAllByTestId("workspace-row").map((row) => row.getAttribute("aria-selected"));
@@ -605,23 +606,23 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       withDisc(`${ALBUM}/101.mp3`, "D1 T1", 1, { discTotal: null }),
       withDisc(`${ALBUM}/201.mp3`, "D2 T1", 2, { discTotal: null }),
     ]);
-    fireEvent.contextMenu(await screen.findByRole("button", { name: "201.mp3" }));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: rowNamed("201.mp3") }));
     expect(await screen.findByRole("menuitem", { name: /Select all of disc 2/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /Select all tracks/ })).toBeNull();
   });
 
   it("labels the same action Select all tracks when the album has one disc", async () => {
     await setup([makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")]);
-    fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Select all tracks/ }));
     expect(screen.getAllByTestId("workspace-row").every((row) => row.getAttribute("aria-selected") === "true")).toBe(true);
   });
 
   it("keeps a multi-selection when the context click lands inside it", async () => {
     await setup([makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two"), makeTrack(`${ALBUM}/03.mp3`, "Three")]);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
-    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
-    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("02.mp3") }), { shiftKey: true });
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("02.mp3") }));
     const menu = await screen.findByRole("menu", { name: "Actions for 2 tracks" });
     expect(within(menu).getByRole("menuitem", { name: /More tags/ }).textContent).toContain("2 tracks");
     expect(rowOf("01.mp3").getAttribute("aria-selected")).toBe("true");
@@ -629,14 +630,14 @@ describe("WorkspaceView editor, row menu and More tags", () => {
 
   it("offers Find album metadata only inside an album folder", async () => {
     await setup([makeTrack(`${ALBUM}/01.mp3`, "One")]);
-    fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
     const artistMenu = await screen.findByRole("menu");
     expect(within(artistMenu).queryByRole("menuitem", { name: /Find album metadata/ })).toBeNull();
     fireEvent.keyDown(artistMenu, { key: "Escape" });
 
     fireEvent.click(inTree("2024 Album"));
     await waitFor(() => expect(screen.getByTestId("workspace-identity").getAttribute("data-kind")).toBe("album"));
-    fireEvent.contextMenu(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
     expect(await screen.findByRole("menuitem", { name: /Find album metadata/ })).toBeTruthy();
   });
 
@@ -644,8 +645,8 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     const tracks = [makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")];
     tracks[1].genre = "Pop";
     const api = await setup(tracks);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
-    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("02.mp3") }), { shiftKey: true });
 
     // Each genre shows on its own, counted, since neither is on both tracks.
     expect(screen.getByLabelText("Genre: Rock, on 1 of 2 tracks")).toBeTruthy();
@@ -667,9 +668,9 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       makeTrack(`${ALBUM}/02.mp3`, "Two"),
     ];
     const api = await setup(tracks);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
-    fireEvent.click(screen.getByRole("button", { name: "02.mp3" }), { shiftKey: true });
-    fireEvent.contextMenu(screen.getByRole("button", { name: "02.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("02.mp3") }), { shiftKey: true });
+    fireEvent.contextMenu(screen.getByRole("button", { name: rowNamed("02.mp3") }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /More tags/ }));
 
     fireEvent.change(await screen.findByLabelText("Artists: Guest"), { target: { value: "Visitor" } });
@@ -683,7 +684,7 @@ describe("WorkspaceView editor, row menu and More tags", () => {
   it("shows and removes a guest credit in the editor without opening More tags", async () => {
     const guest = { ...makeTrack(`${ALBUM}/01.mp3`, "One"), artists: ["Artist", "Guest"] };
     const api = await setup([guest]);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
     expect(screen.getByLabelText("Artist: Guest")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove Guest" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -708,14 +709,14 @@ describe("WorkspaceView editor, row menu and More tags", () => {
 
   it("Enter on a row moves focus into the editor's Title field", async () => {
     await setup([makeTrack(`${ALBUM}/01.mp3`, "One")]);
-    fireEvent.keyDown(await screen.findByRole("button", { name: "01.mp3" }), { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("button", { name: rowNamed("01.mp3") }), { key: "Enter" });
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Title")));
   });
 
   it("steps to the next track from the editor and keeps the draft of the one it left", async () => {
     const tracks = [makeTrack(`${ALBUM}/01.mp3`, "One"), makeTrack(`${ALBUM}/02.mp3`, "Two")];
     const api = await setup(tracks);
-    fireEvent.click(await screen.findByRole("button", { name: "01.mp3" }));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
     fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
     fireEvent.keyDown(screen.getByLabelText("Genre"), { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
@@ -806,6 +807,180 @@ describe("WorkspaceView editor, row menu and More tags", () => {
       fireEvent.click(screen.getByRole("button", { name: "Filter Genres" }));
       fireEvent.change(screen.getByRole("textbox", { name: "Filter Genres" }), { target: { value: "missing" } });
       expect(screen.queryByTestId("workspace-row")).toBeNull();
+    });
+  });
+
+  describe("unsaved values in the table", () => {
+    const rowAt = (file: string) =>
+      document.querySelector<HTMLElement>(`tr[data-row-path="${ALBUM}/${file}"]`)!;
+    const cellOf = (file: string, column: string) => rowAt(file).querySelector<HTMLElement>(`td[data-column="${column}"]`)!;
+    const nameOf = (file: string) => cellOf(file, "fileName").querySelector('[role="button"]')!.getAttribute("aria-label");
+    const pendingIn = (element: HTMLElement) => element.querySelector(".sr-pending")?.textContent;
+    const select = (file: string) => fireEvent.click(within(rowAt(file)).getByRole("button"));
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    // The artist page's own artwork is labelled "Artist" too, so look in the editor.
+    const addValue = (label: "Artist" | "Album artist" | "Genre", value: string) => {
+      const box = within(screen.getByTestId("track-editor")).getByLabelText(label);
+      fireEvent.change(box, { target: { value } });
+      fireEvent.keyDown(box, { key: "Enter" });
+    };
+    const order = () => screen.getAllByTestId("workspace-row").map((row) => row.dataset.rowPath!.split("/").pop());
+    const numbered = (count: number, extra: (number: number) => Partial<TrackData> = () => ({})) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...makeTrack(`${ALBUM}/0${index + 1}.mp3`, `Track 0${index + 1}`),
+        trackNumber: index + 1,
+        ...extra(index + 1),
+      }));
+
+    it("shows each title typed with Alt+Down in its own row, marked as unsaved", async () => {
+      await setup(numbered(4));
+      select("01.mp3");
+      const titles = ["Airbag", "Paranoid Android", "Subterranean Homesick Alien", "Exit Music"];
+      for (const title of titles) {
+        type("Title", title);
+        fireEvent.keyDown(screen.getByLabelText("Title"), { key: "ArrowDown", altKey: true });
+      }
+
+      titles.forEach((title, index) => {
+        const file = `0${index + 1}.mp3`;
+        const cell = cellOf(file, "fileName");
+        expect(pendingIn(cell)).toBe(title);
+        expect(cell.querySelector("small")!.textContent).toBe(`Unsaved ${file}`);
+        expect(nameOf(file)).toBe(`${title}, ${file}, unsaved changes`);
+        expect(cell.title).toBe(`${title}\n${file}\nUnsaved. The file has “Track 0${index + 1}”.`);
+      });
+    });
+
+    it("keeps every row where the files put it while values that sort and filter them are typed", async () => {
+      await setup(numbered(3, (number) => ({ year: `200${number}`, ...(number === 2 ? { genre: null } : {}) })));
+      fireEvent.click(screen.getByRole("button", { name: /^Year/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Filter Track" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter Track" }), { target: { value: "track" } });
+      expect(order()).toEqual(["01.mp3", "02.mp3", "03.mp3"]);
+
+      select("03.mp3");
+      type("Year", "1999");
+      type("Title", "Zebra");
+      expect(order()).toEqual(["01.mp3", "02.mp3", "03.mp3"]);
+
+      // Needs attention reads the file too, so filling the gap keeps the row until it is saved.
+      fireEvent.click(screen.getByRole("button", { name: "Needs attention (1)" }));
+      select("02.mp3");
+      addValue("Genre", "Jazz");
+      expect(order()).toEqual(["02.mp3"]);
+      expect(screen.getByTestId("attention-reasons").textContent)
+        .toBe("1 missing genre. Unsaved changes are not counted.");
+    });
+
+    it("keeps the mark through a failed save, shows the values read back after a good one, and drops it on Cancel", async () => {
+      const [file] = numbered(1);
+      const writeTracks = vi.fn()
+        .mockRejectedValueOnce(new Error("File is busy"))
+        .mockResolvedValueOnce({ tracks: [{ ...file, title: "Read back" }], failures: [] });
+      await setup([file], { writeTracks });
+      select("01.mp3");
+      type("Title", "Typed");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await screen.findByRole("button", { name: "Retry save" });
+      expect(pendingIn(cellOf("01.mp3", "fileName"))).toBe("Typed");
+      expect(within(rowAt("01.mp3")).getByText("Unsaved").title).toBe("Not saved: File is busy");
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
+      await screen.findByText("Tags saved to file");
+      expect(rowAt("01.mp3").querySelector(".sr-pending")).toBeNull();
+      expect(within(rowAt("01.mp3")).queryByText("Unsaved")).toBeNull();
+      expect(nameOf("01.mp3")).toBe("Read back, 01.mp3");
+
+      type("Title", "Second thoughts");
+      expect(pendingIn(cellOf("01.mp3", "fileName"))).toBe("Second thoughts");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(rowAt("01.mp3").querySelector(".sr-pending")).toBeNull();
+      expect(nameOf("01.mp3")).toBe("Read back, 01.mp3");
+    });
+
+    it("shows each typed value in its own cell, written as Save will write it", async () => {
+      await setup(numbered(1, () => ({ genre: null })));
+      select("01.mp3");
+      addValue("Artist", "Guest");
+      addValue("Album artist", "Orchestra");
+      addValue("Genre", "Jazz");
+      addValue("Genre", "Funk");
+      type("Track", "7");
+
+      expect(pendingIn(cellOf("01.mp3", "artists"))).toBe("Artist, Guest");
+      expect(pendingIn(cellOf("01.mp3", "albumArtist"))).toBe("Artist & Orchestra");
+      expect(pendingIn(cellOf("01.mp3", "genres"))).toBe("Jazz; Funk");
+      expect(pendingIn(rowAt("01.mp3").querySelector<HTMLElement>(".sr-track-number")!)).toBe("7");
+      expect(cellOf("01.mp3", "artists").title).toBe("Unsaved. The file has “Artist”.");
+      expect(cellOf("01.mp3", "genres").title).toBe("Unsaved. The file has no genre.");
+      // A filled gap is typing now, not a gap.
+      expect(cellOf("01.mp3", "genres").querySelector(".sr-mark-missing")).toBeNull();
+      expect(cellOf("01.mp3", "albums").querySelector(".sr-pending")).toBeNull();
+    });
+
+    it("strikes through a value that Save would remove, and says so in words", async () => {
+      await setup(numbered(1));
+      select("01.mp3");
+      type("Year", "");
+
+      const cell = cellOf("01.mp3", "year");
+      expect(cell.querySelector("del.sr-pending")!.textContent).toBe("2024");
+      expect(cell.querySelector(".sr-sr-only")!.textContent).toBe("Year 2024 will be removed");
+      expect(cell.title).toBe("Unsaved. The file has “2024”.");
+    });
+
+    it("says a row is unsaved when the changed tag has no column", async () => {
+      await setup(numbered(1));
+      select("01.mp3");
+      type("Disc", "2");
+
+      const word = within(rowAt("01.mp3")).getByText("Unsaved");
+      expect(word.title).toBe("Unsaved: Disc");
+      type("Title", "Typed");
+      expect(within(rowAt("01.mp3")).getByText("Unsaved", { selector: ".sr-unsaved" }).title).toBe("Unsaved: Disc and Title");
+    });
+
+    it("names each row by its title, and never lets the file name stand in for one", async () => {
+      await setup([
+        makeTrack(`${ALBUM}/01.mp3`, "Airbag"),
+        { ...makeTrack(`${ALBUM}/04.mp3`, "x"), title: null, trackNumber: 4 },
+      ]);
+      expect(nameOf("01.mp3")).toBe("Airbag, 01.mp3");
+      expect(cellOf("01.mp3", "fileName").title).toBe("Airbag\n01.mp3");
+      expect(nameOf("04.mp3")).toBe("Missing title, 04.mp3");
+      expect(cellOf("04.mp3", "fileName").title).toBe("Missing title\n04.mp3");
+
+      const editor = () => within(screen.getByTestId("track-editor"));
+      select("04.mp3");
+      const heading = editor().getByRole("heading", { name: "Missing title" });
+      expect(heading.querySelector(".sr-mark-missing")).toBeTruthy();
+      expect(heading.nextElementSibling!.textContent).toContain("04.mp3");
+      select("01.mp3");
+      expect(editor().getByRole("heading", { name: "Airbag" }).title).toBe("Airbag");
+    });
+
+    it("gives a title two lines only while its row has nothing unsaved to say", async () => {
+      await setup(numbered(2));
+      const name = (file: string) => cellOf(file, "fileName").querySelector('[role="button"]')!;
+      select("01.mp3");
+      type("Title", "Typed");
+      expect(name("01.mp3").classList.contains("sr-name--wrap")).toBe(false);
+      expect(name("02.mp3").classList.contains("sr-name--wrap")).toBe(true);
+    });
+
+    it("keeps the Unsaved word when the Title column is shown", async () => {
+      const restore = installMemoryStorage();
+      try {
+        window.localStorage.setItem(COLUMNS_KEY, JSON.stringify(["fileName", "title", "artists", "albums", "year", "genres"]));
+        await setup(numbered(1));
+        select("01.mp3");
+        type("Title", "Typed");
+        expect(cellOf("01.mp3", "fileName").textContent).toBe("Unsaved 01.mp3");
+        expect(pendingIn(cellOf("01.mp3", "title"))).toBe("Typed");
+      } finally {
+        restore();
+      }
     });
   });
 
@@ -912,6 +1087,19 @@ describe("WorkspaceView review reasons", () => {
     expect(screen.getByTestId("attention-reasons").textContent).toBe("2 in an album under review.");
   });
 
+  it("leaves the review highlight off a cell that shows what was typed", async () => {
+    await openAlbum(reviewed("ai_genre_fill"));
+    await screen.findByTestId("album-review");
+    const [row] = screen.getAllByTestId("workspace-row");
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "Jazz" } });
+    fireEvent.keyDown(screen.getByLabelText("Genre"), { key: "Enter" });
+
+    const genre = row.querySelector<HTMLElement>('td[data-column="genres"]')!;
+    expect(genre.classList.contains("sr-cell--review")).toBe(false);
+    expect(genre.title).toBe("Unsaved. The file has “Rock”.");
+  });
+
   it("highlights only the tags the reason concerns, with the reasoning on hover and focus", async () => {
     await openAlbum(reviewed("ai_genre_fill"));
 
@@ -920,10 +1108,11 @@ describe("WorkspaceView review reasons", () => {
     const genre = row.querySelector<HTMLElement>('td[data-column="genres"]')!;
     expect(genre.classList.contains("sr-cell--review")).toBe(true);
     expect(genre.title).toContain("The AI filled in a missing genre");
+    expect(row.querySelector<HTMLElement>('td[data-column="fileName"]')!.title).toBe("One\n01.flac");
     // The title shows in the file-name cell while the Title column is hidden; a genre fill leaves it alone.
     expect(row.querySelector('td[data-column="fileName"]')?.classList.contains("sr-cell--review")).toBe(false);
 
-    fireEvent.click(within(row).getByRole("button", { name: "01.flac" }));
+    fireEvent.click(within(row).getByRole("button", { name: rowNamed("01.flac") }));
     // Genre's box of values carries the highlight.
     expect(screen.getByLabelText("Genre").closest(".sr-values")?.classList.contains("is-review")).toBe(true);
     expect(screen.getByLabelText("Title").classList.contains("is-review")).toBe(false);
@@ -983,7 +1172,7 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
     const view = render(<WorkspaceView {...props} />);
     await screen.findByTestId("directory-tree");
     fireEvent.click(inTree("Artist"));
-    await screen.findByRole("button", { name: "n1.mp3" });
+    await screen.findByRole("button", { name: rowNamed("n1.mp3") });
     await open("New Folder", "n1.mp3");
     typeTitle("n1.mp3", "First typed");
     typeTitle("n2.mp3", "Second typed");
@@ -993,14 +1182,14 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
   async function open(album: string, file: string) {
     fireEvent.click(inTree(album));
     await waitFor(() => expect(screen.getByRole("heading", { name: album, level: 1 })).toBeTruthy());
-    await screen.findByRole("button", { name: file });
+    await screen.findByRole("button", { name: rowNamed(file) });
   }
   const typeTitle = (file: string, title: string) => {
-    fireEvent.click(screen.getByRole("button", { name: file }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed(file) }));
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: title } });
   };
   const titleOf = (file: string) => {
-    fireEvent.click(screen.getByRole("button", { name: file }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed(file) }));
     return (screen.getByLabelText("Title") as HTMLInputElement).value;
   };
   const bothTyped = () => {
@@ -1027,14 +1216,14 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
     await within(treeOf()).findByRole("button", { name: "Old Artist" });
     fireEvent.change(screen.getByLabelText("Library"), { target: { value: "0" } });
     fireEvent.click(await within(treeOf()).findByRole("button", { name: "Artist", exact: true }));
-    await screen.findByRole("button", { name: "n1.mp3" });
+    await screen.findByRole("button", { name: rowNamed("n1.mp3") });
     await open("New Folder", "n1.mp3");
     bothTyped();
 
     view.rerender(<WorkspaceView {...props} openAlbumPath={OK} />);
-    await screen.findByRole("button", { name: "a1.mp3" });
+    await screen.findByRole("button", { name: rowNamed("a1.mp3") });
     view.rerender(<WorkspaceView {...props} openAlbumPath={NEW} />);
-    await screen.findByRole("button", { name: "n1.mp3" });
+    await screen.findByRole("button", { name: rowNamed("n1.mp3") });
     bothTyped();
   });
 
@@ -1078,7 +1267,7 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
 
   it("selects the other unsaved files of this folder from their count, and keeps the keyboard there", async () => {
     await draftTwoTitles();
-    fireEvent.click(screen.getByRole("button", { name: "n1.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: rowNamed("n1.mp3") }));
     fireEvent.click(screen.getByRole("button", { name: "1 other file in this folder" }));
     expect(selectedRows()).toEqual(["n2.mp3"]);
     await waitFor(() => expect((document.activeElement as HTMLElement).dataset.rowPath).toBe(`${NEW}/n2.mp3`));
@@ -1117,7 +1306,7 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
     const reads = api.readDirectory.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(api.readDirectory.mock.calls.length).toBeGreaterThan(reads));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "n1.mp3" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: rowNamed("n1.mp3") })).toBeNull());
 
     fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
     await screen.findByRole("button", { name: "Discard its changes…" });
@@ -1137,7 +1326,7 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
     render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
     await screen.findByTestId("directory-tree");
     fireEvent.click(inTree("Artist"));
-    await screen.findByRole("button", { name: "d1.mp3" });
+    await screen.findByRole("button", { name: rowNamed("d1.mp3") });
     typeTitle("d1.mp3", "Typed");
 
     const read = api.readDirectory.getMockImplementation()!;

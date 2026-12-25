@@ -1230,4 +1230,6 @@ Measured in Chromium with the default columns. The reference shares in `columns.
 | --- | --- | --- | --- |
 | Column widths at 1920x1080 (1230px table: Track, Artists, Albums, Album Artist, Year, Genres) | 188px for each of the six | 302.9 / 160.1 / 257.6 / 174.1 / 97.5 / 135.8px, beside `#` 44px and Time 58px | `calc(% - px)` is ignored in a fixed table; the widths are now computed in pixels from the measured pane |
 | Track column at 390x844 (table at its 750px floor) | 108px | 174px | Same |
+| Row state | Unsaved edits show in the editor only | Unsaved values in the row, italic behind a pencil, with a semibold **Unsaved** in `--sr-primary-text`: 5.03:1 plain, 4.51:1 on the review tint; `--sr-text` on hover (11.74:1) and `--sr-selected-text` on the selected row (6.93:1) | A batch written by one Save has to be checkable |
+| Title in a row and in the editor heading | One clipped line | Two lines in a row with nothing unsaved (53px, unchanged); three in the heading | The title is what tells two movements apart |
 | Missing required tags | An empty cell | A boxed **Missing** in `--sr-warning-text`: 5.14:1 plain, 4.60:1 on the review tint; `--sr-text` on hover (11.74:1) and `--sr-selected-text` on the selected row (6.93:1) | A gap has to be found without reading every cell for emptiness, and not by colour alone |

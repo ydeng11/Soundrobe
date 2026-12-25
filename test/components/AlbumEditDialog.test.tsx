@@ -117,6 +117,17 @@ describe("AlbumEditDialog", () => {
     expect(await screen.findByText("Tags saved to 2 files")).toBeTruthy();
   });
 
+  it("shows a typed value in its row, as the workspace does", async () => {
+    await openDialog();
+    const rows = () => screen.getAllByTestId("workspace-row");
+    fireEvent.click(within(rows()[0]).getByRole("button"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Typed" } });
+
+    expect(rows()[0].querySelector(".sr-pending")!.textContent).toBe("Typed");
+    expect(within(rows()[0]).getByText("Unsaved")).toBeTruthy();
+    expect(within(rows()[1]).queryByText("Unsaved")).toBeNull();
+  });
+
   it("asks before Escape throws away unsaved edits, and closes freely when there are none", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const { onClose } = await openDialog();

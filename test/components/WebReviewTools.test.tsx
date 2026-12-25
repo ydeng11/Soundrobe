@@ -16,6 +16,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { DirectoryData, TrackData } from "../../src/shared/desktop-api";
 import type { MonitoredRelease } from "../../src/shared/web-adapter";
 import { WorkspaceView } from "../../src/web/WorkspaceView";
+import { rowNamed } from "../helpers/rows";
 
 afterEach(cleanup);
 
@@ -515,7 +516,7 @@ describe("Convert", () => {
     fireEvent.click(await screen.findByTestId("convert-preset-Artist - Title filename"));
     fireEvent.click(screen.getByTestId("convert-apply"));
 
-    const renamed = await screen.findByRole("button", { name: "Artist Alpha - Opening Track.flac" });
+    const renamed = await screen.findByRole("button", { name: rowNamed("Artist Alpha - Opening Track.flac") });
     fireEvent.click(renamed);
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Typed, not saved");
   });
