@@ -1494,6 +1494,34 @@ describe("WorkspaceView keeps the row being edited in view", () => {
     expect(inspector.scrollTop).toBe(30);
   });
 
+  // The field has the focus and takes the typing, so it must not be under the footer or past the fold.
+  it("brings the field a double-click opens into view, above the footer", async () => {
+    stubWindowSize(1280, 720);
+    await openArtist();
+    // As in a browser: focus() scrolls to an element that did not have the focus,
+    // and select() gives an input the focus without scrolling.
+    const nativeFocus = HTMLElement.prototype.focus;
+    const scrolledTo: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+      if (document.activeElement !== this) scrolledTo.push(this);
+      nativeFocus.call(this);
+    });
+    vi.spyOn(HTMLInputElement.prototype, "select").mockImplementation(function (this: HTMLInputElement) {
+      nativeFocus.call(this);
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const top = this.matches(".sr-tags__foot") ? 200 : this.matches('[data-field="year"]') ? 204 : 100;
+      return { top, bottom: top + 26, height: 26, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+
+    fireEvent.doubleClick(screen.getAllByTestId("workspace-row")[1].querySelector('td[data-column="year"]')!);
+
+    const year = screen.getByLabelText("Year");
+    expect(document.activeElement).toBe(year);
+    expect(scrolledTo).toContain(year);
+    expect(screen.getByRole("complementary", { name: "Track editor" }).scrollTop).toBe(30);
+  });
+
   it("scrolls to a row that stayed when the hidden ones are deselected", async () => {
     stubWindowSize(1280, 720);
     stubRowGeometry({ tableHeight: 139 });

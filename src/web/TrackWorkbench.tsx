@@ -16,7 +16,7 @@ import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { TagEditor } from "./TagEditor";
 import { TrackTable } from "./TrackTable";
 import { fileNameOf, type WebTableColumnKey } from "./columns";
-import { revealRow, useMediaQuery, useWidth } from "./layout";
+import { clearFooter, revealRow, useMediaQuery, useWidth } from "./layout";
 import type { TrackReview } from "./review";
 import { SHARED_FIELDS, type KeyField } from "./tags";
 import { arrangeTracks, useTableView } from "./trackTableView";
@@ -140,15 +140,17 @@ export function TrackWorkbench({
     const target = pendingFocus.current;
     if (!target) return;
     pendingFocus.current = null;
-    let element: HTMLElement | null | undefined;
     if (target.kind === "row") {
-      element = rowElement(target.path);
-    } else {
-      const field = target.field ?? (editorTracks.length > 1 ? SHARED_FIELDS[0] : "title");
-      element = workElement.current?.querySelector<HTMLElement>(`.sr-tags [data-field="${field}"]`);
-      if (element instanceof HTMLInputElement) element.select();
+      rowElement(target.path)?.focus();
+      return;
     }
+    const field = target.field ?? (editorTracks.length > 1 ? SHARED_FIELDS[0] : "title");
+    const element = workElement.current?.querySelector<HTMLElement>(`.sr-tags [data-field="${field}"]`);
+    // Focus first: it scrolls the field into view, and select() would take the focus without scrolling.
     element?.focus();
+    if (element instanceof HTMLInputElement) element.select();
+    const footer = inspectorRef.current?.querySelector(".sr-tags__foot");
+    if (element && footer) clearFooter(element, footer);
   });
 
   React.useLayoutEffect(() => {
