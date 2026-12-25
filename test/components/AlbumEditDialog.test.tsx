@@ -179,8 +179,7 @@ describe("AlbumEditDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("b.flac");
-    expect(alert.textContent).toContain("locked");
+    expect(alert.textContent).toBe("1 of 2 selected files was not saved. locked. Your changes are kept.");
   });
 
   it("reaches tags the editor has no field for through More tags, read only once opened", async () => {

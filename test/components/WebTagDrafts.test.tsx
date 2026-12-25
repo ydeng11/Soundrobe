@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { TrackData } from "../../src/shared/desktop-api";
-import { FILE_GONE, useTagDrafts } from "../../src/web/useTagDrafts";
+import { FILE_GONE, draftGroups, useTagDrafts, type FileDraft } from "../../src/web/useTagDrafts";
 
 function track(path: string, overrides: Partial<TrackData> = {}): TrackData {
   return {
@@ -301,5 +301,45 @@ describe("useTagDrafts", () => {
     act(() => result.current.setField("/a", "year", "2019"));
     await act(() => result.current.save());
     expect(writeTracks).not.toHaveBeenCalled();
+  });
+});
+
+describe("draftGroups", () => {
+  const ROOTS = [{ id: "m", name: "Music", path: "/music" }, { id: "a", name: "Archive", path: "/archive" }];
+  const library = { roots: ROOTS, openRoot: "/music" };
+  const drafted = (paths: string[], failure: (path: string) => string | null = () => null) =>
+    Object.fromEntries(paths.map((path): [string, FileDraft] =>
+      [path, { base: track(path), fields: { year: "2001" }, failure: failure(path) }]));
+  const OK1 = "/music/Radiohead/OK Computer/01.flac";
+  const OK2 = "/music/Radiohead/OK Computer/02.flac";
+
+  it("splits the selection from the rest of the folder, and names other albums as the tree does", () => {
+    // The person has to know which albums Save is about to write. "CD1" names none of them.
+    const rainbows = ["/music/Radiohead/In Rainbows/CD1/01.flac", "/music/Radiohead/In Rainbows/CD2/01.flac"];
+    const loose = "/music/Solo Artist/loose.flac";
+    const archived = "/archive/Unknown Artist/New Folder/x.flac";
+    const groups = draftGroups(drafted([OK1, OK2, ...rainbows, loose, archived]), [OK1, OK2], [OK1], library);
+    expect(groups.here).toEqual([OK1]);
+    expect(groups.otherHere).toEqual([OK2]);
+    expect(groups.elsewhere).toEqual([
+      { folder: "/music/Radiohead/In Rainbows", label: "In Rainbows", paths: rainbows, gone: false },
+      { folder: "/music/Solo Artist", label: "Solo Artist", paths: [loose], gone: false },
+      { folder: "/archive/Unknown Artist/New Folder", label: "New Folder (Archive)", paths: [archived], gone: false },
+    ]);
+  });
+
+  it("puts the artist in front of two albums with one name", () => {
+    const paths = ["/music/Queen/Greatest Hits/01.flac", "/music/ABBA/Greatest Hits/01.flac"];
+    expect(draftGroups(drafted(paths), [], [], library).elsewhere.map((group) => group.label))
+      .toEqual(["Queen / Greatest Hits", "ABBA / Greatest Hits"]);
+  });
+
+  it("lists files that left the disk apart from the rest of their album", () => {
+    // Opening the album would not show them, so they need their own way out.
+    const groups = draftGroups(drafted([OK1, OK2], (path) => (path === OK2 ? FILE_GONE : null)), [], [], library);
+    expect(groups.elsewhere.map(({ label, paths, gone }) => [label, paths, gone])).toEqual([
+      ["OK Computer", [OK1], false],
+      ["OK Computer", [OK2], true],
+    ]);
   });
 });

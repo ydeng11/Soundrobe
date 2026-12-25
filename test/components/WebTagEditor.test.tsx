@@ -35,11 +35,19 @@ const B = track("/m/b.flac", { title: "B", album: "Second Album" });
 function Harness({
   selection,
   writeTracks,
+  open,
+  checkFileExists = async () => true,
   ...props
-}: { selection: TrackData[]; writeTracks: Window["api"]["writeTracks"] } & Partial<TagEditorProps>) {
-  const all = [A, B, ...selection.filter((item) => item.path !== A.path && item.path !== B.path)];
+}: {
+  selection: TrackData[];
+  writeTracks: Window["api"]["writeTracks"];
+  /** The open folder's files, when the test moves to another folder. */
+  open?: TrackData[];
+  checkFileExists?: Window["api"]["checkFileExists"];
+} & Partial<TagEditorProps>) {
+  const all = open ?? [A, B, ...selection.filter((item) => item.path !== A.path && item.path !== B.path)];
   const drafts = useTagDrafts({
-    api: { writeTracks, checkFileExists: async () => true },
+    api: { writeTracks, checkFileExists },
     tracks: all,
     viewKey: selection.map((item) => item.path).join("\n"),
     onWritten: () => undefined,
@@ -475,5 +483,250 @@ describe("TagEditor renaming then removing a chip", () => {
     fireEvent.click(button("Save"));
     await screen.findByText("Tags saved to file");
     expect(writeTracks).toHaveBeenCalledWith([{ path: G.path, fields: { artists: ["Lead"], artist: "Lead" } }]);
+  });
+});
+
+describe("TagEditor footer: what is unsaved, and what was saved", () => {
+  const C = track("/m/c.flac", { title: "C" });
+  const message = () => screen.getByTestId("editor-message");
+  const others = () => screen.queryByTestId("editor-other-drafts");
+  const type = (label: "Title" | "Year", value: string) => fireEvent.change(input(label), { target: { value } });
+
+  /** Renders the editor and lets a test move the selection, keeping the drafts. */
+  function editor(writeTracks: Window["api"]["writeTracks"] = okWrite(), props: Partial<React.ComponentProps<typeof Harness>> = {}) {
+    const view = render(<Harness selection={[A]} writeTracks={writeTracks} {...props} />);
+    const select = (selection: TrackData[], next: Partial<React.ComponentProps<typeof Harness>> = {}) =>
+      view.rerender(<Harness selection={selection} writeTracks={writeTracks} {...props} {...next} />);
+    return { writeTracks, select };
+  }
+
+  it("counts the unsaved files outside the selection on their own line, and each count selects them", () => {
+    const onShowDrafts = vi.fn();
+    const { select } = editor(okWrite(), { onShowDrafts });
+    type("Title", "Typed");
+    expect(message().textContent).toBe("Unsaved: Title. Ctrl+S saves.");
+    expect(others()).toBeNull();
+
+    select([B]);
+    expect(message().textContent).toBe("No changes");
+    expect(others()!.textContent).toBe("Unsaved: 1 other file in this folder. Discard all unsaved (1)…");
+    const count = button("1 other file in this folder");
+    expect(count.title).toBe("Select these files");
+    fireEvent.click(count);
+    expect(onShowDrafts).toHaveBeenCalledWith([A.path], null);
+
+    type("Year", "2001");
+    expect(others()!.textContent).toBe("Also unsaved: 1 other file in this folder. Discard all unsaved (2)…");
+    expect(button("Save 2 files")).toBeTruthy();
+
+    select([]);
+    expect(others()!.textContent).toBe("Unsaved: 2 files in this folder. Discard all unsaved (2)…");
+  });
+
+  it("cancels only the selected files, and not at all when only unselected files have drafts", () => {
+    const { select } = editor();
+    type("Title", "Typed A");
+    select([B]);
+    type("Title", "Typed B");
+    select([C]);
+    expect(button("Cancel").disabled).toBe(true);
+    type("Title", "Typed C");
+    expect(button("Cancel").title).toBe("Discard the unsaved changes to this file");
+
+    select([A, B]);
+    expect(button("Cancel").title).toBe("Discard the unsaved changes to 2 selected files");
+    select([B]);
+    fireEvent.click(button("Cancel"));
+    expect(input("Title").value).toBe("B");
+    select([A]);
+    expect(input("Title").value).toBe("Typed A");
+    select([C]);
+    expect(input("Title").value).toBe("Typed C");
+  });
+
+  it("discards everything only through its own control, after saying how many files that is", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { select } = editor();
+    type("Title", "Typed A");
+    select([B]);
+    type("Title", "Typed B");
+
+    fireEvent.click(button("Discard all unsaved (2)…"));
+    expect(confirm).toHaveBeenCalledWith(
+      "Discard unsaved changes to 2 files?\n\nThis includes files that are not selected. The files themselves are not changed.",
+    );
+    expect(input("Title").value).toBe("Typed B");
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(button("Discard all unsaved (2)…"));
+    expect(input("Title").value).toBe("B");
+    expect(others()).toBeNull();
+    expect(button("Save").disabled).toBe(true);
+    confirm.mockRestore();
+  });
+
+  it("keeps a confirmation while the same selection stays, and drops it when the selection changes", async () => {
+    const { select } = editor();
+    type("Title", "Typed");
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to file");
+    select([A]);
+    expect(message().textContent).toBe("Tags saved to file");
+    select([B]);
+    expect(message().textContent).toBe("No changes");
+  });
+
+  it("names the file, or says how many, when what was saved is not selected", async () => {
+    const { select } = editor();
+    type("Title", "Typed");
+    select([B]);
+    fireEvent.click(button("Save"));
+    await screen.findByText("Tags saved to a.flac, which is not selected");
+
+    select([A]);
+    type("Title", "Again");
+    select([B]);
+    type("Title", "Also");
+    select([C]);
+    fireEvent.click(button("Save 2 files"));
+    await screen.findByText("Tags saved to 2 files that are not selected");
+
+    select([A]);
+    type("Title", "Third");
+    select([B]);
+    type("Title", "Fourth");
+    fireEvent.click(button("Save 2 files"));
+    await screen.findByText("Tags saved to 2 files, 1 of them not selected");
+  });
+
+  it("keeps a failure with its file: said when selected, counted and retryable when not", async () => {
+    // "Your changes are kept" used to follow the reader to albums that had none.
+    const writeTracks = vi.fn()
+      .mockRejectedValueOnce(new Error("disk is read-only"))
+      .mockImplementation(okWrite());
+    const { select } = editor(writeTracks);
+    type("Title", "Typed");
+    fireEvent.click(button("Save"));
+    await screen.findByText("Not saved. disk is read-only. Your changes are kept.");
+    expect(screen.getByRole("alert")).toBe(message());
+
+    select([B]);
+    expect(message().textContent).toBe("No changes");
+    expect(others()!.textContent)
+      .toBe("Unsaved: 1 other file in this folder, which failed to save. Discard all unsaved (1)…");
+    expect(screen.getByRole("alert")).toBe(others());
+
+    select([A]);
+    expect(message().textContent).toBe("Not saved. disk is read-only. Your changes are kept.");
+    select([B]);
+    fireEvent.click(button("Retry save"));
+    await screen.findByText("Tags saved to a.flac, which is not selected");
+  });
+
+  it("stops reporting a failure once its edits are discarded", async () => {
+    editor(vi.fn().mockRejectedValue(new Error("disk is read-only")));
+    type("Title", "Typed");
+    fireEvent.click(button("Save"));
+    await screen.findByRole("alert");
+    fireEvent.click(button("Cancel"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(message().textContent).toBe("No changes");
+  });
+
+  it("says how many of the selected files failed, naming one only when the reasons differ", async () => {
+    const writeTracks = vi.fn()
+      .mockResolvedValueOnce({ tracks: [track(A.path)], failures: [{ path: B.path, error: "locked" }] })
+      .mockResolvedValueOnce({
+        tracks: [],
+        failures: [{ path: A.path, error: "permission denied" }, { path: B.path, error: "locked" }],
+      });
+    const { select } = editor(writeTracks);
+    select([A, B]);
+    add("Genre", "Jazz");
+    fireEvent.click(button("Save 2 files"));
+    await screen.findByText("1 of 2 selected files was not saved. locked. Your changes are kept.");
+
+    add("Genre", "Blues");
+    fireEvent.click(button("Retry save"));
+    await screen.findByText("2 of 2 selected files were not saved. a.flac: permission denied. Your changes are kept.");
+
+    select([C]);
+    expect(others()!.textContent)
+      .toBe("Unsaved: 2 other files in this folder, 2 of them failed to save. Discard all unsaved (2)…");
+  });
+
+  it("puts a bad track number on that file, in the same words", async () => {
+    const writeTracks = okWrite();
+    editor(writeTracks);
+    fireEvent.change(input("Track"), { target: { value: "3b" } });
+    fireEvent.click(button("Save"));
+    await screen.findByText("Not saved. Track must be a whole number. Your changes are kept.");
+    expect(writeTracks).not.toHaveBeenCalled();
+  });
+
+  const IN_RAINBOWS = "/music/Radiohead/In Rainbows (2007)";
+  const NUDE = track(`${IN_RAINBOWS}/03 Nude.flac`, { title: "Nude" });
+  const RECKONER = track(`${IN_RAINBOWS}/07 Reckoner.flac`, { title: "Reckoner" });
+  const OTHER = track("/music/Radiohead/OK Computer/01 Airbag.flac", { title: "Airbag" });
+  const library = { roots: [{ id: "m", name: "Music", path: "/music" }], openRoot: "/music" };
+
+  it("names each other album, and opens it through its count", () => {
+    const onShowDrafts = vi.fn();
+    const { select } = editor(okWrite(), { open: [NUDE, RECKONER], library, onShowDrafts });
+    select([NUDE, RECKONER]);
+    add("Genre", "Jazz");
+    select([OTHER], { open: [OTHER] });
+    expect(others()!.textContent).toBe("Unsaved: 2 files in In Rainbows (2007). Discard all unsaved (2)…");
+    const count = button("2 files in In Rainbows (2007)");
+    expect(count.title).toBe("Open In Rainbows (2007) and select these files");
+    fireEvent.click(count);
+    expect(onShowDrafts).toHaveBeenCalledWith([NUDE.path, RECKONER.path], IN_RAINBOWS);
+  });
+
+  it("reports a file that left the disk, saves the rest, and lets its draft be discarded", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const writeTracks = okWrite();
+    const { select } = editor(writeTracks, {
+      open: [NUDE, RECKONER], library, checkFileExists: async (path) => path !== NUDE.path,
+    });
+    select([NUDE, RECKONER]);
+    add("Genre", "Jazz");
+    select([OTHER], { open: [OTHER] });
+    fireEvent.click(button("Save 2 files"));
+    await screen.findByText("Tags saved to 07 Reckoner.flac, which is not selected");
+    expect(writeTracks).toHaveBeenCalledWith([{ path: RECKONER.path, fields: { genre: "Ambient; Jazz" } }]);
+    expect(others()!.textContent).toBe(
+      "Unsaved: 1 file in In Rainbows (2007) is no longer there Discard its changes… Discard all unsaved (1)…",
+    );
+    // Nothing is left that a save could write.
+    expect(button("Save").disabled).toBe(true);
+
+    fireEvent.click(button("Discard its changes…"));
+    expect(confirm).toHaveBeenCalledWith("Discard unsaved changes to 03 Nude.flac?");
+    expect(others()).not.toBeNull();
+    confirm.mockReturnValue(true);
+    fireEvent.click(button("Discard its changes…"));
+    expect(others()).toBeNull();
+    confirm.mockRestore();
+  });
+
+  it("leaves files that are gone out of the Save count", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { select } = editor(okWrite(), {
+      open: [NUDE, RECKONER], library, checkFileExists: async () => false,
+    });
+    select([NUDE, RECKONER]);
+    add("Genre", "Jazz");
+    select([OTHER], { open: [OTHER] });
+    fireEvent.click(button("Save 2 files"));
+    await screen.findByText(/are no longer there/);
+    type("Title", "Typed");
+    expect(button("Save").disabled).toBe(false);
+    expect(others()!.textContent).toContain("2 files in In Rainbows (2007) are no longer there Discard their changes…");
+
+    fireEvent.click(button("Discard their changes…"));
+    expect(confirm).toHaveBeenCalledWith("Discard unsaved changes to 2 files?");
+    expect(others()).toBeNull();
+    confirm.mockRestore();
   });
 });

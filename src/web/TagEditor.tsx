@@ -6,7 +6,8 @@
  * that can be renamed in place or removed, with a box after them to add more. Every other
  * tag lives in the More tags dialog, opened from the footer. Edits are per-file
  * drafts held by `useTagDrafts`, so Save is the only thing that writes and
- * Cancel always leaves the files alone.
+ * Cancel and Discard always leave the files alone. The footer's first line is
+ * about the selection, its second about unsaved files outside it.
  */
 
 import React from "react";
@@ -32,7 +33,7 @@ import {
   type ScalarKeyField,
   type ValueCount,
 } from "./tags";
-import type { TagDraftState } from "./useTagDrafts";
+import { draftGroups, isGone, type DraftGroups, type LibraryPlaces, type TagDraftState } from "./useTagDrafts";
 
 export interface TagEditorProps {
   /** The selection: none shows a prompt, one edits that track, several edit what they share. */
@@ -52,6 +53,10 @@ export interface TagEditorProps {
   canStep?: { prev: boolean; next: boolean };
   /** A second Escape in a field with nothing to undo hands focus back to the table. */
   onReturnToTable?: () => void;
+  /** Where the library's folders begin, so unsaved files elsewhere are named by album. */
+  library?: LibraryPlaces;
+  /** Selects unsaved files outside the selection; `folder` is the one to open first, null for the open one. */
+  onShowDrafts?: (paths: string[], folder: string | null) => void;
 }
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iP/.test(navigator.platform);
@@ -62,6 +67,7 @@ const REQUIRED_NAME: Partial<Record<KeyField, string>> = {
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 const isSaveKey = (event: React.KeyboardEvent) => (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
 const isStepKey = (event: React.KeyboardEvent) => event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp");
 
@@ -266,6 +272,74 @@ function ValueField({
   );
 }
 
+interface OtherDraftsProps {
+  drafts: TagDraftState;
+  groups: DraftGroups;
+  nothingSelected: boolean;
+  onShow?: (paths: string[], folder: string | null) => void;
+}
+
+/** The footer's second line: every unsaved file outside the selection, and the ways to reach or drop it. */
+function OtherDrafts({ drafts, groups, nothingSelected, onShow }: OtherDraftsProps) {
+  const { otherHere, elsewhere } = groups;
+  const unsaved = Object.keys(drafts.drafts);
+  const failedOf = (paths: readonly string[]) => paths.filter((path) => drafts.drafts[path].failure).length;
+  const failures = (paths: readonly string[]) => {
+    const failed = failedOf(paths);
+    if (failed === 0) return "";
+    return paths.length === 1 ? ", which failed to save" : `, ${failed} of them failed to save`;
+  };
+
+  const discardAll = () => {
+    if (window.confirm(
+      `Discard unsaved changes to ${plural(unsaved.length, "file")}?\n\n` +
+        "This includes files that are not selected. The files themselves are not changed.",
+    )) drafts.discard(unsaved);
+  };
+  const discardGone = (paths: string[]) => {
+    const what = paths.length === 1 ? fileNameOf(paths[0]) : plural(paths.length, "file");
+    if (window.confirm(`Discard unsaved changes to ${what}?`)) drafts.discard(paths);
+  };
+
+  const count = (paths: string[], folder: string | null, words: string, tip: string) => (
+    <>
+      <button type="button" className="sr-textbtn" title={tip} onClick={() => onShow?.(paths, folder)}>{words}</button>
+      {failures(paths)}
+    </>
+  );
+  // Keyed by album, so a focused button never turns into another album's.
+  const items: Array<readonly [string, React.ReactNode]> = [];
+  if (otherHere.length > 0) {
+    const other = nothingSelected ? "file" : "other file";
+    items.push(["", count(otherHere, null, `${plural(otherHere.length, other)} in this folder`, "Select these files")]);
+  }
+  for (const { folder, label, paths, gone } of elsewhere) {
+    items.push([`${folder}\n${gone}`, gone ? (
+      <>
+        {plural(paths.length, "file")} in {label} {paths.length === 1 ? "is" : "are"} no longer there{" "}
+        <button type="button" className="sr-textbtn" disabled={drafts.saving} onClick={() => discardGone(paths)}>
+          Discard {paths.length === 1 ? "its" : "their"} changes…
+        </button>
+      </>
+    ) : (
+      count(paths, folder, `${plural(paths.length, "file")} in ${label}`, `Open ${label} and select these files`)
+    )]);
+  }
+  const endsWithButton = elsewhere.at(-1)?.gone ?? false;
+  const namesFailure = failedOf([...otherHere, ...elsewhere.flatMap((group) => group.paths)]) > 0;
+
+  return (
+    <p className="sr-tags__others" data-testid="editor-other-drafts" role={namesFailure ? "alert" : undefined}>
+      {groups.here.length > 0 ? "Also unsaved:" : "Unsaved:"}{" "}
+      {items.map(([key, item], index) => <React.Fragment key={key}>{index > 0 && ", "}{item}</React.Fragment>)}
+      {endsWithButton ? "" : "."}{" "}
+      <button type="button" className="sr-textbtn" disabled={drafts.saving} onClick={discardAll}>
+        Discard all unsaved ({unsaved.length})…
+      </button>
+    </p>
+  );
+}
+
 export function TagEditor({
   tracks,
   suggestionTracks,
@@ -276,6 +350,8 @@ export function TagEditor({
   onStep,
   canStep,
   onReturnToTable,
+  library,
+  onShowDrafts,
 }: TagEditorProps) {
   const uid = React.useId().replace(/:/g, "");
   const rootRef = React.useRef<HTMLDivElement>(null);
@@ -285,7 +361,8 @@ export function TagEditor({
   const { saving, saved } = drafts;
   const draftPaths = Object.keys(drafts.drafts);
   const dirty = draftPaths.length > 0;
-  const failedPaths = draftPaths.filter((path) => drafts.drafts[path].failure);
+  // A file a save found missing cannot be written, so Save does not count it.
+  const writable = draftPaths.filter((path) => !isGone(drafts.drafts[path]));
   const stepSelect = React.useRef<KeyField | null>(null);
   // Cmd/Ctrl+S saves after the render that commits a value still being typed.
   const [saveRequested, setSaveRequested] = React.useState(false);
@@ -473,35 +550,40 @@ export function TagEditor({
 
   // ---------- Footer message ----------
 
+  const groups = draftGroups(drafts.drafts, suggestionTracks.map((track) => track.path), editing, library);
   const draftsHere = editing.filter((path) => drafts.drafts[path]);
-  const draftsElsewhere = draftPaths.filter((path) => !editing.includes(path));
+  const failedHere = draftsHere.filter((path) => drafts.drafts[path].failure);
   const changedHere = [...new Set(draftsHere.flatMap((path) => Object.keys(drafts.drafts[path].fields) as KeyField[]))];
   let message: React.ReactNode;
-  let tone: "idle" | "dirty" | "saving" | "saved" | "failed" | "warning" = "idle";
+  let kind: "idle" | "dirty" | "saving" | "saved" | "failed" | "warning" = "idle";
   if (saving) {
-    tone = "saving";
-    message = `Saving ${plural(draftPaths.length, "file")}…`;
-  } else if (failedPaths.length > 0) {
-    tone = "failed";
-    message = `Could not save ${plural(failedPaths.length, "file")}. ${fileNameOf(failedPaths[0])}: ${drafts.drafts[failedPaths[0]].failure} Your changes are kept.`;
-  } else if (dirty) {
-    tone = "dirty";
-    const parts = [
-      ...(changedHere.length > 0 ? [`Unsaved: ${listWords(changedHere.map((key) => FIELD_LABEL[key]))}`] : []),
-      ...(draftsElsewhere.length > 0
-        ? [`${changedHere.length > 0 ? "and " : "Unsaved changes in "}${plural(draftsElsewhere.length, "other file")}`]
-        : []),
-    ];
-    message = <>{parts.join(" ")}. <kbd>{SAVE_KEY}</kbd> saves.</>;
+    kind = "saving";
+    message = `Saving ${plural(writable.length || draftPaths.length, "file")}…`;
+  } else if (failedHere.length > 0) {
+    kind = "failed";
+    const reasons = failedHere.map((path) => drafts.drafts[path].failure!);
+    const reason = new Set(reasons).size === 1 ? reasons[0] : `${fileNameOf(failedHere[0])}: ${reasons[0]}`;
+    const notSaved = tracks.length === 1
+      ? "Not saved."
+      : `${failedHere.length} of ${tracks.length} selected files ${failedHere.length === 1 ? "was" : "were"} not saved.`;
+    message = `${notSaved} ${sentence(reason)} Your changes are kept.`;
+  } else if (draftsHere.length > 0) {
+    kind = "dirty";
+    message = <>Unsaved: {listWords(changedHere.map((key) => FIELD_LABEL[key]))}. <kbd>{SAVE_KEY}</kbd> saves.</>;
   } else if (saved) {
-    tone = "saved";
-    message = saved.length === 1 ? "Tags saved to file" : `Tags saved to ${saved.length} files`;
+    kind = "saved";
+    const unselected = saved.filter((path) => !editing.includes(path)).length;
+    const files = plural(saved.length, "file");
+    if (unselected === 0) message = saved.length === 1 ? "Tags saved to file" : `Tags saved to ${files}`;
+    else if (unselected < saved.length) message = `Tags saved to ${files}, ${unselected} of them not selected`;
+    else if (saved.length === 1) message = `Tags saved to ${fileNameOf(saved[0])}, which is not selected`;
+    else message = `Tags saved to ${files} that are not selected`;
   } else if (single) {
     const missing = REQUIRED_FIELDS.filter((key) => isBlank(drafts.value(single.path, key))).map(
       (key) => REQUIRED_NAME[key] ?? key,
     );
     if (missing.length > 0) {
-      tone = "warning";
+      kind = "warning";
       message = `Missing ${listWords(missing)}`;
     } else {
       message = "No changes";
@@ -510,10 +592,16 @@ export function TagEditor({
     message = "No changes";
   }
 
+  // The footer's surface says what waits anywhere; the first line's colour says what it reports.
+  const tone = saving ? "saving"
+    : draftPaths.some((path) => drafts.drafts[path].failure) ? "failed"
+    : dirty ? "dirty"
+    : kind;
+
   const saveLabel = saving ? "Saving…"
-    : failedPaths.length > 0 ? "Retry save"
-    : draftPaths.length > 1 ? `Save ${draftPaths.length} files`
-    : multi.length > 0 && !dirty ? `Save to ${multi.length}`
+    : writable.some((path) => drafts.drafts[path].failure) ? "Retry save"
+    : writable.length > 1 ? `Save ${writable.length} files`
+    : multi.length > 0 && writable.length === 0 ? `Save to ${multi.length}`
     : "Save";
 
   const hasSelection = tracks.length > 0;
@@ -581,18 +669,39 @@ export function TagEditor({
         </p>
       )}
       <footer className="sr-tags__foot">
+        <div className="sr-tags__lines">
+          <p
+            className="sr-tags__msg"
+            data-testid="editor-message"
+            data-kind={kind}
+            role={kind === "failed" ? "alert" : "status"}
+            aria-live="polite"
+          >
+            {message}
+          </p>
+          {(groups.otherHere.length > 0 || groups.elsewhere.length > 0) && (
+            <OtherDrafts drafts={drafts} groups={groups} nothingSelected={!hasSelection} onShow={onShowDrafts} />
+          )}
+        </div>
         {hasSelection && (
           <button type="button" className="sr-btn" onClick={() => onMoreTags()}>More tags…</button>
         )}
-        <p className="sr-tags__msg" role={tone === "failed" ? "alert" : "status"} aria-live="polite">{message}</p>
         <div className="sr-tags__actions">
-          <button type="button" className="sr-btn" disabled={draftsHere.length === 0 || saving} onClick={() => drafts.discard(editing)}>
+          <button
+            type="button"
+            className="sr-btn"
+            title={draftsHere.length === 0 ? undefined
+              : editing.length === 1 ? "Discard the unsaved changes to this file"
+              : `Discard the unsaved changes to ${plural(draftsHere.length, "selected file")}`}
+            disabled={draftsHere.length === 0 || saving}
+            onClick={() => drafts.discard(editing)}
+          >
             Cancel
           </button>
           <button
             type="button"
             className="sr-btn sr-btn--primary"
-            disabled={!dirty || saving}
+            disabled={writable.length === 0 || saving}
             aria-keyshortcuts={IS_MAC ? "Meta+S" : "Control+S"}
             onClick={() => void drafts.save()}
           >

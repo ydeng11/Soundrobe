@@ -720,7 +720,7 @@ describe("WorkspaceView editor, row menu and More tags", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Two");
-    expect(screen.getByText(/Unsaved changes in 1 other file/)).toBeTruthy();
+    expect(screen.getByTestId("editor-other-drafts").textContent).toMatch(/^Unsaved: 1 other file in this folder\./);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[0].path, fields: { genre: "Rock; Jazz" } }]));
   });
@@ -963,5 +963,107 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
       { path: tracks[1].path, fields: { title: "Second typed" } },
     ]));
     expect(api.checkFileExists.mock.calls).toEqual([[tracks[0].path], [tracks[1].path]]);
+  });
+
+  const otherDrafts = () => screen.getByTestId("editor-other-drafts");
+  const selectedRows = () => screen.getAllByTestId("workspace-row")
+    .filter((row) => row.getAttribute("aria-selected") === "true")
+    .map((row) => row.dataset.rowPath!.split("/").pop());
+
+  it("names the album before Save can write it, and its count opens the album with the files selected", async () => {
+    await draftTwoTitles();
+    await open("1997 OK Computer", "a1.mp3");
+    expect(otherDrafts().textContent).toMatch(/^Unsaved: 2 files in New Folder\./);
+
+    fireEvent.click(screen.getByRole("button", { name: "2 files in New Folder" }));
+    await screen.findByRole("heading", { name: "2 tracks selected" });
+    expect(selectedRows()).toEqual(["n1.mp3", "n2.mp3"]);
+  });
+
+  it("opens the other library to reach the files, naming that library", async () => {
+    await draftTwoTitles();
+    fireEvent.change(screen.getByLabelText("Library"), { target: { value: "1" } });
+    await within(treeOf()).findByRole("button", { name: "Old Artist" });
+    fireEvent.click(await screen.findByRole("button", { name: "2 files in New Folder (Library)" }));
+
+    await screen.findByRole("heading", { name: "2 tracks selected" });
+    expect((screen.getByLabelText("Library") as HTMLSelectElement).value).toBe("0");
+    expect(selectedRows()).toEqual(["n1.mp3", "n2.mp3"]);
+  });
+
+  it("selects the other unsaved files of this folder from their count, and keeps the keyboard there", async () => {
+    await draftTwoTitles();
+    fireEvent.click(screen.getByRole("button", { name: "n1.mp3" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 other file in this folder" }));
+    expect(selectedRows()).toEqual(["n2.mp3"]);
+    await waitFor(() => expect((document.activeElement as HTMLElement).dataset.rowPath).toBe(`${NEW}/n2.mp3`));
+  });
+
+  it("keeps the drafts and shows the load error when the album cannot be read", async () => {
+    const { api } = await draftTwoTitles();
+    await open("1997 OK Computer", "a1.mp3");
+    api.readDirectory.mockRejectedValueOnce(new Error("folder is unreadable"));
+    fireEvent.click(screen.getByRole("button", { name: "2 files in New Folder" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("folder is unreadable");
+    expect(otherDrafts().textContent).toMatch(/^Unsaved: 2 files in New Folder\./);
+  });
+
+  it("drops the confirmation on another album, but not when Needs attention hides the saved rows", async () => {
+    await draftTwoTitles();
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
+    await screen.findByText("Tags saved to 2 files, 1 of them not selected");
+    fireEvent.click(screen.getByRole("button", { name: /^Needs attention/ }));
+    expect(screen.queryByTestId("workspace-row")).toBeNull();
+    expect(screen.getByTestId("editor-message").textContent).toBe("Tags saved to 2 files, 1 of them not selected");
+
+    await open("1997 OK Computer", "a1.mp3");
+    expect(screen.queryByText(/Tags saved/)).toBeNull();
+  });
+
+  it("says a drafted file is gone when a reload no longer lists it and Save cannot find it", async () => {
+    const { api, tracks } = await draftTwoTitles();
+    const read = api.readDirectory.getMockImplementation()!;
+    api.readDirectory.mockImplementation(async (path: string) => {
+      const data = await read(path);
+      return { ...data, tracks: data.tracks.filter((item: TrackData) => item.path !== tracks[0].path) };
+    });
+    api.checkFileExists.mockImplementation(async (path: string) => path !== tracks[0].path);
+    const reads = api.readDirectory.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.readDirectory.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "n1.mp3" })).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 files" }));
+    await screen.findByRole("button", { name: "Discard its changes…" });
+    expect(otherDrafts().textContent).toContain("1 file in New Folder is no longer there");
+    expect(api.writeTracks).toHaveBeenCalledWith([{ path: tracks[1].path, fields: { title: "Second typed" } }]);
+  });
+
+  it("still saves a draft whose disc folder could not be read on reload", async () => {
+    // A folder that fails to list is not a file that was deleted.
+    const disc = `${ALBUM}/CD1`;
+    const file = makeTrack(`${disc}/d1.mp3`, "Disc one");
+    const api = folderApi(
+      { [LIBRARY.path]: ["Artist"], [ARTIST]: ["2024 Album"], [ALBUM]: ["CD1"] },
+      { [disc]: [file] },
+      { writeTracks: vi.fn(async () => ({ tracks: [file], failures: [] })) },
+    );
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByRole("button", { name: "d1.mp3" });
+    typeTitle("d1.mp3", "Typed");
+
+    const read = api.readDirectory.getMockImplementation()!;
+    api.readDirectory.mockImplementation(async (path: string) => {
+      if (path === disc) throw new Error("folder is unreadable");
+      return read(path);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByRole("button", { name: "1 file in 2024 Album" });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.writeTracks).toHaveBeenCalledWith([{ path: file.path, fields: { title: "Typed" } }]));
+    expect(screen.queryByText(/no longer there/)).toBeNull();
   });
 });

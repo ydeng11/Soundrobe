@@ -20,7 +20,7 @@ import { useWidth } from "./layout";
 import type { TrackReview } from "./review";
 import { SHARED_FIELDS, type KeyField } from "./tags";
 import { arrangeTracks, useTableView } from "./trackTableView";
-import type { TagDraftState } from "./useTagDrafts";
+import type { LibraryPlaces, TagDraftState } from "./useTagDrafts";
 
 /** From this pane width the editor sits beside the table instead of under it. */
 const SIDE_EDITOR_FROM = 1100;
@@ -62,6 +62,10 @@ export interface TrackWorkbenchProps {
   editorVisible?: boolean;
   /** Scroll the editor into view after a selection, for stacked layouts where it sits below the table. */
   revealEditorOnSelect?: boolean;
+  /** Where the library's folders begin, so the editor can name unsaved files by album. */
+  library?: LibraryPlaces;
+  /** Opens a folder with unsaved files and selects them. */
+  onOpenDrafts?: (folder: string, paths: string[]) => Promise<void>;
 }
 
 export function TrackWorkbench({
@@ -81,6 +85,8 @@ export function TrackWorkbench({
   empty,
   editorVisible = true,
   revealEditorOnSelect = false,
+  library,
+  onOpenDrafts,
 }: TrackWorkbenchProps) {
   const { view, setSort, setFilters, setWidths } = useTableView();
   const [menu, setMenu] = React.useState<RowMenuState | null>(null);
@@ -138,6 +144,12 @@ export function TrackWorkbench({
     element?.focus();
   });
 
+  // The footer count that was pressed goes away, so focus follows the files to their first row.
+  const showDrafts = async (paths: string[], folder: string | null) => {
+    if (folder === null) onSelectionChange(paths);
+    else await onOpenDrafts?.(folder, paths);
+    focusLater({ kind: "row", path: paths[0] });
+  };
   const openMenu = (path: string, x: number, y: number) => {
     const inSelection = selectedPaths.includes(path);
     if (!inSelection) onSelectionChange([path]);
@@ -256,6 +268,8 @@ export function TrackWorkbench({
             onStep={step}
             canStep={{ prev: stepIndex > 0, next: stepIndex >= 0 && stepIndex < displayedTracks.length - 1 }}
             onReturnToTable={() => selectedTrackPath && focusLater({ kind: "row", path: selectedTrackPath })}
+            library={library}
+            onShowDrafts={(paths, folder) => void showDrafts(paths, folder)}
           />
         </aside>
       </div>

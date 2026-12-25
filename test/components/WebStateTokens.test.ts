@@ -172,6 +172,19 @@ describe("browser workspace state-token contract", () => {
     expect(rule('.sr-rowmenu [role="menuitem"]:focus-visible')).toContain("var(--sr-focus-ring)");
   });
 
+  // The footer's counts and discard actions are buttons drawn as text, so only these
+  // states tell a pointer or keyboard user that they can be pressed.
+  it("gives the footer's text buttons a hover, a ring and a disabled state", () => {
+    const rule = (selector: string) =>
+      web.match(new RegExp(`(?:^|\\n)${selector.replace(/[.\[\]():-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
+    // --sr-primary-text is 4.49:1 on the failed footer, so these use the body colour and an underline.
+    expect(rule(".sr-textbtn")).toContain("color: var(--sr-text)");
+    expect(rule(".sr-textbtn")).toContain("text-decoration: underline");
+    expect(rule(".sr-textbtn:hover:not(:disabled)")).toContain("var(--sr-hover)");
+    expect(rule(".sr-textbtn:focus-visible")).toContain("var(--sr-focus-ring)");
+    expect(rule(".sr-textbtn:disabled")).toContain("var(--sr-disabled-opacity)");
+  });
+
   it("gives the table header's sort, filter and resize controls a hover, a ring and a disabled state", () => {
     const rule = (selector: string) =>
       web.match(new RegExp(`${selector.replace(/[.\[\]="(),:>\s*-]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";

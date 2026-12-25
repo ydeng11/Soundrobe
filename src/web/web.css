@@ -3181,7 +3181,8 @@
 }
 
 .sr-tags__foot > .sr-btn { grid-area: more; }
-.sr-tags__msg { grid-area: msg; margin: 0; font-size: var(--sr-fs-sm); }
+.sr-tags__lines { grid-area: msg; display: grid; gap: var(--sr-space-2); min-width: 0; }
+.sr-tags__msg, .sr-tags__others { margin: 0; font-size: var(--sr-fs-sm); overflow-wrap: anywhere; }
 .sr-tags__actions { grid-area: actions; display: flex; gap: var(--sr-space-6); }
 
 /* Beside a wide table the footer sits directly under the fields. */
@@ -3207,7 +3208,7 @@
   box-shadow: inset 3px 0 0 var(--sr-success);
 }
 
-.sr-tags[data-tone="saved"] .sr-tags__msg {
+.sr-tags__msg[data-kind="saved"] {
   color: var(--sr-success-text);
   font-weight: var(--sr-fw-semibold);
 }
@@ -3217,14 +3218,40 @@
   box-shadow: inset 3px 0 0 var(--sr-danger);
 }
 
-.sr-tags[data-tone="failed"] .sr-tags__msg {
+.sr-tags__msg[data-kind="failed"] {
   color: var(--sr-danger-text);
   font-weight: var(--sr-fw-semibold);
 }
 
-.sr-tags[data-tone="warning"] .sr-tags__msg {
+.sr-tags__msg[data-kind="warning"] {
   color: var(--sr-warning-text);
   font-weight: var(--sr-fw-semibold);
+}
+
+/* A button drawn as text, for the counts and discard actions inside the footer's sentences. */
+.sr-textbtn {
+  padding: 0;
+  border: 0;
+  border-radius: var(--sr-radius-xs);
+  background: none;
+  color: var(--sr-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sr-textbtn:hover:not(:disabled) {
+  background: var(--sr-hover);
+}
+
+.sr-textbtn:focus-visible {
+  outline: 2px solid var(--sr-focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-textbtn:disabled {
+  opacity: var(--sr-disabled-opacity);
+  cursor: default;
 }
 
 /* Row menu. */

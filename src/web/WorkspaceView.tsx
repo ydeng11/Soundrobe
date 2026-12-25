@@ -270,8 +270,9 @@ export function WorkspaceView({
     [api],
   );
 
+  /** `select` replaces the selection with those of the folder's files. */
   const loadDirectory = React.useCallback(
-    async (path: string) => {
+    async (path: string, select?: readonly string[]) => {
       const generation = ++directoryGeneration.current;
       setLoading(true);
       setLoadingPath(path);
@@ -305,7 +306,8 @@ export function WorkspaceView({
           ...Object.fromEntries(childDirectories.map((child) => [child.path, child.subdirs ?? []])),
         }));
         setExpanded((current) => new Set([...current, ...folderPathPrefixes(path)]));
-        setSelectedPaths((current) => current.filter((selected) => tracks.some((track) => track.path === selected)));
+        setSelectedPaths((current) =>
+          (select ?? current).filter((selected) => tracks.some((track) => track.path === selected)));
         setAttentionOnly(false);
       } catch (reason) {
         if (generation === directoryGeneration.current) {
@@ -383,6 +385,17 @@ export function WorkspaceView({
     },
     [],
   );
+
+  /** Opens the folder of unsaved files, in its own library, and selects them. */
+  const openDrafts = async (folder: string, paths: string[]) => {
+    const index = roots.findIndex((entry) => isWithin(folder, entry.path));
+    if (index >= 0 && index !== rootIndex) {
+      setRootIndex(index);
+      setFolderFilter("");
+      if (!(await loadTree(roots[index].path))) return;
+    }
+    await loadDirectory(folder, paths);
+  };
 
   /**
    * Ask, move to the library trash, then re-read what is shown. The open folder
@@ -816,6 +829,8 @@ export function WorkspaceView({
           drafts={drafts}
           reviews={reviewsByTrack}
           onWritten={mergeWritten}
+          library={{ roots, openRoot: root?.path ?? null }}
+          onOpenDrafts={openDrafts}
           menuExtras={findAlbumMetadata}
           onDeleteTracks={(paths) => void trashItems(paths, trackSubject(paths, fileNameOf))}
           editorVisible={detailsVisible}

@@ -10,7 +10,8 @@
  */
 
 import React from "react";
-import type { TrackData } from "../shared/desktop-api";
+import type { LibraryRoot, TrackData } from "../shared/desktop-api";
+import { albumNameOf } from "./review";
 import {
   FIELD_LABEL,
   invalidNumberField,
@@ -38,6 +39,8 @@ type Drafts = Readonly<Record<string, FileDraft>>;
 
 /** The failure of a file a save found missing. Its draft stays until the person discards it. */
 export const FILE_GONE = "The file is no longer there.";
+
+export const isGone = (draft: FileDraft) => draft.failure === FILE_GONE;
 
 export interface TagDraftState {
   /** Keyed by file path. */
@@ -93,6 +96,77 @@ function withDraft(current: Drafts, path: string, draft: FileDraft | null): Draf
   return copy;
 }
 
+/** Unsaved files of one album outside the open folder. */
+export interface DraftGroup {
+  folder: string;
+  label: string;
+  paths: string[];
+  /** A save found these missing, so opening the album would not show them. */
+  gone: boolean;
+}
+
+export interface DraftGroups {
+  /** Unsaved files in the selection. */
+  here: string[];
+  /** Unsaved files of the open folder that are not selected. */
+  otherHere: string[];
+  elsewhere: DraftGroup[];
+}
+
+/** Where the library's folders begin, which is what makes a folder an album. */
+export interface LibraryPlaces {
+  roots: readonly LibraryRoot[];
+  openRoot: string | null;
+}
+
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
+
+/**
+ * The album the tree shows a file under, two folders below its library, so a
+ * disc folder never names it. A file higher up belongs to the folder it is in.
+ */
+function albumOf(path: string, { roots, openRoot }: LibraryPlaces) {
+  const root = roots.find((entry) => path.startsWith(`${entry.path.replace(/\/$/, "")}/`));
+  if (!root) return { folder: parentOf(path), library: "" };
+  const top = root.path.replace(/\/$/, "");
+  const folders = path.slice(top.length + 1).split("/").slice(0, -1);
+  return {
+    folder: [top, ...folders.slice(0, 2)].join("/"),
+    library: root.path === openRoot ? "" : ` (${root.name})`,
+  };
+}
+
+/** Where the unsaved files are, seen from the open folder and its selection. */
+export function draftGroups(
+  drafts: Drafts,
+  open: readonly string[],
+  selected: readonly string[],
+  library: LibraryPlaces = { roots: [], openRoot: null },
+): DraftGroups {
+  const groups: DraftGroups = { here: [], otherHere: [], elsewhere: [] };
+  const byAlbum = new Map<string, DraftGroup>();
+  for (const [path, draft] of Object.entries(drafts)) {
+    if (selected.includes(path)) groups.here.push(path);
+    else if (open.includes(path)) groups.otherHere.push(path);
+    else {
+      const album = albumOf(path, library);
+      const gone = isGone(draft);
+      const key = `${album.folder}\n${gone}`;
+      const group = byAlbum.get(key)
+        ?? { folder: album.folder, label: albumNameOf(album.folder) + album.library, paths: [], gone };
+      group.paths.push(path);
+      byAlbum.set(key, group);
+    }
+  }
+  const all = [...byAlbum.values()];
+  // Two albums with one name take their artist in front.
+  groups.elsewhere = all.map((group) =>
+    all.some((other) => other.label === group.label && other.folder !== group.folder)
+      ? { ...group, label: `${albumNameOf(parentOf(group.folder))} / ${group.label}` }
+      : group);
+  return groups;
+}
+
 export function useTagDrafts({ api, tracks, viewKey, onWritten }: UseTagDraftsOptions): TagDraftState {
   const [drafts, setDrafts] = React.useState<Drafts>({});
   const [saved, setSaved] = React.useState<readonly string[] | null>(null);
@@ -108,7 +182,7 @@ export function useTagDrafts({ api, tracks, viewKey, onWritten }: UseTagDraftsOp
       for (const [path, draft] of Object.entries(current)) {
         const base = byPath.get(path);
         if (!base || base === draft.base) continue;
-        next = withDraft(next, path, draftOf(base, draft.fields, draft.failure === FILE_GONE ? null : draft.failure));
+        next = withDraft(next, path, draftOf(base, draft.fields, isGone(draft) ? null : draft.failure));
       }
       return next;
     });
