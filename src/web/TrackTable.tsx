@@ -15,7 +15,15 @@ import type { TrackReview } from "./review";
 import type { KeyField } from "./tags";
 import { FitList, genreValues } from "./FitList";
 import { ColumnHeaderCell } from "./ColumnHeader";
-import type { ColumnFilters, ColumnWidths, ResizableColumnKey, WebTableSort, WebTableSortKey } from "./trackTableView";
+import { useWidth } from "./layout";
+import {
+  columnPixels,
+  type ColumnFilters,
+  type ColumnWidths,
+  type ResizableColumnKey,
+  type WebTableSort,
+  type WebTableSortKey,
+} from "./trackTableView";
 import {
   WEB_TABLE_COLUMNS,
   WORKSPACE_TRACK_NUMBER_COLUMN,
@@ -118,26 +126,16 @@ export function TrackTable({
     [visibleColumns],
   );
 
-  const widthOf = (key: ResizableColumnKey, reference: number) => widths[key] ?? reference;
-  const numberWidth = widthOf("trackNumber", WORKSPACE_TRACK_NUMBER_COLUMN.width);
-  const timeWidth = widthOf("time", WORKSPACE_TRACK_TIME_COLUMN.width);
-  const utilityWidth = workspace ? numberWidth + timeWidth : 0;
-  // Overridden columns are fixed; the rest share what is left in their reference proportions.
-  const overriddenWidth = columns.reduce((total, column) => total + (widths[column.key] ?? 0), 0);
-  const sharedReferenceWidth = columns.reduce(
-    (total, column) => total + (widths[column.key] === undefined ? column.width : 0),
-    0,
-  );
-  const minWidth = utilityWidth + overriddenWidth + sharedReferenceWidth;
-
-  const colWidth = (column: (typeof columns)[number]) => {
-    const own = widths[column.key];
-    if (own !== undefined) return `${own}px`;
-    const share = column.width / sharedReferenceWidth;
-    return utilityWidth + overriddenWidth > 0
-      ? `calc((100% - ${utilityWidth + overriddenWidth}px) * ${share})`
-      : `${(share * 100).toFixed(4)}%`;
-  };
+  const [paneWidth, paneRef] = useWidth();
+  const sized: { key: ResizableColumnKey; width: number }[] = workspace
+    ? [
+        { key: "trackNumber", width: WORKSPACE_TRACK_NUMBER_COLUMN.width },
+        ...columns,
+        { key: "time", width: WORKSPACE_TRACK_TIME_COLUMN.width },
+      ]
+    : [...columns];
+  const minWidth = sized.reduce((total, column) => total + (widths[column.key] ?? column.width), 0);
+  const pixels = columnPixels(sized, widths, paneWidth);
 
   const resizeColumn = (key: ResizableColumnKey) => (width: number | null) => {
     const { [key]: _dropped, ...rest } = widths;
@@ -228,7 +226,7 @@ export function TrackTable({
   });
 
   return (
-    <div className="sr-table-wrap">
+    <div className="sr-table-wrap" ref={paneRef}>
       {/* The table fills its pane (width: 100%) but never drops below the
           reference column widths, where text would start to clip; the wrap
           scrolls instead. Each column keeps its share of the reference total,
@@ -239,11 +237,9 @@ export function TrackTable({
         style={{ minWidth }}
       >
         <colgroup>
-          {workspace && <col style={{ width: numberWidth }} />}
-          {columns.map((column) => (
-            <col key={column.key} data-testid={`workspace-col-${column.key}`} style={{ width: colWidth(column) }} />
+          {sized.map((column, index) => (
+            <col key={column.key} data-testid={`workspace-col-${column.key}`} style={{ width: pixels[index] }} />
           ))}
-          {workspace && <col style={{ width: timeWidth }} />}
         </colgroup>
         <thead>
           <tr>

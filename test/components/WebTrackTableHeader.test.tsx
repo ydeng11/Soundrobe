@@ -202,17 +202,16 @@ describe("column widths", () => {
   const widthProps = (widths = {}) => ({ widths, onWidthsChange: vi.fn() });
   const colOf = (key: string) => screen.getByTestId(`workspace-col-${key}`) as HTMLTableColElement;
 
-  it("renders an overridden column as fixed pixels and the rest as shares", () => {
+  it("renders an overridden column at its width and the rest in pixels that fill the measured pane", () => {
+    // A browser ignores calc(% - px) on a column of a fixed table and gives every column the same width.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("sr-table-wrap") ? 888 : 0;
+    });
     setup({ ...widthProps({ title: 200 }) });
     expect(colOf("title").style.width).toBe("200px");
-    // The rest share what is left after the 200px column, so they still fill the pane:
-    // together they come to exactly 100% - 200px. The DOM reports each one simplified.
-    const shares = ["fileName", "artists", "genres"].map((key) => {
-      const match = colOf(key).style.width.match(/^calc\(([\d.]+)% - ([\d.]+)px\)$/);
-      return { percent: Number(match?.[1]), px: Number(match?.[2]) };
-    });
-    expect(shares.reduce((sum, share) => sum + share.percent, 0)).toBeCloseTo(100, 2);
-    expect(shares.reduce((sum, share) => sum + share.px, 0)).toBeCloseTo(200, 2);
+    // 688px are left for fileName 174, artists 92 and genres 78, twice their reference widths.
+    expect(["fileName", "artists", "genres"].map((key) => colOf(key).style.width)).toEqual(["348px", "184px", "156px"]);
+    vi.restoreAllMocks();
   });
 
   it("grows the table's minimum width by the override", () => {

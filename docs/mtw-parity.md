@@ -1221,3 +1221,12 @@ fell from 54.7 MB and 4.5 s to 442 KB and 26 ms, because it no longer carries ea
 release's evidence; the run ledger reads that evidence when **Show evidence** is
 pressed. From a click on Monitoring to the schedule and counts on screen took 72–105 ms.
 No colour token changed.
+
+## 32. Trust and legibility pass (2026-12-25)
+
+Measured in Chromium with the default columns. The reference shares in `columns.ts` did not change.
+
+| Area | Before | After | Why |
+| --- | --- | --- | --- |
+| Column widths at 1920x1080 (1230px table: Track, Artists, Albums, Album Artist, Year, Genres) | 188px for each of the six | 302.9 / 160.1 / 257.6 / 174.1 / 97.5 / 135.8px, beside `#` 44px and Time 58px | `calc(% - px)` is ignored in a fixed table; the widths are now computed in pixels from the measured pane |
+| Track column at 390x844 (table at its 750px floor) | 108px | 174px | Same |

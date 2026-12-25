@@ -16,6 +16,7 @@ import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { TagEditor } from "./TagEditor";
 import { TrackTable } from "./TrackTable";
 import { fileNameOf, type WebTableColumnKey } from "./columns";
+import { useWidth } from "./layout";
 import type { TrackReview } from "./review";
 import { SHARED_FIELDS, type KeyField } from "./tags";
 import { arrangeTracks, useTableView } from "./trackTableView";
@@ -23,21 +24,6 @@ import type { TagDraftState } from "./useTagDrafts";
 
 /** From this pane width the editor sits beside the table instead of under it. */
 const SIDE_EDITOR_FROM = 1100;
-
-/** Width of an element attached through the returned callback ref. */
-function useWidth(): [number, (element: HTMLElement | null) => void] {
-  const [element, setElement] = React.useState<HTMLElement | null>(null);
-  const [width, setWidth] = React.useState(0);
-  React.useLayoutEffect(() => {
-    if (!element) return undefined;
-    setWidth(element.clientWidth);
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return [width, setElement];
-}
 
 type FocusTarget = { kind: "row"; path: string } | { kind: "field"; field?: KeyField };
 

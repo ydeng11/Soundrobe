@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The browser workspace's track table now gives the columns different widths again, as intended: Track is the widest and Year among the narrowest, so much more of each title shows. Before, every column you had not resized was as wide as the others.
 - The desktop app now needs macOS 13.3 or later. Before, it named no minimum and also opened on older systems. Its new styling library needs the web view that came with macOS 13.3. It looks the same as before. The web service is not affected.
 
 ## [0.1.12] - 2026-12-24
