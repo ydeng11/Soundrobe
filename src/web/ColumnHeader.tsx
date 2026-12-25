@@ -4,7 +4,8 @@
  *
  * The filter box is `position: fixed` and placed from the funnel, so the
  * table wrap's scrolling does not clip it; it follows the funnel when
- * anything scrolls and closes once the funnel is out of view. The width is reported in pixels, or
+ * anything scrolls and closes once the funnel is out of view or scrolled behind the editor.
+ * The width is reported in pixels, or
  * `null` to go back to the column's share of the reference widths.
  */
 
@@ -42,6 +43,14 @@ const placeUnder = (funnel: DOMRect) => ({
 const isOutside = (box: DOMRect, area: Area) =>
   box.bottom <= area.top || box.top >= area.bottom || box.right <= area.left || box.left >= area.right;
 
+/** Whether an editor under the table, stuck over the bottom of a phone's screen, covers any of the funnel. */
+function isBehindEditor(funnel: Element): boolean {
+  const table = funnel.closest(".sr-table-wrap")?.getBoundingClientRect();
+  const editor = funnel.closest(".sr-work")?.querySelector(":scope > .sr-inspector")?.getBoundingClientRect();
+  // One beside the table takes none of its width, so it is never over the header.
+  return Boolean(table && editor && editor.left < table.right && !isOutside(funnel.getBoundingClientRect(), editor));
+}
+
 export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, width }: ColumnHeaderCellProps) {
   const cellRef = React.useRef<HTMLTableCellElement>(null);
   const funnelRef = React.useRef<HTMLButtonElement>(null);
@@ -64,13 +73,19 @@ export function ColumnHeaderCell({ label, sortName, sort, filter, onResize, widt
       if (!popoverRef.current?.contains(target) && !funnelRef.current?.contains(target)) closePopover(false);
     };
     // Filtering itself scrolls, so a scroll moves the box instead of closing it.
-    const follow = () => {
+    let wasBehind = funnelRef.current ? isBehindEditor(funnelRef.current) : false;
+    const follow = (event: Event) => {
       const funnel = funnelRef.current;
       if (!funnel) return;
       const box = funnel.getBoundingClientRect();
       const table = funnel.closest(".sr-table-wrap")?.getBoundingClientRect();
       const screen = { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight };
-      if (isOutside(box, screen) || (table && isOutside(box, table))) closePopover(false);
+      // The raised header cell would be painted over the editor. Only a scroll that takes it there
+      // closes: a phone keyboard can lift the editor over the header while the box is being typed in.
+      const behind = isBehindEditor(funnel);
+      const scrolledBehind = behind && !wasBehind && event.type === "scroll";
+      wasBehind = behind;
+      if (scrolledBehind || isOutside(box, screen) || (table && isOutside(box, table))) closePopover(false);
       else setPopover((current) => current && placeUnder(box));
     };
     document.addEventListener("pointerdown", onDown);

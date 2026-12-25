@@ -197,9 +197,16 @@ describe("the filter box while the page scrolls", () => {
     const wrap = view.container.querySelector<HTMLElement>(".sr-table-wrap")!;
     wrap.getBoundingClientRect = () => at(100, 100, 800, 400);
     fireEvent.click(funnel);
+    // The tag editor, the table's sibling, which on a phone sticks over the bottom of the screen.
+    view.container.classList.add("sr-work");
+    const editor = view.container.appendChild(document.createElement("aside"));
+    editor.className = "sr-inspector";
     return {
       funnel,
       wrap,
+      placeEditor: (left: number, top: number) => {
+        editor.getBoundingClientRect = () => at(left, top, 800, 400);
+      },
       box: () => screen.queryByRole("textbox", { name: "Filter Title" }) as HTMLInputElement | null,
       place: () => {
         const { top, left } = screen.getByRole("group", { name: "Title filter" }).style;
@@ -252,6 +259,35 @@ describe("the filter box while the page scrolls", () => {
     // Focusing the funnel would scroll the table back to it, against the person's own scroll.
     expect(document.activeElement).not.toBe(funnel);
     expect(funnel.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  // Its header cell is raised over its neighbours, so left open it is painted across the editor.
+  it("closes once a scroll takes the funnel behind the editor under the table", () => {
+    const { wrap, box, moveFunnel, placeEditor } = openFilter();
+    placeEditor(100, 300);
+    moveFunnel(300, 270);
+    fireEvent.scroll(wrap);
+    expect(box()).not.toBeNull();
+    moveFunnel(300, 290);
+    fireEvent.scroll(wrap);
+    expect(box()).toBeNull();
+  });
+
+  it("stays open beside an editor that takes none of the table's width", () => {
+    const { wrap, box, moveFunnel, placeEditor } = openFilter();
+    placeEditor(900, 100);
+    moveFunnel(890, 110);
+    fireEvent.scroll(wrap);
+    expect(box()).not.toBeNull();
+  });
+
+  // A phone's keyboard shrinks the window and lifts the editor. Closing then would stop the typing.
+  it("stays open when a resize lifts the editor over the funnel, and through scrolls after that", () => {
+    const { wrap, box, placeEditor } = openFilter();
+    placeEditor(100, 100);
+    fireEvent(window, new Event("resize"));
+    fireEvent.scroll(wrap);
+    expect(box()).not.toBeNull();
   });
 
   it("closes on a press outside the box and its funnel", () => {
