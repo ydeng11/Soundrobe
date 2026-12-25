@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Convert** in the browser workspace now opens on the file-name preset that fits the files, such as **Track - Title** for `01 - So What.flac`. Before, it always opened on **Track Title**, which gave such a file the title "- So What". Before you press **Convert**, it also says how many files do not fit the pattern and will not be changed, and how many would get a value that starts with a separator such as "-" or "_"; the button counts only the files that fit.
 - A column's filter box in the track table now stays open while you type. It follows its funnel button when the list or the page scrolls, and closes only once you scroll the button out of view. Before, filtering a scrolled list closed the box after the first letter.
 - The browser workspace's track table now gives the columns different widths again, as intended: Track is the widest and Year among the narrowest, so much more of each title shows. Before, every column you had not resized was as wide as the others.
 - The desktop app now needs macOS 13.3 or later. Before, it named no minimum and also opened on older systems. Its new styling library needs the web view that came with macOS 13.3. It looks the same as before. The web service is not affected.

@@ -604,6 +604,10 @@
   color: var(--sr-text);
 }
 
+.sr-field__static--warning {
+  color: var(--sr-warning-text);
+}
+
 /* A hint is an aside, so it is one step down and muted; at full body weight it
    competed with the value it was describing. */
 .sr-field > .sr-field__static {
