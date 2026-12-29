@@ -467,8 +467,55 @@
   overflow-y: auto;
 }
 
+.sr-tree__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sr-space-6);
+  /* Room for the focus ring, which the scrolling tree would clip. */
+  padding: var(--sr-space-4);
+}
+
+.sr-tree__add {
+  display: grid;
+  gap: var(--sr-space-6);
+  padding: var(--sr-space-4);
+}
+
+.sr-tree__add .sr-input:hover:not(:disabled) {
+  border-color: var(--sr-neutral);
+}
+
+.sr-tree__add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sr-space-6);
+}
+
+.sr-tree__add-error {
+  margin: 0;
+  color: var(--sr-danger-text);
+  font-size: var(--sr-fs-sm);
+  line-height: var(--sr-lh-base);
+  overflow-wrap: anywhere;
+}
+
+/* One artist and its open albums, where a dragged album lands. The border is
+   always there, so marking it moves nothing. */
+.sr-tree__group {
+  margin-block: calc(-1 * var(--sr-space-2));
+  border: var(--sr-space-2) dashed transparent;
+  border-radius: var(--sr-radius-xs);
+}
+
+.sr-tree__group.is-drop-target {
+  border-color: var(--sr-primary-text);
+  background: var(--sr-primary-soft);
+}
+
 .sr-tree__title {
-  margin: 0 0 6px;
+  margin: 0;
   color: var(--sr-text-muted);
   font-size: var(--sr-fs-sm);
   line-height: var(--sr-lh-base);

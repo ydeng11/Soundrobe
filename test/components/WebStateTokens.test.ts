@@ -153,6 +153,20 @@ describe("browser workspace state-token contract", () => {
     );
   });
 
+  // A drop target must not be taken for a hovered, open or focused row, and the
+  // rows inside it, the open one included, must stay readable.
+  it("marks the artist an album would drop on apart from hover, selection and focus", () => {
+    const target = ".sr-tree__group.is-drop-target";
+    expect(declared(".sr-tree__group", "border")).toContain("dashed transparent");
+    expect(declared(target, "border-color")).toBe("var(--sr-primary-text)");
+    expect(["var(--sr-hover)", "var(--sr-selected)"]).not.toContain(declared(target, "background"));
+    const fill = ["var(--sr-surface)", declared(target, "background")];
+    expect(contrast(declared(".sr-tree__node", "color"), fill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(declared(target, "border-color"), ["var(--sr-surface)"])).toBeGreaterThanOrEqual(3);
+    expect(declared(".sr-tree__add .sr-input:hover:not(:disabled)", "border-color")).toBe("var(--sr-neutral)");
+    expect(contrast(declared(".sr-tree__add-error", "color"), ["var(--sr-surface-soft)"])).toBeGreaterThanOrEqual(4.5);
+  });
+
   // The editor is the place a save is pressed, so on a scrolling phone page it must stay in
   // reach with its Save and Cancel inside it, and carry the shadow that lifts it off the rows. The shadow falls upward, onto the rows
   // above; a downward one lands off screen.

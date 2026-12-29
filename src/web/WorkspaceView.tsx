@@ -7,10 +7,12 @@
 import React from "react";
 import type { DirEntry, DirectoryData, LibraryRoot, TrackData } from "../shared/desktop-api";
 import {
+  createArtistFolder,
   deleteToTrash,
   listMonitoringReleases,
   loadMonitoringReleaseEvidence,
   markMonitoringReleaseReviewed,
+  moveAlbumToArtist,
   type AutoTagEvidence,
   type MonitoredRelease,
 } from "../shared/web-adapter";
@@ -37,6 +39,8 @@ import { COLUMNS_KEY, DETAILS_KEY, loadDetailsVisible, loadVisibleColumns } from
 const defaultMarkReviewed = (path: string) => markMonitoringReleaseReviewed(path);
 const defaultLoadEvidence = (path: string) => loadMonitoringReleaseEvidence(path);
 const defaultDeletePaths = (paths: string[]) => deleteToTrash(paths);
+const defaultCreateArtist = (libraryPath: string, name: string) => createArtistFolder(libraryPath, name);
+const defaultMoveAlbum = (albumPath: string, artistPath: string) => moveAlbumToArtist(albumPath, artistPath);
 
 async function readDirectoryDescendants(
   api: Window["api"],
@@ -111,6 +115,10 @@ export interface WorkspaceViewProps {
   reviewRefreshMs?: number;
   /** Move files or folders to the library trash; injected for tests. */
   deletePaths?: (paths: string[]) => Promise<unknown>;
+  /** Make an artist folder in a library; injected for tests. */
+  createArtist?: (libraryPath: string, name: string) => Promise<{ path: string }>;
+  /** Move an album folder to another artist; injected for tests. */
+  moveAlbum?: (albumPath: string, artistPath: string) => Promise<{ path: string }>;
 }
 
 interface DirectoryView {
@@ -132,6 +140,8 @@ export function WorkspaceView({
   onAlbumOpened,
   reviewRefreshMs = 5_000,
   deletePaths = defaultDeletePaths,
+  createArtist = defaultCreateArtist,
+  moveAlbum = defaultMoveAlbum,
 }: WorkspaceViewProps) {
   const [roots, setRoots] = React.useState<LibraryRoot[]>([]);
   const [rootIndex, setRootIndex] = React.useState(0);
@@ -166,6 +176,9 @@ export function WorkspaceView({
   const [reviews, setReviews] = React.useState<ReadonlyMap<string, MonitoredRelease>>(new Map());
   const reviewPaths = React.useMemo(() => new Set(reviews.keys()), [reviews]);
   const [acknowledgingPath, setAcknowledgingPath] = React.useState<string | null>(null);
+  const [moving, setMoving] = React.useState(false);
+  /** A tree row to focus once it is listed. */
+  const [rowToFocus, setRowToFocus] = React.useState<string | null>(null);
   const reviewRefreshGeneration = React.useRef(0);
   const directoryGeneration = React.useRef(0);
 
@@ -479,14 +492,29 @@ export function WorkspaceView({
     await refreshReviewPaths();
   };
 
+  const treeRow = (path: string) =>
+    [...document.querySelectorAll<HTMLElement>("[data-tree-path]")]
+      .find((node) => node.dataset.treePath === path);
+
+  React.useEffect(() => {
+    const row = rowToFocus ? treeRow(rowToFocus) : undefined;
+    if (!row) return;
+    row.focus();
+    setRowToFocus(null);
+  }, [rowToFocus, childrenByPath, folderFilter]);
+
   const closeTreeMenu = (returnFocus: boolean) => {
     const path = treeMenu?.path;
     setTreeMenu(null);
-    if (returnFocus && path) {
-      [...document.querySelectorAll<HTMLElement>("[data-tree-path]")]
-        .find((node) => node.dataset.treePath === path)
-        ?.focus();
-    }
+    if (returnFocus && path) treeRow(path)?.focus();
+  };
+
+  // What is shown now, for work that finishes after the reader has moved on.
+  const shownRef = React.useRef({ rootPath: root?.path, opening: null as string | null, path: null as string | null });
+  shownRef.current = {
+    rootPath: root?.path,
+    opening: loading ? loadingPath : null,
+    path: directory?.path ?? null,
   };
 
   const directoryTracks = directory?.tracks ?? [];
@@ -503,6 +531,54 @@ export function WorkspaceView({
     viewKey: `${directory?.path ?? ""}\n${selectedPaths.join("\n")}`,
     onWritten: mergeWritten,
   });
+  const draftsRef = React.useRef(drafts.drafts);
+  draftsRef.current = drafts.drafts;
+
+  /** Adding and moving re-read the tree without closing what the reader has open. */
+  const addArtist = async (name: string) => {
+    if (!root) return;
+    const { path } = await createArtist(root.path, name);
+    setNotice(`Added the artist “${albumNameOf(path)}”.`);
+    setFolderFilter("");
+    const { rootPath, opening } = shownRef.current;
+    if (rootPath !== root.path) return;
+    if (!(await loadTree(rootPath, true))) return;
+    // Reading the tree again drops a folder that was still opening.
+    if (opening) await loadDirectory(opening);
+    setRowToFocus(path);
+  };
+
+  const moveAlbumTo = async (album: DirEntry, artist: DirEntry) => {
+    if (!root) return;
+    setError(null);
+    setNotice(null);
+    setMoving(true);
+    try {
+      const { path: moved } = await moveAlbum(album.path, artist.path);
+      const relocate = (path: string) =>
+        isWithin(path, album.path) ? moved + path.slice(album.path.length) : path;
+      drafts.move(new Map(Object.keys(draftsRef.current).map((path) => [path, relocate(path)])));
+      setNotice(`Moved “${album.name}” to “${artist.name}”.`);
+      const { rootPath, opening, path } = shownRef.current;
+      const open = opening ?? path;
+      if (rootPath === root.path && (await loadTree(rootPath, true))) {
+        setExpanded((current) => new Set([...current, artist.path]));
+        const from = album.path.slice(0, album.path.lastIndexOf("/"));
+        if (open && isWithin(open, album.path)) {
+          setSelectedPaths((current) => current.map(relocate));
+          await loadDirectory(relocate(open));
+        } else if (open && (opening || open === from || open === artist.path)) {
+          await loadDirectory(open);
+        }
+      }
+      await refreshReviewPaths();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setMoving(false);
+    }
+  };
+
   const albumArtist = commonTrackValue(
     directoryTracks,
     (track) =>
@@ -614,7 +690,9 @@ export function WorkspaceView({
         {!error && (childrenByPath[root.path] ?? []).length === 0 ? (
           <>
             <h3 className="sr-empty__title">This library has no artist folders</h3>
-            <p className="sr-empty__body">Add artist folders to the library and select Refresh.</p>
+            <p className="sr-empty__body">
+              Select Add artist in the artist list, or add folders to the library and select Refresh.
+            </p>
           </>
         ) : (
           <>
@@ -692,12 +770,7 @@ export function WorkspaceView({
               value={folderFilter}
               onChange={(event) => setFolderFilter(event.target.value)}
             />
-            {matchingFolders?.size === 0 ? (
-              <div className="sr-folder-empty">
-                <p>No matching artists or albums</p>
-                <button type="button" className="sr-btn" onClick={() => setFolderFilter("")}>Clear filter</button>
-              </div>
-            ) : <DirectoryTree
+            <DirectoryTree
               rootPath={root.path}
               activePath={directory?.path ?? null}
               reviewPaths={reviewPaths}
@@ -707,7 +780,19 @@ export function WorkspaceView({
               onToggle={matchingFolders ? undefined : handleToggle}
               onNavigate={(path) => void chooseFolder(path)}
               onOpenMenu={(entry, kind, x, y) => setTreeMenu({ path: entry.path, name: entry.name, kind, x, y })}
-            />}
+              onAddArtist={addArtist}
+              addDisabled={loading}
+              onMoveAlbum={loading || drafts.saving || moving
+                ? undefined
+                : (album, artist) => void moveAlbumTo(album, artist)}
+            >
+              {matchingFolders?.size === 0 && (
+                <div className="sr-folder-empty">
+                  <p>No matching artists or albums</p>
+                  <button type="button" className="sr-btn" onClick={() => setFolderFilter("")}>Clear filter</button>
+                </div>
+              )}
+            </DirectoryTree>
           </div>
         </details>
       </aside>

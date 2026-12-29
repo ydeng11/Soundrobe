@@ -713,6 +713,26 @@ export function deleteToTrash(
   return requestCommand(fetchImpl, baseUrl, "library:delete", { paths });
 }
 
+/** Create an artist's folder in a library. Resolves to the folder made. */
+export function createArtistFolder(
+  libraryPath: string,
+  name: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "library:create-artist", { libraryPath, name });
+}
+
+/** Move an album's folder to another artist of its library. Tags are not changed. */
+export function moveAlbumToArtist(
+  albumPath: string,
+  artistPath: string,
+  options: WebRequestOptions = {},
+): Promise<{ path: string }> {
+  const { fetchImpl, baseUrl } = webRequestOptions(options);
+  return requestCommand(fetchImpl, baseUrl, "library:move-album", { albumPath, artistPath });
+}
+
 export function readMonitoringLog(
   source: MonitoringLogSource,
   lines = 400,
