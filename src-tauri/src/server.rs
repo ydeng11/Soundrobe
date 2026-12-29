@@ -52,7 +52,7 @@ use crate::commands::covers::{
     download_album_artwork_at, download_artist_artwork_at, remote_client, ArtistArtResult,
 };
 use crate::commands::auto_tag_layout::LayoutFinding;
-use crate::commands::layout_move::{self, FolderPlan};
+use crate::commands::layout_move::{self, AlbumMoveRefusal, FolderPlan};
 use crate::commands::dataset::dataset_status_at;
 use crate::commands::lyrics::{download_album_lyrics_at, fetch_lyrics_at, resolve_lyrics_base_url};
 use crate::commands::mutations::{
@@ -69,6 +69,7 @@ use crate::error::ApiError;
 use crate::infra::tag_catalog::suggestions as suggest_tags;
 #[cfg(test)]
 use crate::state::album::write_cover_upload;
+use crate::state::library_layout::{classify, home_dir, AlbumLayout, Home};
 use crate::state::{
     album::{
         commit_cover_upload, cover_data_url, cover_removal_target, prepare_cover_upload,
@@ -2144,6 +2145,20 @@ struct MoveFoldersRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CreateArtistRequest {
+    library_path: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MoveAlbumRequest {
+    album_path: String,
+    artist_path: String,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeleteRequest {
     paths: Vec<String>,
@@ -2442,6 +2457,114 @@ async fn move_approved_folders(state: &ServerState, album: &Path, approved: Fold
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("the folders were moved, but not sent back for tagging: {error}"),
+        ),
+    }
+}
+
+/// The mounted library `folder` sits in, or is.
+fn library_containing(state: &ServerState, folder: &Path) -> Option<PathBuf> {
+    let roots = state.libraries.as_ref().ok()?.roots();
+    roots
+        .into_iter()
+        .map(|library| PathBuf::from(library.path))
+        .find(|root| folder.starts_with(root))
+}
+
+/// Change folders inside the write queue. `work` checks the disk itself: it
+/// may have changed while the request waited its turn.
+async fn write_folders<T: Send + 'static>(
+    state: &ServerState,
+    work: impl FnOnce() -> Result<T, (StatusCode, String)> + Send + 'static,
+) -> Result<T, Box<Response>> {
+    state
+        .write_queue
+        .run_exclusive_checked(async {
+            crate::state::write_queue::spawn_write_blocking(work).await
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|done| done.map_err(|error| error.to_string()))
+        .unwrap_or_else(|error| Err((StatusCode::CONFLICT, error)))
+        .map_err(|(status, error)| Box::new(error_response(status, error)))
+}
+
+async fn create_artist(state: &ServerState, library: &str, name: &str) -> Response {
+    let library = match resolve_album_folder(state, library) {
+        Ok(library) => library,
+        Err(response) => return *response,
+    };
+    if library_containing(state, &library).as_ref() != Some(&library) {
+        return error_response(StatusCode::BAD_REQUEST, "that folder is not a library");
+    }
+    let name = name.trim();
+    // Such a name would be filed as "untitled".
+    if name.trim_matches(|c: char| c == '.' || c.is_whitespace()).is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "enter an artist name");
+    }
+    let target = home_dir(&library, Home::Artist(name));
+    if classify(&library, &target.join("album")) == AlbumLayout::Unknown {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            format!("“{name}” cannot be used as an artist folder"),
+        );
+    }
+    let _lease = match state.write_queue.admit_album(&library) {
+        Ok(lease) => lease,
+        Err(error) => return error_response(StatusCode::CONFLICT, error.to_string()),
+    };
+    let folder = target.clone();
+    let made = write_folders(state, move || {
+        fs::create_dir(&folder).map_err(|error| {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    (StatusCode::CONFLICT, format!("“{name}” already exists"))
+                }
+                _ => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("“{name}” could not be created: {error}"),
+                ),
+            }
+        })
+    })
+    .await;
+    match made {
+        Ok(()) => Json(serde_json::json!({ "path": target })).into_response(),
+        Err(response) => *response,
+    }
+}
+
+async fn move_album(state: &ServerState, album: &str, artist: &str) -> Response {
+    let (album, artist) = match (resolve_album_folder(state, album), resolve_album_folder(state, artist)) {
+        (Ok(album), Ok(artist)) => (album, artist),
+        (Err(response), _) | (_, Err(response)) => return *response,
+    };
+    let Some(library) = library_containing(state, &album) else {
+        return error_response(StatusCode::BAD_REQUEST, "path outside library roots");
+    };
+    let _lease = match state.write_queue.admit_album(&album) {
+        Ok(lease) => lease,
+        Err(error) => return error_response(StatusCode::CONFLICT, error.to_string()),
+    };
+    let (worker, source) = (state.worker.clone(), album.clone());
+    let moved = write_folders(state, move || {
+        let plan = layout_move::album_move(&library, &source, &artist).map_err(|refusal| match refusal {
+            AlbumMoveRefusal::Invalid(error) => (StatusCode::BAD_REQUEST, error),
+            AlbumMoveRefusal::Taken(error) => (StatusCode::CONFLICT, error),
+        })?;
+        layout_move::apply(&worker, &plan).map_err(|error| (StatusCode::CONFLICT, error))?;
+        Ok(plan)
+    })
+    .await;
+    let plan = match moved {
+        Ok(plan) => plan,
+        Err(response) => return *response,
+    };
+    match follow_moved_folders(state, &plan).await {
+        Ok(()) => Json(serde_json::json!({ "path": plan.destination(&album) })).into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the album was moved, but not sent back for tagging: {error}"),
         ),
     }
 }
@@ -2937,6 +3060,8 @@ fn supported_web_command(command: &str) -> bool {
             | "library:list-roots"
             | "library:scan"
             | "library:delete"
+            | "library:create-artist"
+            | "library:move-album"
             | "album:read"
             | "album:search-releases"
             | "album:resolve-release"
@@ -4489,6 +4614,24 @@ async fn command(
             };
             move_approved_folders(&state, &album, request.plan).await
         }
+        "library:create-artist" => {
+            let request = match decode_command_payload::<CreateArtistRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            create_artist(&state, &request.library_path, &request.name).await
+        }
+        "library:move-album" => {
+            let request = match decode_command_payload::<MoveAlbumRequest>(payload) {
+                Ok(request) => request,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid command request")
+                }
+            };
+            move_album(&state, &request.album_path, &request.artist_path).await
+        }
         "library:delete" => {
             let request = match decode_command_payload::<DeleteRequest>(payload) {
                 Ok(request) if !request.paths.is_empty() => request,
@@ -5008,7 +5151,9 @@ fn operation_kind(method: &Method, path: &str) -> Option<OperationKind> {
         | "monitoring:apply-ai-proposal"
         | "monitoring:retry-release"
         | "monitoring:move-folders"
-        | "library:delete" => Some(OperationKind::Mutation),
+        | "library:delete"
+        | "library:create-artist"
+        | "library:move-album" => Some(OperationKind::Mutation),
         _ => None,
     }
 }
@@ -9597,6 +9742,176 @@ mod tests {
         let (status, _) = post_command(app, cookie, "monitoring:move-folders", request).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(album.is_dir());
+    }
+
+    /// `Kean/Live` beside an empty `Keane`, and the app over them.
+    async fn two_artists(tag: &str) -> (ServerConfig, PathBuf, PathBuf) {
+        let config = library_config(tag);
+        let album = misfiled_album(&config.library_root_dir).await;
+        let library = album.parent().unwrap().parent().unwrap().to_path_buf();
+        fs::create_dir(library.join("Keane")).unwrap();
+        (config, library, album)
+    }
+
+    fn entries(folder: &Path) -> Vec<String> {
+        let mut names = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn creating_an_artist_makes_its_folder_in_the_library() {
+        let (config, library, _) = two_artists("create-artist").await;
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        for (name, folder) in [("  Blur ", "Blur"), ("AC/DC", "AC_DC"), ("Various Artists", "Various Artists")] {
+            let request = json!({"libraryPath": library, "name": name});
+            let (status, value) = post_command(app.clone(), cookie.clone(), "library:create-artist", request).await;
+            assert_eq!(status, StatusCode::OK, "{name}: {value}");
+            assert_eq!(value, json!({"path": library.join(folder)}));
+            assert!(library.join(folder).is_dir(), "{name}");
+        }
+    }
+
+    // A name the app would file albums under differently, or not at all, must
+    // not leave a folder behind.
+    #[tokio::test]
+    async fn an_artist_that_cannot_be_created_leaves_the_library_as_it_was() {
+        let (config, library, album) = two_artists("create-artist-refused").await;
+        let data_dir = config.data_dir.clone();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let artist = album.parent().unwrap();
+        let cases = [
+            ("blank", json!({"libraryPath": library, "name": "  "}), StatusCode::BAD_REQUEST),
+            ("a dot", json!({"libraryPath": library, "name": "."}), StatusCode::BAD_REQUEST),
+            ("dots", json!({"libraryPath": library, "name": " .. "}), StatusCode::BAD_REQUEST),
+            ("a container", json!({"libraryPath": library, "name": "Singles"}), StatusCode::BAD_REQUEST),
+            ("a placeholder", json!({"libraryPath": library, "name": "Unknown Artist"}), StatusCode::BAD_REQUEST),
+            ("an artist folder", json!({"libraryPath": artist, "name": "Blur"}), StatusCode::BAD_REQUEST),
+            ("outside", json!({"libraryPath": data_dir, "name": "Blur"}), StatusCode::FORBIDDEN),
+            ("extra field", json!({"libraryPath": library, "name": "Blur", "force": true}), StatusCode::BAD_REQUEST),
+            ("taken", json!({"libraryPath": library, "name": "Keane"}), StatusCode::CONFLICT),
+        ];
+        for (case, request, expected) in cases {
+            let (status, value) = post_command(app.clone(), cookie.clone(), "library:create-artist", request).await;
+            assert_eq!(status, expected, "{case}: {value}");
+            assert_eq!(entries(&library), ["Kean", "Keane"], "{case}");
+            assert_eq!(entries(artist), ["Live"], "{case}");
+            if case == "taken" || case == "a container" {
+                let name = if case == "taken" { "Keane" } else { "Singles" };
+                assert!(value["error"].as_str().unwrap().contains(name), "{value}");
+            }
+        }
+    }
+
+    // The files go with their folder untouched, and what the app knows about
+    // the album goes with them.
+    #[tokio::test]
+    async fn moving_an_album_keeps_its_audio_and_its_records() {
+        let config = library_config("move-album");
+        let (worker, album) = misspelt_release(&config).await;
+        let marked = album.with_file_name("Other");
+        fs::create_dir(&marked).unwrap();
+        worker.mark_release(&marked, ReleaseMark::Stems).unwrap();
+        let library = album.parent().unwrap().parent().unwrap().to_path_buf();
+        let keane = library.join("Keane");
+        fs::create_dir(&keane).unwrap();
+        let before = fs::read(album.join("01.mp3")).unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+
+        for source in [&album, &marked] {
+            let request = json!({"albumPath": source, "artistPath": keane});
+            let (status, value) = post_command(app.clone(), cookie.clone(), "library:move-album", request).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value, json!({"path": keane.join(source.file_name().unwrap())}));
+        }
+        assert_eq!(fs::read(keane.join("Live/01.mp3")).unwrap(), before);
+        assert!(library.join("Kean").is_dir(), "the emptied artist stays");
+        assert!(entries(&library.join("Kean")).is_empty());
+        assert_eq!(worker.release_marks().unwrap().into_keys().collect::<Vec<_>>(), [keane.join("Other")]);
+        // The finding described the old folder, so the album is checked again.
+        assert!(worker.actionable_reviews().unwrap().is_empty());
+        assert_eq!(worker.pending_result().unwrap(), vec![keane.join("Live")]);
+    }
+
+    #[tokio::test]
+    async fn an_album_that_cannot_move_stays_where_it_is() {
+        let config = library_config("move-album-refused");
+        let other = config.library_root_dir.join("Other");
+        fs::create_dir_all(other.join("Blur")).unwrap();
+        let album = misfiled_album(&config.library_root_dir).await;
+        let library = album.parent().unwrap().parent().unwrap().to_path_buf();
+        let artist = album.parent().unwrap().to_path_buf();
+        let keane = library.join("Keane");
+        fs::create_dir_all(library.join("Taken/Live")).unwrap();
+        fs::create_dir_all(&keane).unwrap();
+        fs::create_dir_all(album.join("CD1")).unwrap();
+        fs::create_dir_all(library.join(".soundrobe-trash/day")).unwrap();
+        let data_dir = config.data_dir.clone();
+        let other = other.canonicalize().unwrap();
+        let app = quiet_router(config);
+        let cookie = signed_in(app.clone()).await;
+        let cases = [
+            ("name taken", &album, library.join("Taken"), StatusCode::CONFLICT),
+            ("same artist", &album, artist.clone(), StatusCode::BAD_REQUEST),
+            ("an artist as the album", &artist, keane.clone(), StatusCode::BAD_REQUEST),
+            ("a disc as the album", &album.join("CD1"), keane.clone(), StatusCode::BAD_REQUEST),
+            ("a library as the artist", &album, library.clone(), StatusCode::BAD_REQUEST),
+            ("an album as the artist", &album, library.join("Taken/Live"), StatusCode::BAD_REQUEST),
+            ("another library", &album, other.join("Blur"), StatusCode::BAD_REQUEST),
+            ("outside the libraries", &album, data_dir, StatusCode::FORBIDDEN),
+            ("into the trash", &album, library.join(".soundrobe-trash"), StatusCode::BAD_REQUEST),
+            ("out of the trash", &library.join(".soundrobe-trash/day"), keane.clone(), StatusCode::BAD_REQUEST),
+            ("a missing artist", &album, library.join("Nobody"), StatusCode::BAD_REQUEST),
+        ];
+        for (case, source, target, expected) in cases {
+            let request = json!({"albumPath": source, "artistPath": target});
+            let (status, value) = post_command(app.clone(), cookie.clone(), "library:move-album", request).await;
+            assert_eq!(status, expected, "{case}: {value}");
+            assert!(source.is_dir(), "{case} moved the source");
+            assert!(album.join("01.mp3").is_file(), "{case} moved the album");
+            assert!(entries(&library.join("Taken/Live")).is_empty(), "{case} merged");
+            assert!(entries(&keane).is_empty(), "{case} filled Keane");
+        }
+    }
+
+    #[test]
+    fn editing_the_artist_tree_is_a_mutation_the_web_server_supports() {
+        for command in ["library:create-artist", "library:move-album"] {
+            assert!(supported_web_command(command), "{command}");
+            assert_eq!(
+                operation_kind(&Method::POST, &format!("/api/v1/commands/{command}")),
+                Some(OperationKind::Mutation),
+                "{command}"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn editing_a_library_nobody_nominated_is_refused() {
+        let config = library_config("tree-unnominated");
+        let library = config.library_root_dir.join("Library");
+        fs::create_dir_all(library.join("Kean/Live")).unwrap();
+        fs::create_dir_all(library.join("Keane")).unwrap();
+        let library = library.canonicalize().unwrap();
+        let app = router_for_state(authority_state(&config), &config);
+        let cookie = signed_in(app.clone()).await;
+        for (command, request) in [
+            ("library:create-artist", json!({"libraryPath": library, "name": "Blur"})),
+            ("library:move-album", json!({"albumPath": library.join("Kean/Live"), "artistPath": library.join("Keane")})),
+        ] {
+            let (status, value) = post_command(app.clone(), cookie.clone(), command, request).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{command}: {value}");
+        }
+        assert_eq!(entries(&library), ["Kean", "Keane"]);
+        assert!(library.join("Kean/Live").is_dir());
     }
 
     fn today_folder() -> String {

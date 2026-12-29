@@ -4,6 +4,8 @@
 //! `plan` only reads the disk, and `apply` moves what a plan lists. A folder
 //! that already exists is never merged into or replaced.
 //!
+//! `album_move` plans the move the operator asks for by hand.
+//!
 //! `reconnect` is the other direction: the folder was renamed outside the app,
 //! and only the records have to catch up.
 
@@ -103,6 +105,47 @@ pub fn plan(album: &Path, finding: &LayoutFinding) -> Result<FolderPlan, String>
         }
     }
     Ok(plan)
+}
+
+/// Why an album cannot be handed to another artist.
+#[derive(Debug, PartialEq)]
+pub enum AlbumMoveRefusal {
+    Invalid(String),
+    Taken(String),
+}
+
+/// What moving `album` to the artist folder `artist` of the same library would
+/// do. Only reads the disk.
+pub fn album_move(library: &Path, album: &Path, artist: &Path) -> Result<FolderPlan, AlbumMoveRefusal> {
+    // How far below the library a visible folder sits.
+    let depth = |folder: &Path| {
+        let relative = folder.strip_prefix(library).ok()?;
+        let hidden = relative.iter().any(|part| part.to_string_lossy().starts_with('.'));
+        (!hidden && folder.is_dir()).then(|| relative.iter().count())
+    };
+    let invalid = |message: String| Err(AlbumMoveRefusal::Invalid(message));
+    let (Some(2), Some(name)) = (depth(album), album.file_name()) else {
+        return invalid(format!("{} is not an album in the library", album.display()));
+    };
+    if depth(artist) != Some(1) {
+        return invalid(format!("{} is not an artist folder in the library", artist.display()));
+    }
+    if album.parent() == Some(artist) {
+        return invalid("the album is already with this artist".into());
+    }
+    let to = artist.join(name);
+    if to.symlink_metadata().is_ok() {
+        let (artist, album) = (artist.file_name().unwrap_or_default(), name);
+        return Err(AlbumMoveRefusal::Taken(format!(
+            "“{}” already has “{}”; nothing was moved",
+            artist.to_string_lossy(),
+            album.to_string_lossy()
+        )));
+    }
+    Ok(FolderPlan {
+        albums: vec![name.to_string_lossy().into_owned()],
+        moves: vec![FolderMove { from: album.to_path_buf(), to }],
+    })
 }
 
 /// Move the planned folders together with the app's records of them. Either
@@ -386,6 +429,51 @@ mod tests {
         apply(&library.worker(), &plan).unwrap();
         assert_eq!(library.names("Compilations/Cafe Mix"), ["CD1", "CD2"]);
         assert_eq!(library.names("Moby"), ["Play"]);
+    }
+
+    #[test]
+    fn an_album_is_planned_into_another_artist_whole() {
+        let library = Library::with(&["Moby/Play/CD1", "Blur/Parklife"]);
+        let plan = album_move(&library.0, &library.at("Moby/Play"), &library.at("Blur")).unwrap();
+        assert_eq!(
+            plan,
+            FolderPlan {
+                moves: vec![FolderMove { from: library.at("Moby/Play"), to: library.at("Blur/Play") }],
+                albums: vec!["Play".into()],
+            }
+        );
+        apply(&library.worker(), &plan).unwrap();
+        assert_eq!(library.names("Blur/Play"), ["CD1"]);
+        assert!(library.names("Moby").is_empty());
+    }
+
+    // Only an album changes artist. Anything else moved this way would leave
+    // the layout, and a second copy is the operator's to sort out.
+    #[test]
+    fn only_an_album_moves_and_only_to_a_free_place_under_another_artist() {
+        let library = Library::with(&["Moby/Play/CD1", "Blur/Play", ".soundrobe-trash/day", "Moby/.hidden"]);
+        fs::create_dir(library.at("Elbow")).unwrap();
+        let refusal = |album: &str, artist: &str| album_move(&library.0, &library.at(album), &library.at(artist)).unwrap_err();
+        for (album, artist) in [
+            ("Moby", "Blur"),
+            ("Moby/Play/CD1", "Elbow"),
+            ("Moby/Missing", "Elbow"),
+            ("Moby/.hidden", "Elbow"),
+            (".soundrobe-trash/day", "Elbow"),
+            ("Moby/Play", ".soundrobe-trash"),
+            ("Moby/Play", ""),
+            ("Moby/Play", "Blur/Play"),
+            ("Moby/Play", "Missing"),
+            ("Moby/Play", "Moby"),
+        ] {
+            assert!(matches!(refusal(album, artist), AlbumMoveRefusal::Invalid(_)), "{album} to {artist}");
+        }
+        assert_eq!(refusal("Moby/Play", "Blur"), AlbumMoveRefusal::Taken("“Blur” already has “Play”; nothing was moved".into()));
+        fs::write(library.at("Elbow/Play"), "a file").unwrap();
+        assert!(matches!(refusal("Moby/Play", "Elbow"), AlbumMoveRefusal::Taken(_)));
+        let other = Library::with(&["Muse/Drones"]);
+        let elsewhere = album_move(&library.0, &library.at("Moby/Play"), &other.at("Muse")).unwrap_err();
+        assert!(matches!(elsewhere, AlbumMoveRefusal::Invalid(_)));
     }
 
     // A catalogue name can hold characters a folder cannot, or name a folder
