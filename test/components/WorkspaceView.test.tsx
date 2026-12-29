@@ -1408,6 +1408,125 @@ describe("WorkspaceView unsaved edits outlive the folder they were typed in", ()
   });
 });
 
+describe("WorkspaceView Refresh re-reads the artist and album folders", () => {
+  const OTHER = `${LIBRARY.path}/Other`;
+  const MOVED = `${OTHER}/2024 Album`;
+  const GONE = "\u201c2024 Album\u201d has been moved or removed.";
+
+  const labels = () => [...treeOf().querySelectorAll(".sr-tree__label")].map((label) => label.textContent);
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  const heading = () => screen.queryByRole("heading", { level: 1 })?.textContent ?? null;
+  const notice = () => screen.queryByTestId("workspace-notice")?.textContent ?? null;
+  const row = () => screen.getByRole("button", { name: rowNamed("01.mp3") });
+
+  /** Opens Artist and then its album; `tree` and `tracks` stay live so a test can change the disk. */
+  async function openAlbum() {
+    const tree: Record<string, string[]> = {
+      [LIBRARY.path]: ["Artist", "Other"],
+      [ARTIST]: ["2024 Album", "2001 Old"],
+      [OTHER]: ["1999 Gem"],
+    };
+    const tracks: Record<string, TrackData[]> = { [ALBUM]: [makeTrack(`${ALBUM}/01.mp3`, "One")] };
+    const api = folderApi(tree, tracks);
+    render(<WorkspaceView api={asApi(api)} loadReleases={noReleases} />);
+    await screen.findByTestId("directory-tree");
+    fireEvent.click(inTree("Artist"));
+    await screen.findByRole("button", { name: rowNamed("01.mp3") });
+    fireEvent.click(inTree("2024 Album"));
+    await waitFor(() => expect(heading()).toBe("2024 Album"));
+    await screen.findByRole("button", { name: rowNamed("01.mp3") });
+    return { api, tree, tracks };
+  }
+
+  /** Fails one folder's listing from now on. */
+  function breakListing(api: ReturnType<typeof folderApi>, broken: string) {
+    const list = api.listDirectory.getMockImplementation()!;
+    api.listDirectory.mockImplementation(async (path: string) => {
+      if (path === broken) throw new Error("folder is unreadable");
+      return list(path);
+    });
+  }
+
+  it("shows moved and new folders and keeps the open album, its selection and expanded artists", async () => {
+    const { tree } = await openAlbum();
+    fireEvent.click(inTree("Other"));
+    await waitFor(() => expect(heading()).toBe("Other"));
+    fireEvent.click(inTree("2024 Album"));
+    await waitFor(() => expect(heading()).toBe("2024 Album"));
+    fireEvent.click(await screen.findByRole("button", { name: rowNamed("01.mp3") }));
+
+    tree[LIBRARY.path] = ["Artist", "New Artist", "Other"];
+    tree[ARTIST] = ["2024 Album"];
+    tree[OTHER] = ["1999 Gem", "2001 Old"];
+    tree[`${LIBRARY.path}/New Artist`] = ["2030 New"];
+    refresh();
+
+    await waitFor(() => expect(labels()).toEqual([
+      "Artist", "2024 Album", "New Artist", "Other", "1999 Gem", "2001 Old",
+    ]));
+    expect(heading()).toBe("2024 Album");
+    await waitFor(() => expect(row().closest('[data-testid="workspace-row"]')!.getAttribute("aria-selected")).toBe("true"));
+    expect(notice()).toBeNull();
+  });
+
+  it("closes an album that moved, says so, and still reports its unsaved edit", async () => {
+    const { tree, tracks } = await openAlbum();
+    fireEvent.click(row());
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Typed" } });
+
+    tree[ARTIST] = ["2001 Old"];
+    tree[OTHER] = ["1999 Gem", "2024 Album"];
+    tracks[MOVED] = [makeTrack(`${MOVED}/01.mp3`, "One")];
+    delete tracks[ALBUM];
+    refresh();
+
+    await waitFor(() => expect(notice()).toBe(GONE));
+    expect(heading()).toBeNull();
+    expect(screen.queryByText("This folder has no music")).toBeNull();
+    expect(screen.getByTestId("editor-other-drafts").textContent).toMatch(/^Unsaved: 1 file in 2024 Album\./);
+
+    fireEvent.click(inTree("Other"));
+    await waitFor(() => expect(heading()).toBe("Other"));
+    expect(labels()).toEqual(["Artist", "2001 Old", "Other", "1999 Gem", "2024 Album"]);
+    fireEvent.click(inTree("2024 Album"));
+    await waitFor(() => expect(heading()).toBe("2024 Album"));
+    expect(notice()).toBeNull();
+  });
+
+  it("closes the open album when its whole artist is gone", async () => {
+    const { tree } = await openAlbum();
+    tree[LIBRARY.path] = ["Other"];
+    refresh();
+
+    await waitFor(() => expect(notice()).toBe(GONE));
+    expect(heading()).toBeNull();
+    expect(labels()).toEqual(["Other"]);
+  });
+
+  it("keeps the album open when its artist cannot be listed", async () => {
+    const { api } = await openAlbum();
+    breakListing(api, ARTIST);
+    const reads = api.readDirectory.mock.calls.length;
+    refresh();
+
+    await waitFor(() => expect(api.readDirectory.mock.calls.length).toBeGreaterThan(reads));
+    await screen.findByRole("button", { name: rowNamed("01.mp3") });
+    expect(heading()).toBe("2024 Album");
+    expect(notice()).toBeNull();
+  });
+
+  it("shows the error and keeps the album and tree when the library cannot be listed", async () => {
+    const { api } = await openAlbum();
+    breakListing(api, LIBRARY.path);
+    refresh();
+
+    expect((await screen.findByRole("alert")).textContent).toContain("folder is unreadable");
+    expect(heading()).toBe("2024 Album");
+    expect(row()).toBeTruthy();
+    expect(labels()).toEqual(["Artist", "2024 Album", "2001 Old", "Other"]);
+  });
+});
+
 describe("WorkspaceView keeps the row being edited in view", () => {
   afterEach(() => {
     vi.restoreAllMocks();

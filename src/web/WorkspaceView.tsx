@@ -80,6 +80,15 @@ function folderPathPrefixes(path: string): string[] {
   });
 }
 
+/** Whether a parent's listing no longer holds the next step of `path`; unknown listings do not count. */
+function hasLeftTree(path: string, tree: Record<string, DirEntry[] | undefined>): boolean {
+  const prefixes = folderPathPrefixes(path);
+  return prefixes.some((prefix, index) => {
+    const next = prefixes[index + 1];
+    return Boolean(next && tree[prefix] && !tree[prefix].some((entry) => entry.path === next));
+  });
+}
+
 export interface WorkspaceViewProps {
   /** Injected for tests; defaults to the installed `window.api` facade. */
   api?: Window["api"];
@@ -234,8 +243,9 @@ export function WorkspaceView({
 
   /**
    * Loads the artists of a library and each artist's albums. Reads no tags.
-   * `keepOpen` leaves the open folder in place for a caller that re-reads it,
-   * since closing it would lose the reader's place and selection.
+   * `keepOpen` leaves the open folder and expanded artists in place for a caller
+   * that re-reads them, since closing them would lose the reader's place.
+   * Resolves to the listings stored, or null when superseded or failed.
    */
   const loadTree = React.useCallback(
     async (rootPath: string, keepOpen = false) => {
@@ -250,25 +260,30 @@ export function WorkspaceView({
       try {
         const artists = (await api.listDirectory(rootPath)).filter((entry) => entry.isDirectory);
         const albums = await Promise.all(
-          artists.map(async (artist): Promise<[string, DirEntry[]]> => {
+          artists.map(async (artist): Promise<[string, DirEntry[] | undefined]> => {
             try {
               return [artist.path, (await api.listDirectory(artist.path)).filter((entry) => entry.isDirectory)];
             } catch {
-              return [artist.path, []];
+              return [artist.path, undefined];
             }
           }),
         );
-        if (generation !== directoryGeneration.current) return false;
-        setChildrenByPath({ [rootPath]: artists, ...Object.fromEntries(albums) });
-        setExpanded(new Set());
+        if (generation !== directoryGeneration.current) return null;
+        const tree: Record<string, DirEntry[] | undefined> = {
+          [rootPath]: artists,
+          ...Object.fromEntries(albums),
+        };
+        setChildrenByPath(tree);
+        if (!keepOpen) setExpanded(new Set());
+        return tree;
       } catch (reason) {
         if (generation === directoryGeneration.current) {
           setError(reason instanceof Error ? reason.message : String(reason));
         }
+        return null;
       } finally {
         if (generation === directoryGeneration.current) setLoading(false);
       }
-      return generation === directoryGeneration.current;
     },
     [api],
   );
@@ -394,6 +409,7 @@ export function WorkspaceView({
    * first of them is brought into view; an artist with albums keeps it open to pick one.
    */
   const chooseFolder = async (path: string) => {
+    setNotice(null);
     const hasAlbums = Boolean(
       root && childrenByPath[root.path]?.some((artist) => artist.path === path) && childrenByPath[path]?.length,
     );
@@ -404,6 +420,23 @@ export function WorkspaceView({
     }
     if (path !== directory?.path && !(await loadDirectory(path))) return;
     if (closes) setFirstRowRequest((request) => request + 1);
+  };
+
+  /** Re-reads the artists and albums, then the open folder unless it has moved or gone. */
+  const refresh = async (rootPath: string) => {
+    // A folder that failed to open is retried. Read before loadTree clears it.
+    const path = (error ? loadingPath : null) ?? directory?.path;
+    setNotice(null);
+    const tree = await loadTree(rootPath, true);
+    if (!tree || !path) return;
+    // The server answers a missing folder with an empty one, so ask the tree.
+    if (hasLeftTree(path, tree)) {
+      setDirectory(null);
+      setSelectedPaths([]);
+      setNotice(`“${albumNameOf(path)}” has been moved or removed.`);
+      return;
+    }
+    await loadDirectory(path);
   };
 
   /** Opens the folder of unsaved files, in its own library, and selects them. */
@@ -707,10 +740,7 @@ export function WorkspaceView({
             type="button"
             className="sr-btn"
             disabled={loading || drafts.saving}
-            onClick={() => {
-              const path = (error ? loadingPath : null) ?? directory?.path;
-              void (path ? loadDirectory(path) : loadTree(root.path));
-            }}
+            onClick={() => void refresh(root.path)}
           >
             Refresh
           </button>
